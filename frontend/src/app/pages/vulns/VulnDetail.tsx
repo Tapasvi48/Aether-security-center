@@ -15,7 +15,7 @@ import { BrandIcon } from "../../ui/brands";
 import { PageHeader, Card, CvssPill, SeverityBadge, Badge, Tag, DataTable, EmptyState, copyText, useToast, cx, type Column } from "../../ui/kit";
 import { AssetDrawer } from "../../components/AssetDrawer";
 import { ScannerDetailsCard } from "../../live/ScannerDetails";
-import { AssignPopover, Person, ScoreBreakdown, SourceTag, StatusBadge, VulnActions, VulnIcon, fmtPct, useSla } from "./shared";
+import { AssignPopover, IntelBadges, MoreText, Person, ScoreBreakdown, SourceTag, StatusBadge, VulnActions, VulnIcon, useSla } from "./shared";
 
 interface AssetRow { a: Asset; sources: string[]; detected: string; port?: number }
 
@@ -125,8 +125,7 @@ export function VulnDetailPage() {
             <div className="row wrap" style={{ gap: 6, marginTop: 10 }}>
               <SeverityBadge severity={v.severity} />
               <span className="row" style={{ gap: 4 }}><span className="faint xs">CVSS</span><CvssPill score={v.cvss} /></span>
-              {v.kev && <Badge tone="pink">CISA KEV</Badge>}
-              <Badge tone={v.epss >= 0.5 ? "crit" : v.epss >= 0.1 ? "high" : "neutral"}>EPSS {fmtPct(v.epss)}</Badge>
+              <IntelBadges v={v} long />
               <Badge tone={v.exploitMaturity === "Weaponized" ? "crit" : v.exploitMaturity === "PoC" ? "high" : "neutral"}>{v.exploitMaturity}</Badge>
               <Tag>{v.cwe}</Tag>
               <Tag className="vx-brandtag"><BrandIcon name={v.vendor} size={14} />{v.vendor}</Tag>
@@ -134,7 +133,7 @@ export function VulnDetailPage() {
               <StatusBadge v={v} />
               {sla && v.status !== "resolved" && <Badge tone={sla.overdue ? "crit" : "neutral"}>{sla.overdue ? `SLA breached ${ago(sla.due).replace(" ago", "")} ago` : `SLA due ${ago(sla.due)}`}</Badge>}
             </div>
-            <p className="muted" style={{ marginTop: 12, maxWidth: 900 }}>{v.description}</p>
+            <MoreText className="muted" text={v.description} lines={3} />
           </div>
           <div className="vx-hero-risk">
             <div className="faint xs">Risk score</div>
@@ -193,7 +192,7 @@ export function VulnDetailPage() {
           {v.live && isLive() && <ScannerDetailsCard vulnId={v.id} />}
           <Card title={<span className="row" style={{ gap: 8 }}><Icon name="wrench" size={16} />Remediation guidance</span>}
             actions={<Badge tone={v.solutionStatus === "solution_available" ? "low" : v.solutionStatus === "resolved" ? "neutral" : "high"}>{v.solutionStatus === "solution_available" ? "Fix available" : v.solutionStatus === "resolved" ? "Resolved" : "No fix yet"}</Badge>}>
-            <div className="vx-fix">{v.fix}</div>
+            <MoreText className="vx-fix" text={v.fix} lines={6} />
             {kase && (
               <ol className="vx-steps">{kase.steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
             )}

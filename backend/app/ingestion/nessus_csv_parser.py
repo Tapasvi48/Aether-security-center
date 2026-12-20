@@ -136,7 +136,73 @@ _HEADER_ALIASES = {
     "agentuuid": "agent_id",
     "tenableuuid": "host_id_ext",
     "hostuuid": "host_id_ext",
+    # VA tracker sheets (one row per node and vulnerability, with the node's inventory details
+    # beside it): the node name identifies the host; node type, OEM, MSP, domain and OS describe
+    # it (written onto the asset where the inventory has not - see host_attributes below); the
+    # tracker's status says whether the row is still open; the ageing date is when it was found.
+    "nodename": "node_name",
+    "nename": "node_name",
+    "networkelement": "node_name",
+    "nodetype": "node_type",
+    "netype": "node_type",
+    "nodetypenetype": "node_type",
+    "hardwaremakeoem": "oem",
+    "hardwaremake": "oem",
+    "oem": "oem",
+    "msp": "msp",
+    "domainname": "domain_name",
+    "osname": "os_name",
+    "osversion": "os_version",
+    "vulnerabilitystatus": "vuln_status",
+    "vulnstatus": "vuln_status",
+    "findingstatus": "vuln_status",
+    "ageingdate": "first_discovered",
+    "agingdate": "first_discovered",
 }
+
+# Columns of a VA tracker that describe the node rather than the finding. Unmapped, they are
+# kept on the asset as extra inventory columns (host_asset.inventory_attributes, "attr:<header>"
+# in dedup rules, summaries and filters) where the asset does not already have them.
+_NODE_COLUMNS = {
+    "lob", "lineofbusiness", "subdomainname", "subdomain", "domainbyva", "domainowner", "coreciicti",
+    "circle", "applicationname", "hardwaremodel", "nodeapplicationsoftwarereleaseversion",
+    "softwarereleaseversion", "solutionowner",
+}
+
+# What a tracker's status column says when the row is no longer open: such rows are not
+# imported as open findings (counted as skipped, with the reason).
+_CLOSED_STATUS = {"closed", "close", "fixed", "resolved", "remediated", "patched", "falsepositive",
+                  "notvulnerable"}
+
+
+def is_closed_status(value: str | None) -> bool:
+    """"Closed", "Fixed", "Closed - patched", "Resolved"... (not "Closure pending")."""
+    norm = _normalize_header(value or "")
+    return norm in _CLOSED_STATUS or norm.startswith(("closed", "fixed", "resolved", "remediated", "patched"))
+
+_CVE_RE = re.compile(r"CVE[\s\-\u2010\u2011\u2012\u2013\u2014_:]*(\d{4})[\s\-\u2010\u2011\u2012\u2013\u2014_]+(\d{4,7})",
+                     re.IGNORECASE)
+# Where a missing CVE is looked for, in this order (the plugin output is not read: it describes
+# what the scanner saw, which can name unrelated CVEs).
+_CVE_FALLBACK_FIELDS = ("plugin_name", "synopsis", "see_also", "description")
+_MAX_CVES = 200
+
+
+def extract_cves(text: str | None) -> list[str]:
+    """Every CVE ID in `text`, normalized (CVE-2021-44228), in order, without repeats.
+    Tolerates the forms people type: "cve 2021 44228", "CVE–2021–44228", "CVE-2021-44228:"."""
+    if not text or "cve" not in text.lower():
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for year, number in _CVE_RE.findall(text):
+        cve = f"CVE-{year}-{number}"
+        if cve not in seen:
+            seen.add(cve)
+            out.append(cve)
+            if len(out) >= _MAX_CVES:
+                break
+    return out
 
 
 def _normalize_header(header: str) -> str:
@@ -177,6 +243,16 @@ def _to_bool(value: str | None) -> bool | None:
     if lowered in ("no", "false", "0"):
         return False
     return None
+
+
+def _is_ip(value: str) -> bool:
+    import ipaddress
+
+    try:
+        ipaddress.ip_address(value.strip())
+        return True
+    except ValueError:
+        return False
 
 
 def _split_cves(value: str | None) -> list[str]:
@@ -265,6 +341,14 @@ SCAN_FIELDS: list[dict] = [
     {"key": "plugin_modification_date", "label": "Plugin modified", "group": "Dates"},
     {"key": "security_eol_date", "label": "Security end of life date", "group": "Dates"},
     {"key": "remarks", "label": "Remarks", "group": "Details"},
+    {"key": "node_name", "label": "Node name / hostname", "group": "Host", "required": "host"},
+    {"key": "node_type", "label": "Node type (written to the asset if the inventory has none)", "group": "Node"},
+    {"key": "oem", "label": "Hardware make / OEM (asset)", "group": "Node"},
+    {"key": "msp", "label": "MSP (asset)", "group": "Node"},
+    {"key": "domain_name", "label": "Domain name (asset)", "group": "Node"},
+    {"key": "os_name", "label": "OS name (asset)", "group": "Node"},
+    {"key": "os_version", "label": "OS / software version (asset)", "group": "Node"},
+    {"key": "vuln_status", "label": "Status (Closed / Fixed rows are not imported as open)", "group": "Vulnerability"},
 ]
 SCAN_FIELD_KEYS = {f["key"] for f in SCAN_FIELDS}
 _FIELD_LABEL = {f["key"]: f["label"] for f in SCAN_FIELDS}
@@ -302,8 +386,8 @@ def check_mapping(columns: list[str], mapping: dict[str, str] | None) -> tuple[d
             problems.append(f"{_FIELD_LABEL[field]} is mapped to two columns: '{field_for[field]}' and '{column}'.")
             continue
         field_for[field] = column
-    if not any(k in field_for for k in ("host", "fqdn", "netbios_name")):
-        problems.append("Missing required column: a host column (Host IP address, DNS name or NetBIOS name). "
+    if not any(k in field_for for k in ("host", "fqdn", "netbios_name", "node_name")):
+        problems.append("Missing required column: a host column (Host IP address, node name, DNS name or NetBIOS name). "
                         f"Columns in the file: {', '.join(columns[:25])}.")
     if not any(k in field_for for k in ("plugin_name", "plugin_id")):
         problems.append("Missing required column: the vulnerability name or plugin ID. "
@@ -374,9 +458,10 @@ def _parse_rows(fieldnames: list[str], reader, *, mapping: dict | None = None, s
             stats["mapping"] = {v: k for k, v in field_for.items()}
             stats["header_row"] = header_row
             stats.setdefault("rows", 0)
-        has_host = any(k in field_for for k in ("host", "fqdn", "netbios_name"))
+        has_host = any(k in field_for for k in ("host", "fqdn", "netbios_name", "node_name"))
         mapped_headers = set(field_for.values())
         unmapped_headers = [h for h in fieldnames if h not in mapped_headers]
+        node_headers = [h for h in unmapped_headers if _normalize_header(h) in _NODE_COLUMNS]
 
         def get(row: dict, canonical: str) -> str | None:
             header = field_for.get(canonical)
@@ -395,8 +480,15 @@ def _parse_rows(fieldnames: list[str], reader, *, mapping: dict | None = None, s
             if not plugin_id and not plugin_name:
                 _skip(stats, number, "no vulnerability name or plugin ID")
                 continue
-            if has_host and not (get(row, "host") or get(row, "fqdn") or get(row, "netbios_name")):
-                _skip(stats, number, "no host (IP address, DNS name or NetBIOS name)")
+            node_name = get(row, "node_name")
+            if has_host and not (get(row, "host") or get(row, "fqdn") or get(row, "netbios_name") or node_name):
+                _skip(stats, number, "no host (IP address, node name, DNS name or NetBIOS name)")
+                continue
+            status = get(row, "vuln_status")
+            if status and is_closed_status(status):
+                _skip(stats, number, f"marked {status} in the sheet, so not imported as open")
+                if stats is not None:
+                    stats["closed_rows"] = stats.get("closed_rows", 0) + 1
                 continue
             if plugin_id.endswith(".0") and plugin_id[:-2].isdigit():  # Excel stores 19506 as 19506.0
                 plugin_id = plugin_id[:-2]
@@ -423,12 +515,38 @@ def _parse_rows(fieldnames: list[str], reader, *, mapping: dict | None = None, s
             }
 
             first_text, last_text = get(row, "first_discovered"), get(row, "last_observed")
+            # CVEs: the CVE column when it holds any; otherwise read from the vulnerability name,
+            # then the synopsis, references and description (tracker sheets often leave it blank).
+            cve_list = extract_cves(get(row, "cve"))
+            cve_source = "column" if cve_list else None
+            if not cve_list:
+                for key in _CVE_FALLBACK_FIELDS:
+                    cve_list = extract_cves(plugin_name if key == "plugin_name" else get(row, key))
+                    if cve_list:
+                        cve_source = key
+                        break
+            if cve_source and cve_source != "column" and stats is not None:
+                stats["cves_from_text"] = stats.get("cves_from_text", 0) + 1
+            fqdn, netbios = get(row, "fqdn"), get(row, "netbios_name")
+            if node_name:
+                if "." in node_name and not _is_ip(node_name):
+                    fqdn = fqdn or node_name
+                else:
+                    netbios = netbios or node_name
+            host_attributes = {k: v for k, v in (
+                ("node_name", node_name), ("node_type", get(row, "node_type")), ("oem", get(row, "oem")),
+                ("msp", get(row, "msp")), ("domain_name", get(row, "domain_name")),
+                ("os_name", get(row, "os_name")), ("os_version", get(row, "os_version")),
+            ) if v}
+            extra = {h: v for h in node_headers if (v := _clean(row.get(h)))}
+            if extra:
+                host_attributes["extra"] = extra
             yield ParsedHostFinding(
                 first_discovered=parse_scan_date(first_text) if first_text else None,
                 last_observed=parse_scan_date(last_text) if last_text else None,
                 host_ip=get(row, "host"),
-                host_fqdn=get(row, "fqdn"),
-                netbios_name=get(row, "netbios_name"),
+                host_fqdn=fqdn,
+                netbios_name=netbios,
                 mac_address=get(row, "mac_address"),
                 host_id_ext=get(row, "host_id_ext"),
                 agent_id=get(row, "agent_id"),
@@ -438,7 +556,7 @@ def _parse_rows(fieldnames: list[str], reader, *, mapping: dict | None = None, s
                 severity=severity,
                 cvss_v2_score=cvss_v2_score,
                 cvss_v3_score=cvss_v3_score,
-                cve_list=_split_cves(get(row, "cve")),
+                cve_list=cve_list,
                 description=get(row, "description"),
                 solution=get(row, "solution"),
                 plugin_output=get(row, "plugin_output"),
@@ -481,5 +599,8 @@ def _parse_rows(fieldnames: list[str], reader, *, mapping: dict | None = None, s
                     "agent_id": get(row, "agent_id"),
                     "host_id": get(row, "host_id_ext"),
                     "source_columns": source_columns,
+                    "cve_source": cve_source,
+                    "vuln_status": status,
+                    "host_attributes": host_attributes or None,
                 },
             )

@@ -35,14 +35,18 @@ export const INVENTORY_TEMPLATE: TemplateField[] = [
 export const SCAN_TEMPLATE: TemplateField[] = [
   { key: "host", label: "Host / IP", hint: "IP address of the scanned host.", group: "host" },
   { key: "fqdn", label: "DNS name", hint: "Hostname / FQDN the scanner reported.", group: "host" },
+  { key: "node_name", label: "Node name", hint: "Network element / host name (VA tracker sheets).", group: "host" },
   { key: "plugin_id", label: "Plugin ID", hint: "Scanner check ID.", group: "vuln" },
-  { key: "cve", label: "CVE", hint: "One or more CVE IDs." },
+  { key: "cve", label: "CVE", hint: "One or more CVE IDs. Where it is blank, CVEs are read from the vulnerability name, then the synopsis, references and description." },
   { key: "severity_num", label: "Severity", hint: "0–4 or Critical / High / Medium / Low." },
   { key: "cvss_v3_score", label: "CVSS", hint: "CVSS v3 base score." },
   { key: "port", label: "Port" },
   { key: "protocol", label: "Protocol" },
   { key: "plugin_name", label: "Plugin name", hint: "Vulnerability title.", group: "vuln" },
   { key: "solution", label: "Solution" },
+  { key: "vuln_status", label: "Status", hint: "Rows marked Closed / Fixed / Resolved are not imported as open findings." },
+  { key: "node_type", label: "Node type", hint: "Written to the asset only where no inventory has set it." },
+  { key: "oem", label: "Hardware make / OEM", hint: "Written to the asset only where no inventory has set it." },
   { key: "first_discovered", label: "First seen" },
   { key: "last_observed", label: "Last seen" },
 ];
@@ -55,7 +59,7 @@ export function inventoryRequirements(m: FieldMapping): Requirement[] {
 export function scanRequirements(m: FieldMapping, extras: Record<string, string> = {}): Requirement[] {
   const extra = new Set(Object.values(extras));
   return [
-    { label: "Host", met: !!(m.host || m.fqdn) || extra.has("netbios_name"), message: "Map Host / IP or DNS name: every finding needs its host." },
+    { label: "Host", met: !!(m.host || m.fqdn || m.node_name) || extra.has("netbios_name") || extra.has("node_name"), message: "Map Host / IP, Node name or DNS name: every finding needs its host." },
     { label: "Vulnerability", met: !!(m.plugin_id || m.plugin_name), message: "Map Plugin ID or Plugin name: every finding needs its vulnerability." },
   ];
 }
@@ -146,7 +150,7 @@ export function FieldMapper({ fields, columns, rows, value, onChange, requiremen
           return (
             <div key={f.key} className={cx("fm-row", col && "on")} role="row">
               <div className="fm-label" role="cell">
-                <span className="l">{f.label}{f.group && <span className={cx("fm-req", groupNeeded(f.group) && "need")} title={f.group === "identifier" ? "Map at least one of IP, Domain name or Node name" : f.group === "host" ? "Map Host / IP or DNS name" : "Map Plugin ID or Plugin name"}>{reqLabel(f.group)}</span>}</span>
+                <span className="l">{f.label}{f.group && <span className={cx("fm-req", groupNeeded(f.group) && "need")} title={f.group === "identifier" ? "Map at least one of IP, Domain name or Node name" : f.group === "host" ? "Map Host / IP, Node name or DNS name" : "Map Plugin ID or Plugin name"}>{reqLabel(f.group)}</span>}</span>
                 {f.hint && <span className="h">{f.hint}</span>}
               </div>
               <div className="fm-pick" role="cell">

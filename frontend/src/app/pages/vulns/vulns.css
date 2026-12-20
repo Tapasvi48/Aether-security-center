@@ -180,3 +180,8 @@ button.vx-tkpi:hover { border-color: var(--line-2); background: var(--surface-2)
 .vx-sc-dbar b { display: block; height: 100%; border-radius: 999px; }
 .vx-sc-dbar b.up { background: color-mix(in srgb, var(--crit) 75%, transparent); }
 .vx-sc-dbar b.down { background: color-mix(in srgb, var(--low) 75%, transparent); }
+/* Long scanner text, shown short with "Show more". */
+.vx-more { display: flex; flex-direction: column; gap: 4px; align-items: stretch; max-width: 900px; }
+.vx-more > button { align-self: flex-start; }
+.vx-more-text { white-space: pre-line; overflow-wrap: anywhere; }
+.vx-more-text.clamped { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }

@@ -49,6 +49,23 @@ Critical/High/Medium/Low scale. The first rule that matches wins:
 The breakdown ("Why this priority") and the CVEs tab show which rating was used: **ExPRT** or
 **public**. For a public rating, they also list the facts behind it.
 
+**CrowdStrike first, never mixed.** When CrowdStrike rates the CVE, the threat is read from
+CrowdStrike alone: its ExPRT rating, its exploit status, its CVSS and its own CISA KEV flag
+(raised to High when CrowdStrike reports it actively used or on KEV). The public feeds (CISA /
+VulnCheck KEV catalogs, EPSS, Exploit-DB / Metasploit, GreyNoise, NVD exploit references) and
+the scanner's exploit columns and VPR are not read and not shown for that CVE, so the two
+sources can never contradict each other. The team's telecom watchlist and weak-configuration
+patterns still count (they are internal). The public rules are the fallback for CVEs
+CrowdStrike does not rate. Within a band, a CrowdStrike-rated CVE is placed by CVSS (62.5%) and
+CrowdStrike exploit status (37.5%); a public rating also uses EPSS (50 / 30 / 20).
+
+**Every number is explained.** In the score breakdown each row (threat, node criticality, blast
+radius, base score, each adjustment, the cap) opens with a chevron: the calculation with this
+vulnerability's own numbers (for example `log10(37) ÷ log10(500) = 0.58 × weight 20 = 11.6`) and
+why the factor is part of the score. For a public rating it also lists every rule in the order
+it is tried, with the one that decided highlighted. Vulnerabilities scored before this change
+show the reasons without the step-by-step numbers until they are prioritized again.
+
 A compensating control lowers the score by its percentage. Only the largest applying control counts, and the total is capped at 50%.
 
 **Bucket floors** are applied after the score:
@@ -95,6 +112,32 @@ A compensating control lowers the score by its percentage. Only the largest appl
   - Its first-seen date comes from the earliest scan, so deadlines never restart.
 - **Regrouping** (after an inventory upload or a scan deletion) is done in place. Status,
   vendor follow-up, history and tickets are kept.
+
+### VA tracker sheets (one row per node and vulnerability)
+
+A scan upload also reads the VA tracker layout (S.No., LOB, Vulnerability Status, IP ADDRESS,
+NODE NAME, DOMAIN NAME, Node Type, MSP, VULNERABILITY NAME, SEVERITY, PROTOCOL, PORT,
+HARDWARE MAKE/OEM, OS NAME, OS VERSION, SYNOPSIS, DESCRIPTION, STEPSTOREMEDIATE, PLUGINOUTPUT,
+SEEALSO, CVE, STATUS, AGEING DATE, SOD ..., ESCALATION DATE). The columns are recognized by name;
+the import preview can change any of them.
+
+- **CVEs**: the CVE column when it holds any (values such as "NA" are ignored); otherwise they
+  are read from the vulnerability name, then the synopsis, references (SEEALSO) and description.
+  Typed forms such as `cve 2021 44228` or `CVE–2021–44228` are recognized. The plugin output is
+  not read, since it can name unrelated CVEs.
+- **Host**: IP ADDRESS and NODE NAME (a dotted node name is treated as an FQDN).
+- **Node details** (Node Type, HARDWARE MAKE/OEM, MSP, DOMAIN NAME, OS NAME / VERSION) are written
+  to the asset only where it has none, so an uploaded inventory always wins. The other node
+  columns (LOB, SUB-DOMAIN NAME, DOMAIN BY VA, Domain Owner, CORE/CII/CTI, CIRCLE, APPLICATION
+  NAME, HARDWARE MODEL, NODE APPLICATION SOFTWARE RELEASE VERSION, Solution Owner) are kept as
+  asset attributes, usable in dedup rules, summaries and filters as `attr:<column>`.
+- **Status**: rows whose Vulnerability Status reads Closed / Fixed / Resolved / Remediated /
+  Patched / False positive are not imported as open findings (reported as skipped rows).
+- **AGEING DATE** is read as the first-seen date.
+- Every other column (MS / VA bucket and remarks, both Action Plan columns, SOD fields, quarter
+  columns, escalation) is kept on each finding under its own header.
+- The upload still goes to one line of business (the one chosen in the upload), whatever the
+  sheet's LOB column says.
 
 ### Tenable Security Center sync (Settings → Scanner sync)
 

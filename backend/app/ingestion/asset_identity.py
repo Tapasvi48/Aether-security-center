@@ -150,6 +150,7 @@ class AssetResolver:
         # A host contributes one row per finding; resolve each distinct identity once.
         self._seen: dict[tuple, HostAsset] = {}
         self._last: tuple | None = None
+        self._attrs_done: set = set()
         for host in candidates:
             self._add(host)
         # Read once, not a query per new host: the host_keys already taken under this LOB's
@@ -221,9 +222,16 @@ class AssetResolver:
         quick = (item.host_ip, item.host_fqdn, item.netbios_name, item.mac_address, item.host_id_ext, item.agent_id)
         last = self._last
         if last is not None and last[0] == quick and last[1] is item.host_properties:
-            return last[2]
-        host = self._resolve(item)
-        self._last = (quick, item.host_properties, host)
+            host = last[2]
+        else:
+            host = self._resolve(item)
+            self._last = (quick, item.host_properties, host)
+        # A scan sheet's node details (VA tracker format): applied once per asset per scan, and
+        # not stored on every finding row.
+        attrs = item.raw_row.pop("host_attributes", None) if item.raw_row else None
+        if attrs and host.id not in self._attrs_done:
+            self._attrs_done.add(host.id)
+            fill_host_attributes(host, attrs)
         return host
 
     def _resolve(self, item: ParsedHostFinding) -> HostAsset:
@@ -272,6 +280,48 @@ class AssetResolver:
             host.operating_system = os_name[:512]
         if self.lob and not host.lob:
             host.lob = self.lob
+
+
+# Node details a VA tracker sheet carries beside each finding, as the inventory template stores
+# them: (attribute, asset column or None, custom_fields key or None). See app/grouping/rules.py.
+_HOST_ATTR_TARGETS = (
+    ("node_type", "node_type", None),
+    ("oem", "oem", "oem"),
+    ("msp", "support_org", "msp"),
+    ("os_version", "software_version", "os_version"),
+    ("domain_name", None, "domain_name"),
+    ("node_name", None, "node_name"),
+    ("os_name", "operating_system", None),
+)
+_COLUMN_LIMIT = {"node_type": 128, "operating_system": 512}
+
+
+def fill_host_attributes(host: HostAsset, attrs: dict) -> None:
+    """Writes a scan sheet's node details onto the asset - only where the asset has none, so an
+    uploaded inventory (or an analyst's edit) always wins over what a scan sheet says. Extra node
+    columns (Circle, Core/CII/CTI, Hardware model...) go to inventory_attributes the same way,
+    which makes them usable in dedup rules, summaries and filters (attr:<header>)."""
+    custom = dict(host.custom_fields or {})
+    custom_changed = False
+    for key, column, custom_key in _HOST_ATTR_TARGETS:
+        value = attrs.get(key)
+        if not value:
+            continue
+        value = str(value).strip()
+        if column and not getattr(host, column, None):
+            setattr(host, column, value[: _COLUMN_LIMIT.get(column, 255)])
+        if custom_key and not custom.get(custom_key):
+            custom[custom_key] = value
+            custom_changed = True
+    if custom_changed:
+        host.custom_fields = custom
+    extra = attrs.get("extra") or {}
+    if extra:
+        current = dict(host.inventory_attributes or {})
+        added = {k: v for k, v in extra.items() if v and not current.get(k)}
+        if added:
+            current.update(added)
+            host.inventory_attributes = current
 
 
 def _parse_time(props: dict, name: str) -> datetime | None:

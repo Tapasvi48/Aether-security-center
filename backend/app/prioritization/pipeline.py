@@ -1321,9 +1321,19 @@ def score_dedup_key(
             actors=cs.actors,
             telecom_actors=cs_telecom_actors,
         )
-    # CrowdStrike can know a KEV listing or a base score the scanner and the public feeds did
-    # not supply; it never lowers either.
-    is_kev = is_kev or cs.is_cisa_kev
+    # When CrowdStrike rates the CVE (an ExPRT rating), the threat is read from CrowdStrike alone
+    # so the two never disagree: its KEV flag, exploit status and CVSS. The public feeds (KEV
+    # catalogs, EPSS, Exploit-DB / Metasploit, GreyNoise, NVD exploit references) are the
+    # fallback for CVEs CrowdStrike does not rate - see scoring.cs_only.
+    cs_rated = (cs.exprt_rating or "").strip().upper() in scoring.EXPRT_BANDS
+    if cs_rated:
+        is_kev = cs.is_cisa_kev
+        intel_used: dict = {}
+        evidence_cve_count = 1 if (cs.is_cisa_kev or (cs.exploit_status or 0) >= EXPLOIT_AVAILABLE) else 0
+    else:
+        # CrowdStrike can know a KEV listing the public feeds did not supply; it never lowers one.
+        is_kev = is_kev or cs.is_cisa_kev
+        intel_used = intel
     if max_cvss_v3 is None and cs.base_score is not None:
         max_cvss_v3 = cs.base_score
     # Neither the scanner nor CrowdStrike gave a CVSS: NVD's base score (cached; the scheduled
@@ -1353,13 +1363,13 @@ def score_dedup_key(
         cs_exploit_status=cs.exploit_status,
         cs_telecom_actors=cs_telecom_actors,
         is_kev=is_kev,
-        in_vulncheck_kev=any(i.in_vulncheck_kev for i in intel.values()),
-        exploit_available=any(i.exploit_available for i in intel.values()),
-        exploit_sources=exploit_sources,
-        active_exploitation=any(i.active_exploitation for i in intel.values()),
-        nvd_poc_available=any(i.nvd_poc for i in intel.values()),
+        in_vulncheck_kev=any(i.in_vulncheck_kev for i in intel_used.values()),
+        exploit_available=any(i.exploit_available for i in intel_used.values()),
+        exploit_sources=exploit_sources if not cs_rated else [],
+        active_exploitation=any(i.active_exploitation for i in intel_used.values()),
+        nvd_poc_available=any(i.nvd_poc for i in intel_used.values()),
         evidence_cve_count=evidence_cve_count,
-        epss_score=epss_score,
+        epss_score=epss_score if not cs_rated else None,
         cvss_v3=max_cvss_v3,
     )
 
@@ -1371,14 +1381,14 @@ def score_dedup_key(
     # Every named source of confirmed exploit evidence, not just the bulk PoC feeds -
     # persisted on the group so the UI can say exactly which source(s) justify escalation.
     confirmed_sources = sorted(
-        set(exploit_sources)
+        set(signals.exploit_sources or [])
         | ({"cisa_kev"} if is_kev else set())
         | ({"vulncheck_kev"} if signals.in_vulncheck_kev else set())
         | ({"greynoise_active_exploitation"}
            if any(getattr(i, "greynoise_active", False) or (i.active_exploitation and not getattr(i, "vendor_exploited", False))
-                  for i in intel.values())
+                  for i in intel_used.values())
            else set())
-        | ({"vendor_advisory_exploited"} if any(getattr(i, "vendor_exploited", False) for i in intel.values()) else set())
+        | ({"vendor_advisory_exploited"} if any(getattr(i, "vendor_exploited", False) for i in intel_used.values()) else set())
         | ({"crowdstrike_actively_used"} if signals.cs_actively_used else set())
         | (
             {"crowdstrike_exploit_available"}
@@ -1395,7 +1405,7 @@ def score_dedup_key(
     # actually links an "Exploit"-tagged reference, _layer_nvd_pocs already put those URLs
     # under "nvd" and they win over the synthetic detail-page link.
     exploit_links: dict[str, list[str]] = {}
-    for i in intel.values():
+    for i in intel_used.values():
         for src, urls in i.exploit_links.items():
             bucket_urls = exploit_links.setdefault(src, [])
             for url in urls:
@@ -1449,7 +1459,7 @@ def score_dedup_key(
     if applied_controls:
         tags.append(TAG_COMPENSATED)
     scanner_facts = facts.scanner if facts is not None else _scanner_facts(db, group_ids)
-    if scanner_facts.frameworks:
+    if scanner_facts.frameworks and not cs_rated:
         tags.append(TAG_EXPLOIT_FRAMEWORK)
     if scanner_facts.risk_accepted:
         tags.append(TAG_SCANNER_RISK_ACCEPTED)
@@ -1479,11 +1489,12 @@ def score_dedup_key(
         evidence = _evidence_set(signals, None, public_exploit_enabled)
         # The scanner's own exploit flag ("Exploit?" / "Exploit Ease: Exploits are available")
         # - the only exploit signal a finding without a CVE has.
-        if facts.scanner_exploit if facts is not None else _scanner_reports_exploit(db, group_ids):
+        # Not read when CrowdStrike rates the CVE (scoring.cs_only).
+        if not cs_rated and (facts.scanner_exploit if facts is not None else _scanner_reports_exploit(db, group_ids)):
             evidence.add("scanner_exploit")
         # "Exploit Frameworks" (Metasploit, Core Impact, CANVAS): a packaged exploit, which
         # the public rating treats like a weaponized one. VPR is a floor on the same rating.
-        if scanner_facts.frameworks:
+        if scanner_facts.frameworks and not cs_rated:
             evidence.add("scanner_framework")
         # No CVSS (common for findings without a CVE): the scanner's severity stands in.
         rating_cvss_input = max_cvss_v3
@@ -1523,6 +1534,7 @@ def score_dedup_key(
                     exprt_rating=cs.exprt_rating,
                     cs_exploit_status=cs.exploit_status,
                     cs_has_data=cs.has_data,
+                    cs_is_kev=cs.is_cisa_kev,
                     host_count=host_count,
                     open_host_count=open_host_count,
                     rating_cvss=cs.rating_cvss,
@@ -1636,15 +1648,17 @@ def score_dedup_key(
         }
         # What the scanner's own columns said (Tenable.sc export): shown beside the rating.
         breakdown["scanner"] = {
-            "vpr_score": scanner_facts.vpr,
+            # The scanner's exploit columns and VPR are not read when CrowdStrike rates the CVE.
+            "vpr_score": scanner_facts.vpr if not cs_rated else None,
             "exploit_reported": "scanner_exploit" in evidence,
-            "exploit_frameworks": scanner_facts.frameworks,
+            "exploit_frameworks": scanner_facts.frameworks if not cs_rated else [],
             "risk_accepted": scanner_facts.risk_accepted,
             "security_eol_date": scanner_facts.eol_date,
             "end_of_life": scanner_facts.end_of_life,
         }
         breakdown["base_score"] = scored.base_score
         breakdown["threat"] = scored.threat_detail
+        breakdown["explain"] = scored.explain
         breakdown["adjustments"] = scored.adjustments
         breakdown["threat_level"] = scored.threat_level
         breakdown["cap"] = scored.cap

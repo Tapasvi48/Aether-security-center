@@ -3,7 +3,7 @@
  * subtle "Local only" label for screens with no backend counterpart, the toaster for write errors,
  * and the backend score breakdown (0–100).
  */
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { Fragment, createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Icon } from "../ui/icons";
 import { Spinner, useToast, cx } from "../ui/kit";
@@ -149,37 +149,117 @@ const tone = (r: number) => (r >= 0.8 ? "var(--crit)" : r >= 0.6 ? "var(--high)"
 
 interface ThreatPart { key: string; label: string; weight: number; score: number; value: string }
 interface ThreatFactor { key: string; label: string; value: string; source: string; effect: string; used: boolean; decides: boolean }
-interface ThreatDetail { rating: string; source: string; rule: string; band: [number, number]; position: number; parts: ThreatPart[]; value: number; factors: ThreatFactor[] }
+interface LadderRule { level: string; rule: string; met: boolean; decides: boolean }
+interface ThreatDetail {
+  rating: string; source: string; rule: string; band: [number, number]; position: number; parts: ThreatPart[]; value: number; factors: ThreatFactor[];
+  ladder?: LadderRule[] | null; position_formula?: string; value_formula?: string; why?: string; position_why?: string; not_used?: string | null;
+}
 interface Adjustment { key: string; label: string; factor: number; applied: boolean; detail: string }
+interface Explain {
+  signals?: Record<string, { why: string; steps: string[] }>; base?: string; weights_why?: string; gate_why?: string | null;
+  adjust_why?: Record<string, string>;
+}
 
 const r1 = (n: number) => (Math.round(n * 10) / 10).toFixed(1);
 const RATING_TONE: Record<string, string> = { CRITICAL: "tone-crit", HIGH: "tone-high", MEDIUM: "tone-med", LOW: "tone-low", INFO: "tone-neutral" };
 
-/** The backend's score for a unified vulnerability, as a plain calculation: each part's value × its weight, then the adjustments. */
+/** Why each part of the score exists - used when a vulnerability was scored before the backend sent its own explanation. */
+const WHY: Record<string, string> = {
+  threat: "How likely the flaw is to be used against you and how much damage it allows: the likelihood half of risk = likelihood × impact. It also gates the other two signals.",
+  node_criticality: "The impact half of risk: the same flaw matters more on a node subscribers depend on (HSS, MME, core router) than on a lab server. Rated 1–10 per node type from the telecom catalog unless the inventory or a rule sets it.",
+  blast_radius: "The same flaw open on many nodes is a wider target and a larger outage. Log scale, because the second host adds more risk than the four-hundredth.",
+  exposure: "An internet-facing host can be reached by any attacker, not only one already inside the network.",
+  edr: "An EDR agent on every affected host makes exploitation more likely to be detected and stopped.",
+  controls: "A compensating control lowers the chance the flaw can be used.",
+  sla: "Still open past its remediation deadline: the longer a known flaw stays open, the more time attackers have.",
+  ceiling: "Scores above 90 are eased toward 100 so the worst findings still rank against each other.",
+  cap: "The threat level limits how high context can lift a score: context amplifies a threat, it is not one.",
+  exploit_floor: "Exploited in the wild is never below High, whatever the weighted score says.",
+  sop: "A team SOP rule moved the bucket.",
+};
+
+/** Where the threat rating came from: CrowdStrike ExPRT, or the public rules (also on list rows, which carry only the rating source). */
+export function threatSource(v: ScoredVuln): "crowdstrike" | "public" | undefined {
+  const bd = (v.live?.breakdown ?? {}) as { threat?: { source?: string }; cve_profile?: { rating_source?: string } };
+  const s = bd.threat?.source ?? bd.cve_profile?.rating_source;
+  return s === "crowdstrike" || s === "public" ? s : undefined;
+}
+
+function Expand({ open, onToggle, label }: { open: boolean; onToggle: () => void; label: string }) {
+  return (
+    <button type="button" className="lv-exp" onClick={(e) => { e.stopPropagation(); onToggle(); }} aria-expanded={open} title={open ? "Hide the calculation" : `How ${label} is calculated and why it counts`}>
+      <Icon name={open ? "chevronDown" : "chevronRight"} size={13} />
+    </button>
+  );
+}
+
+function Steps({ steps, why, extra }: { steps?: string[]; why?: string; extra?: ReactNode }) {
+  return (
+    <div className="lv-why">
+      {steps && steps.length > 0 && <ol className="lv-steps">{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>}
+      {extra}
+      {why && <p className="lv-why-text"><b>Why this factor: </b>{why}</p>}
+    </div>
+  );
+}
+
+function ThreatExtra({ td }: { td: ThreatDetail }) {
+  return (
+    <>
+      <div className="lv-chips">
+        {td.factors.map((f) => (
+          <span key={f.key} className={cx("lv-chip", f.decides && "decides", !f.used && "off")} title={`${f.source}: ${f.effect}`}>
+            <span className="k">{f.label}</span><b>{f.value}</b>
+          </span>
+        ))}
+      </div>
+      {td.not_used && <p className="faint xs" style={{ margin: 0 }}>{td.not_used}</p>}
+      {td.ladder && td.ladder.length > 0 && (
+        <div className="lv-ladder" aria-label="Public rating rules, tried in order">
+          <div className="faint xs">No CrowdStrike ExPRT rating, so the public rules decide. They are tried top to bottom; the first one met sets the rating.</div>
+          {td.ladder.map((r, i) => (
+            <div key={i} className={cx("lv-rung", r.decides && "decides", !r.met && "off")}>
+              <span className={cx("badge", RATING_TONE[r.level] ?? "tone-neutral")}>{cap1(r.level)}</span>
+              <span className="grow">{r.rule}</span>
+              <span className="mono xs">{r.decides ? "← decides" : r.met ? "met" : "no"}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {td.position_why && <p className="faint xs" style={{ margin: 0 }}>{td.position_why}</p>}
+    </>
+  );
+}
+
+/** The backend's score for a unified vulnerability, as a plain calculation: each part's value × its weight, then the
+ * adjustments. Every row opens (chevron) to show how its number was worked out and why that factor is part of the score. */
 export function LiveScoreBreakdown({ v, compact }: { v: ScoredVuln; compact?: boolean }) {
   const threshold = liveDataSlice.useSelect((d) => d.scoring?.options?.prioritize_threshold);
   const live = v.live!;
-  const bd = live.breakdown as Bd & { threat?: ThreatDetail; base_score?: number; adjustments?: Adjustment[] };
+  const bd = live.breakdown as Bd & { threat?: ThreatDetail; base_score?: number; adjustments?: Adjustment[]; explain?: Explain };
   const thr = threshold ?? riskPct(0.6);
   const score = live.score;
-  const [all, setAll] = useState(!compact);
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const toggle = (k: string) => setOpen((o) => ({ ...o, [k]: !o[k] }));
   const parts = bd.contributions ?? [];
   const td = bd.threat;
+  const ex = bd.explain;
   const adj = (bd.adjustments ?? []).filter((a) => a.applied && a.key !== "cap");
   const base = bd.base_score ?? parts.reduce((a, c) => a + c.points, 0);
   const crit = bd.node_criticality;
   const subOf = (c: Contribution): string => {
-    if (c.key === "threat") return td ? `${cap1(td.rating)} · ${td.source === "crowdstrike" ? "CrowdStrike" : "public rating"}` : c.detail;
+    if (c.key === "threat") return td ? `${cap1(td.rating)} · ${td.source === "crowdstrike" ? "CrowdStrike ExPRT" : "public rules"}` : c.detail;
     if (c.key === "node_criticality") return crit ? `${crit.value}/10${crit.catalog_entry ? ` · ${crit.catalog_entry.name}` : ""}` : c.detail.replace(/ \(x[0-9.]+ - threat gate\)/, "");
     return c.detail.replace(/ \(full at \d+\)/, "").replace(/ \(x[0-9.]+ - threat gate\)/, "");
   };
   const gateOf = (c: Contribution) => (c.key !== "threat" && c.weight * c.normalized > 0.01 ? c.points / (c.weight * c.normalized) : 1);
+  const stepsOf = (c: Contribution): string[] => ex?.signals?.[c.key]?.steps ?? [c.detail];
   return (
     <div className={cx("lv-score", compact && "compact")}>
       <div className="lv-score-head">
         <span className="lv-score-num" style={{ color: score === null ? "var(--ink-3)" : tone(score / 100) }}>{score === null ? "—" : Math.round(score)}<small>/100</small></span>
         <span className={cx("badge", v.score.prioritized ? "tone-crit" : "tone-neutral")}>{score === null ? "Not scored yet" : v.score.prioritized ? `Prioritized · ≥ ${thr}` : live.exception ? `Excepted · ${live.exception.ref}` : v.status === "resolved" ? "Resolved" : `Below ${thr}`}</span>
-        {td && <span className={cx("badge", RATING_TONE[td.rating] ?? "tone-neutral")} title={td.rule}>Threat {cap1(td.rating)}</span>}
+        {td && <span className={cx("badge", RATING_TONE[td.rating] ?? "tone-neutral")} title={td.rule}>Threat {cap1(td.rating)}{td.source === "crowdstrike" ? " · CrowdStrike" : ""}</span>}
         {!live.hostsLoaded && !parts.length && <span className="inline-loading xs"><Spinner size="sm" />Loading the full breakdown…</span>}
       </div>
       <div className="lv-score-meter" title={`Prioritize threshold ${thr}`}>
@@ -191,61 +271,67 @@ export function LiveScoreBreakdown({ v, compact }: { v: ScoredVuln; compact?: bo
         <div className="lv-calc" aria-label="How the score is calculated">
           {parts.map((c) => {
             const g = gateOf(c);
+            const k = `s:${c.key}`;
             return (
-              <div key={c.key} className="lv-calc-row">
-                <span className="nm">{c.label}</span>
-                <span className="sub ellipsis" title={c.detail}>{subOf(c)}</span>
-                <span className="math mono" title={g < 0.995 ? "Node criticality and blast radius count in proportion to the threat (threat gate)" : undefined}>
-                  {r1(c.normalized * 10)}/10 × {Math.round(c.weight)}{g < 0.995 ? ` × ${g.toFixed(2)}` : ""}
-                </span>
-                <b className="pts mono">{r1(c.points)}</b>
-              </div>
+              <Fragment key={c.key}>
+                <div className={cx("lv-calc-row", "openable", open[k] && "open")} onClick={() => toggle(k)}>
+                  <span className="nm"><Expand open={!!open[k]} onToggle={() => toggle(k)} label={c.label.toLowerCase()} />{c.label}</span>
+                  <span className="sub ellipsis" title={c.detail}>{subOf(c)}</span>
+                  <span className="math mono" title={g < 0.995 ? "Node criticality and blast radius count in proportion to the threat (threat gate)" : undefined}>
+                    {r1(c.normalized * 10)}/10 × {Math.round(c.weight)}{g < 0.995 ? ` × ${g.toFixed(2)}` : ""}
+                  </span>
+                  <b className="pts mono">{r1(c.points)}</b>
+                </div>
+                {open[k] && (
+                  <div className="lv-calc-more">
+                    <Steps steps={stepsOf(c)} why={ex?.signals?.[c.key]?.why ?? (c.key === "threat" && td?.why ? td.why : WHY[c.key])}
+                      extra={c.key === "threat" && td ? <><ThreatExtra td={td} />{td.why && ex?.signals?.threat && <p className="lv-why-text"><b>Why this source: </b>{td.why}</p>}</> : undefined} />
+                  </div>
+                )}
+              </Fragment>
             );
           })}
-          <div className="lv-calc-row total"><span className="nm">Base score</span><span /><span /><b className="pts mono">{r1(base)}</b></div>
-          {adj.map((a) => (
-            <div key={a.key} className="lv-calc-row adj">
-              <span className="nm">{a.label}</span>
-              <span className="sub ellipsis" title={a.detail}>{a.detail}</span>
-              <span className="math mono">× {a.factor.toFixed(2)}</span>
-              <span />
+          <div className={cx("lv-calc-row", "total", "openable", open.base && "open")} onClick={() => toggle("base")}>
+            <span className="nm"><Expand open={!!open.base} onToggle={() => toggle("base")} label="the base score" />Base score</span><span /><span /><b className="pts mono">{r1(base)}</b>
+          </div>
+          {open.base && (
+            <div className="lv-calc-more">
+              <Steps steps={ex?.base ? [ex.base] : undefined}
+                extra={<>{ex?.gate_why && <p className="lv-why-text"><b>Threat gate: </b>{ex.gate_why}</p>}</>}
+                why={ex?.weights_why ?? "Threat and node criticality weigh the same (risk is likelihood × impact); blast radius only scales impact, so it weighs less. The weights are set on the Risk scoring page and add up to 100."} />
             </div>
-          ))}
+          )}
+          {adj.map((a) => {
+            const k = `a:${a.key}`;
+            return (
+              <Fragment key={a.key}>
+                <div className={cx("lv-calc-row", "adj", "openable", open[k] && "open")} onClick={() => toggle(k)}>
+                  <span className="nm"><Expand open={!!open[k]} onToggle={() => toggle(k)} label={a.label.toLowerCase()} />{a.label}</span>
+                  <span className="sub ellipsis" title={a.detail}>{a.detail}</span>
+                  <span className="math mono">× {a.factor.toFixed(2)}</span>
+                  <span />
+                </div>
+                {open[k] && <div className="lv-calc-more"><Steps steps={[`${a.detail}: score × ${a.factor.toFixed(2)}`]} why={ex?.adjust_why?.[a.key] ?? WHY[a.key]} /></div>}
+              </Fragment>
+            );
+          })}
           {bd.cap && (
-            <div className="lv-calc-row adj"><span className="nm">Threat cap</span><span className="sub ellipsis" title={`${Math.round(bd.cap.uncapped)} before the cap`}>{bd.cap.label}</span><span className="math mono">≤ {Math.round(bd.cap.limit)}</span><span /></div>
+            <>
+              <div className={cx("lv-calc-row", "adj", "openable", open.cap && "open")} onClick={() => toggle("cap")}>
+                <span className="nm"><Expand open={!!open.cap} onToggle={() => toggle("cap")} label="the threat cap" />Threat cap</span>
+                <span className="sub ellipsis" title={`${Math.round(bd.cap.uncapped)} before the cap`}>{bd.cap.label}</span><span className="math mono">≤ {Math.round(bd.cap.limit)}</span><span />
+              </div>
+              {open.cap && <div className="lv-calc-more"><Steps steps={[`${r1(bd.cap.uncapped)} before the cap, limited to ${Math.round(bd.cap.limit)} for a ${bd.cap.level} threat`]} why={ex?.adjust_why?.cap ?? WHY.cap} /></div>}
+            </>
           )}
           <div className="lv-calc-row final"><span className="nm">Risk score</span><span className="sub">{live.bucket ? `${cap1(live.bucket)} priority` : ""}</span><span /><b className="pts mono">{score === null ? "—" : Math.round(score)}</b></div>
         </div>
       )}
-
-      {td && (
-        <div className="lv-threat">
-          <div className="lv-threat-head">
-            <span className="strong">Threat rating {cap1(td.rating)}</span>
-            <span className="muted small">· {td.rule}</span>
-          </div>
-          <div className="lv-chips">
-            {td.factors.map((f) => (
-              <span key={f.key} className={cx("lv-chip", f.decides && "decides", !f.used && "off")} title={`${f.source}: ${f.effect}`}>
-                <span className="k">{f.label}</span><b>{f.value}</b>
-              </span>
-            ))}
-          </div>
-          {all && (
-            <div className="faint xs" style={{ lineHeight: 1.5 }}>
-              {cap1(td.rating)} is {Math.round(td.band[0] * 100)}–{Math.round(td.band[1] * 100)}% of the threat points. Its place in that range:{" "}
-              {td.parts.map((p, i) => <span key={p.key}>{i ? " + " : ""}{p.label.replace(/ \(.*\)/, "")} {p.value} × {Math.round(p.weight * 100)}%</span>)} = {Math.round(td.position * 100)}%, so the threat counts {r1(td.value * 10)}/10.
-            </div>
-          )}
-        </div>
+      {parts.length > 0 && !Object.values(open).some(Boolean) && (
+        <div className="faint xs">Open any row (▸) to see how it is worked out and why it is part of the score.</div>
       )}
-      {!td && parts.length > 0 && <div className="faint xs">{parts.find((c) => c.key === "threat")?.detail}</div>}
+      {!parts.length && td && <div className="faint xs">{td.rule}</div>}
       <ScannerTags bd={bd} />
-      {compact && td && (
-        <button type="button" className="vx-sc-toggle" onClick={() => setAll(!all)} aria-expanded={all}>
-          <Icon name={all ? "chevronUp" : "chevronDown"} size={13} />{all ? "Less" : "How the threat rating is placed"}
-        </button>
-      )}
     </div>
   );
 }

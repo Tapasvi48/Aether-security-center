@@ -61,7 +61,8 @@ def test_exprt_alone_rates_the_cve():
 
 
 def test_known_exploited_is_never_below_high():
-    for kw in ({"evidence": {"cisa_kev"}}, {"cs_exploit_status": 90}):
+    # CrowdStrike's own KEV flag or "actively used" - the facts CrowdStrike reports.
+    for kw in ({"cs_is_kev": True}, {"cs_exploit_status": 90}):
         r = _score(exprt_rating="LOW", cs_has_data=True, **kw)
         assert r.threat_detail["rating"] == "HIGH" and r.threat_level == "HIGH"
         assert _band("HIGH")(_part(r, "threat").normalized)
@@ -70,13 +71,45 @@ def test_known_exploited_is_never_below_high():
 
 
 def test_place_in_band_blends_cvss_exploit_and_likelihood():
+    # CrowdStrike rates it: CVSS and CrowdStrike's exploit status place it; EPSS is public, not read.
     plain = _score(exprt_rating="HIGH", cs_has_data=True, rating_cvss=8.0)
     exploited = _score(exprt_rating="HIGH", cs_has_data=True, rating_cvss=8.0, cs_exploit_status=60)
     likely = _score(exprt_rating="HIGH", cs_has_data=True, rating_cvss=8.0, cs_exploit_status=60, epss_percentile=0.99)
     a, b, c = (_part(x, "threat").normalized for x in (plain, exploited, likely))
-    assert a < b < c and all(_band("HIGH")(x) for x in (a, b, c))
-    keys = [p["key"] for p in likely.threat_detail["parts"]]
-    assert keys == ["severity", "exploit", "likelihood"]
+    assert a < b == c and all(_band("HIGH")(x) for x in (a, b, c))
+    assert [p["key"] for p in likely.threat_detail["parts"]] == ["severity", "exploit"]
+    # The public rating still blends all three.
+    pub = _score(cvss_v3=8.0, epss_score=0.2, epss_percentile=0.99)
+    assert [p["key"] for p in pub.threat_detail["parts"]] == ["severity", "exploit", "likelihood"]
+
+
+def test_crowdstrike_rating_ignores_public_feeds():
+    """When CrowdStrike rates the CVE the public KEV catalog, EPSS, exploit feeds and the
+    scanner's exploit columns are not read and not listed, so they cannot contradict it."""
+    base = dict(exprt_rating="LOW", cs_has_data=True, cs_exploit_status=0, rating_cvss=5.0)
+    quiet = _score(**base)
+    noisy = _score(**base, evidence={"cisa_kev", "vulncheck_kev", "weaponized_exploit", "scanner_exploit"},
+                   epss_score=0.9, epss_percentile=0.99, vpr_score=9.5)
+    assert noisy.score == quiet.score and noisy.threat_detail["rating"] == "LOW"
+    keys = {f["key"] for f in noisy.threat_detail["factors"]}
+    assert keys == {"exprt", "cs_exploit", "kev", "cvss"}
+    assert noisy.threat_detail["not_used"] and noisy.threat_detail["ladder"] is None
+    # Telecom intel is the team's own and still counts.
+    tel = _score(**base, evidence={"telecom_campaign"})
+    assert tel.threat_detail["rating"] == "HIGH"
+
+
+def test_public_rating_ladder_and_explanation():
+    r = _score(node=8, cvss_v3=7.5, epss_score=0.02, open_host_count=37)
+    ladder = r.threat_detail["ladder"]
+    assert [x["decides"] for x in ladder].count(True) == 1
+    first = next(x for x in ladder if x["decides"])
+    assert first["level"] == r.threat_detail["rating"] == "MEDIUM" and "EPSS" in first["rule"]
+    ex = r.explain["signals"]
+    assert set(ex) == {"threat", "node_criticality", "blast_radius"}
+    assert all(v["why"] and v["steps"] for v in ex.values())
+    assert any("log10(37)" in s for s in ex["blast_radius"]["steps"])
+    assert any("(8 − 1) ÷ 9" in s for s in ex["node_criticality"]["steps"])
 
 
 @pytest.mark.parametrize(

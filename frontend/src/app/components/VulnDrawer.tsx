@@ -6,7 +6,7 @@ import { Icon } from "../ui/icons";
 import { Drawer, CvssPill, SeverityBadge, Badge, Tag, navigateTo, cx } from "../ui/kit";
 import { AssetDrawer } from "./AssetDrawer";
 import { BrandIcon, hasBrand } from "../ui/brands";
-import { Person, ScoreBreakdown, SourceTag, StatusBadge, VulnActions, VulnIcon, fmtPct } from "../pages/vulns/shared";
+import { IntelBadges, MoreText, Person, ScoreBreakdown, SourceTag, StatusBadge, VulnActions, VulnIcon } from "../pages/vulns/shared";
 
 export interface VulnDrawerProps { vulnId: string | null; onClose: () => void }
 
@@ -44,8 +44,7 @@ function VulnDrawerBody({ vulnId, onClose }: { vulnId: string; onClose: () => vo
           <span className="mono">{v.cve}</span>
           <SeverityBadge severity={v.severity} />
           <CvssPill score={v.cvss} />
-          {v.kev && <Badge tone="pink">KEV</Badge>}
-          <Badge tone="neutral">EPSS {fmtPct(v.epss)}</Badge>
+          <IntelBadges v={v} />
           <StatusBadge v={v} />
         </span>}
         actions={<button className="btn sm" onClick={openFull}><Icon name="external" size={14} />Open full page</button>}>
@@ -68,7 +67,7 @@ function VulnDrawerBody({ vulnId, onClose }: { vulnId: string; onClose: () => vo
 
         <section className="col" style={{ gap: 8 }}>
           <div className="section-label">Remediation</div>
-          <div className="vx-fix">{v.fix}</div>
+          <MoreText className="vx-fix" text={v.fix} lines={4} />
           {kase ? (
             <button className="vx-case" style={{ textAlign: "left" }} onClick={() => { onClose(); navigateTo(`/remediation/cases/${kase.id}`); }}>
               <div className="row" style={{ gap: 8 }}><Icon name="folderOpen" size={14} /><span className="strong grow ellipsis">{kase.title}</span><SeverityBadge severity={kase.priority} /></div>
@@ -98,7 +97,7 @@ function VulnDrawerBody({ vulnId, onClose }: { vulnId: string; onClose: () => vo
 
         <section className="col" style={{ gap: 8 }}>
           <div className="section-label">About</div>
-          <p className="muted">{v.description}</p>
+          <MoreText className="muted" text={v.description} lines={3} />
           <div className="row wrap" style={{ gap: 6 }}>
             <Tag>{v.cwe}</Tag><Tag className="vx-brandtag"><BrandIcon name={v.vendor} size={14} />{v.vendor}</Tag><Tag>{v.product}</Tag><Tag>{v.exploitMaturity}</Tag>
             {v.tags.map((t) => <Tag key={t}>{t}</Tag>)}

@@ -494,7 +494,9 @@ def _run_ingestion(db: Session, scan_import: ScanImport, file_path: str, resume:
             scan_import.error_message = ((scan_import.error_message + " ") if scan_import.error_message else "") + note
         scan_import.finding_count = finding_count
         progress.update("grouping", rows=consumed, findings=finding_count, parsed=True,
-                        skipped_rows=skipped or None, rows_total=consumed + skipped if tabular_format else rows_total)
+                        skipped_rows=skipped or None, rows_total=consumed + skipped if tabular_format else rows_total,
+                        closed_rows=parse_stats.get("closed_rows") or None,
+                        cves_from_text=parse_stats.get("cves_from_text") or None)
     else:
         finding_count = scan_import.finding_count or 0
         progress.update("grouping", resumed_at="grouping")

@@ -64,6 +64,41 @@ export function useSla(v: Pick<Vulnerability, "severity" | "firstSeen" | "status
   return { days, due: due.toISOString(), overdue };
 }
 
+/* ------------------------------------------------------------------ long text */
+/**
+ * Long scanner text (description, solution) shown short: the first few lines, with "Show more" when
+ * there is more. Keeps the vulnerability panel readable when a plugin's description runs to pages.
+ */
+export function MoreText({ text, lines = 3, className, mono }: { text?: string; lines?: number; className?: string; mono?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const t = (text ?? "").trim();
+  if (!t) return <span className="faint small">No details from the scanner.</span>;
+  const long = t.length > lines * 110 || t.split("\n").length > lines;
+  return (
+    <div className={cx("vx-more", className)}>
+      <div className={cx("vx-more-text", mono && "mono", long && !open && "clamped")} style={long && !open ? { WebkitLineClamp: lines } : undefined}>{t}</div>
+      {long && <button type="button" className="link small" onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</button>}
+    </div>
+  );
+}
+
+/** Threat-intel badges for a header: CrowdStrike's rating when CrowdStrike rates the CVE, else the public KEV / EPSS. */
+export function IntelBadges({ v, long }: { v: Pick<ScoredVuln, "kev" | "epss" | "live">; long?: boolean }) {
+  const bd = (v.live?.breakdown ?? {}) as { threat?: { source?: string; rating?: string }; cve_profile?: { rating_source?: string; rating?: string; exprt_rating?: string } };
+  const cs = (bd.threat?.source ?? bd.cve_profile?.rating_source) === "crowdstrike";
+  if (cs) {
+    const r = String(bd.threat?.rating ?? bd.cve_profile?.rating ?? bd.cve_profile?.exprt_rating ?? "");
+    const t = r.toUpperCase() === "CRITICAL" ? "tone-crit" : r.toUpperCase() === "HIGH" ? "tone-high" : r.toUpperCase() === "MEDIUM" ? "tone-med" : "tone-neutral";
+    return <span className={cx("badge", t)} title="CrowdStrike rates this CVE: its ExPRT rating is used and the public feeds (KEV, EPSS) are not">CrowdStrike ExPRT {r ? r.charAt(0) + r.slice(1).toLowerCase() : ""}</span>;
+  }
+  return (
+    <>
+      {v.kev && <span className="badge tone-pink">{long ? "CISA KEV" : "KEV"}</span>}
+      <span className={cx("badge", long ? (v.epss >= 0.5 ? "tone-crit" : v.epss >= 0.1 ? "tone-high" : "tone-neutral") : "tone-neutral")}>EPSS {fmtPct(v.epss)}</span>
+    </>
+  );
+}
+
 /* ------------------------------------------------------------------ risk out of 100 */
 export function riskTone(r: number) { return r >= 0.8 ? "var(--crit)" : r >= 0.6 ? "var(--high)" : r >= 0.4 ? "var(--med)" : "var(--low)"; }
 
