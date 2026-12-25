@@ -258,7 +258,9 @@ class ApiTests(DBCase):
 
     def test_profiles_endpoint(self):
         d = self.client.get("/api/easm/scan/profiles").json()
-        self.assertEqual([p["key"] for p in d["profiles"]], list(policy.PROFILE_ORDER))
+        # the built-in presets are no longer offered; only saved profiles are, starting with the default "Custom"
+        self.assertEqual([p["key"] for p in d["profiles"]], [policy.DEFAULT_PROFILE_KEY])
+        self.assertFalse(set(policy.PROFILE_ORDER) & {p["key"] for p in d["profiles"]})
         self.assertEqual(d["ondemand_profile"], "standard")
 
     def test_scan_now_with_a_profile(self):
