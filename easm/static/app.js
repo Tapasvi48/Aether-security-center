@@ -2963,6 +2963,7 @@ const VIEWS = {
       && (!state.artStatus || (state.artStatus === "bad" ? bad(r) : state.artStatus === "slow" ? !!r.timed_out : !bad(r)))
       && (!state.artQ || `${r.tool || ""} ${r.command || ""} ${r.output || ""} ${r.ip || ""}`.toLowerCase().includes(state.artQ.toLowerCase())));
     const keyOf = (r) => String(r.id ?? cache.rows.indexOf(r));
+    const filtersActive = () => !!(state.artQ || state.artStage || state.artStatus || state.artHost || state.artTool);
 
     const detail = (r) => {
       const p = DOC.parse(r.command);
@@ -3002,7 +3003,19 @@ const VIEWS = {
       for (const k in discovered) delete discovered[k];
       cache.rows.filter((r) => stageOf(r) === "ports").forEach(result);   // discovery first: verify rows read it
       const shown = visible();
-      if (!shown.length) return `<tbody><tr><td colspan="5" class="px-4 py-10 text-center text-[12.5px] text-muted">${cache.rows.length ? "No command matches these filters." : cache.sel ? "This run recorded no commands. Passive-only runs call APIs, not tools." : "No run has recorded commands yet. Start a scan and its commands appear here live."}</td></tr></tbody>`;
+      if (!shown.length) {
+        const [eicon, etitle, esub] = cache.rows.length
+          ? ["magnifying-glass", "No commands match these filters", "Try a different tool, host or search term, or clear the filters to see every command."]
+          : cache.sel
+            ? ["terminal-window", "This run recorded no commands", "Passive-only runs call APIs rather than external tools, so nothing is logged here."]
+            : ["scroll", "No commands recorded yet", "Start a scan and the commands it runs appear here live."];
+        return `<tbody><tr><td colspan="5" class="px-4 py-14"><div class="flex flex-col items-center text-center gap-2 max-w-[380px] mx-auto">
+          <span class="size-11 rounded-full grid place-items-center bg-surface2 text-muted">${ph(eicon, "text-[20px]")}</span>
+          <div class="text-[13.5px] font-semibold text-fg">${etitle}</div>
+          <div class="text-[12px] text-muted leading-relaxed">${esub}</div>
+          ${cache.rows.length ? `<button type="button" data-clearfilters class="mt-1 h-8 px-3 rounded-lg border border-border text-[12px] font-medium text-fg2 hover:border-borderStrong transition-colors">Clear filters</button>` : ""}
+        </div></td></tr></tbody>`;
+      }
       const order = Object.fromEntries(STAGES.map(([k], i) => [k, i]));
       const byTool = state.artGroup === "tool", gkey = (r) => (byTool ? String(r.tool || "tool") : stageOf(r));
       const groups = {}, gms = {};
@@ -3018,11 +3031,11 @@ const VIEWS = {
             <span class="font-normal text-muted text-[11px]">${esc(sub)}</span></span></td></tr>
           ${rows.slice(0, cache.more.has(g) ? rows.length : GROUP_CAP).map((r) => { const k = keyOf(r), on = cache.drawer === k, res = result(r), fn = feedNote(r);
             return `<tr data-row="${k}" class="cursor-pointer transition-colors ${on ? "bg-[#f3f7fe]" : "hover:bg-[#f7f9fc]"}">
-              <td class="pl-4 pr-2 py-2.5 w-[150px]"><span class="inline-flex items-center gap-2">${engIcon(r.tool, "15px")}<span class="text-[12.5px] font-semibold">${esc(r.tool || "tool")}</span></span></td>
-              <td class="px-2 py-2.5 font-mono text-[11.5px] text-fg2 max-w-[200px] overflow-hidden"><span class="block truncate" title="${esc(targetOf(r))}">${esc(targetOf(r))}</span></td>
-              <td class="px-2 py-2.5 text-[12px] min-w-0 overflow-hidden"><span class="block truncate ${res.n ? "text-fg" : "text-muted"}" title="${esc(res.text)}">${proxied(r) ? `<span class="inline-flex items-center rounded px-1.5 py-px mr-1.5 text-[10.5px] font-medium" style="color:#9a6200;background:#fff3dc" title="The answer came from the scanner's own TLS-inspecting proxy, not from the target">proxy</span>` : ""}${esc(res.text)}</span>${fn ? `<span class="block truncate text-[11px] mt-0.5">${fn}</span>` : ""}</td>
-              <td class="px-2 py-2.5 text-[11.5px] text-muted tnum whitespace-nowrap text-right">${secs(r.duration_ms)}</td>
-              <td class="pl-2 pr-4 py-2.5 text-right whitespace-nowrap">${pill(r)}<button type="button" data-expand="${k}" class="ml-1.5 size-6 inline-grid place-items-center rounded hover:bg-surface2 align-middle" title="${cache.open.has(k) ? "Hide" : "Show"} the command and its output tail" aria-expanded="${cache.open.has(k)}">${ph(cache.open.has(k) ? "caret-down" : "caret-right", "text-[11px] text-muted")}</button></td></tr>
+              <td class="pl-4 pr-2 py-2 align-middle"><span class="inline-flex items-center gap-2">${engIcon(r.tool, "15px")}<span class="text-[12.5px] font-semibold">${esc(r.tool || "tool")}</span></span></td>
+              <td class="px-2 py-2 align-middle font-mono text-[11.5px] text-fg2 overflow-hidden"><span class="block truncate" title="${esc(targetOf(r))}">${esc(targetOf(r))}</span></td>
+              <td class="px-2 py-2 align-middle text-[12px] min-w-0 overflow-hidden"><span class="block truncate ${res.n ? "text-fg" : "text-muted"}" title="${esc(res.text)}">${proxied(r) ? `<span class="inline-flex items-center rounded px-1.5 py-px mr-1.5 text-[10.5px] font-medium" style="color:#9a6200;background:#fff3dc" title="The answer came from the scanner's own TLS-inspecting proxy, not from the target">proxy</span>` : ""}${esc(res.text)}</span>${fn ? `<span class="block truncate text-[11px] mt-0.5">${fn}</span>` : ""}</td>
+              <td class="px-2 py-2 align-middle text-[11.5px] text-muted tnum whitespace-nowrap text-right">${secs(r.duration_ms)}</td>
+              <td class="pl-2 pr-4 py-2 align-middle text-right whitespace-nowrap">${pill(r)}<button type="button" data-expand="${k}" class="ml-1.5 size-6 inline-grid place-items-center rounded hover:bg-surface2 align-middle" title="${cache.open.has(k) ? "Hide" : "Show"} the command and its output tail" aria-expanded="${cache.open.has(k)}">${ph(cache.open.has(k) ? "caret-down" : "caret-right", "text-[11px] text-muted")}</button></td></tr>
               ${cache.open.has(k) ? inlineHtml(r) : ""}`; }).join("")}
           ${rows.length > GROUP_CAP ? `<tr><td colspan="5" class="px-4 py-2"><button type="button" data-more="${esc(g)}" class="text-[12px] font-medium text-accent hover:underline">${cache.more.has(g) ? `Show the first ${GROUP_CAP} only` : `Show all ${fmt(rows.length)} commands of this group (${fmt(rows.length - GROUP_CAP)} more)`}</button></td></tr>` : ""}</tbody>`;
       }).join("");
@@ -3031,7 +3044,8 @@ const VIEWS = {
       const cnt = {}, failed = {}; cache.rows.forEach((r) => { const g = stageOf(r); cnt[g] = (cnt[g] || 0) + 1; if (bad(r)) failed[g] = (failed[g] || 0) + 1; });
       const tab = (k, label, icon, n, nb) => `<button data-stage="${k}" class="relative h-10 px-3 inline-flex items-center gap-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${state.artStage === k ? "text-[#1e50c9]" : "text-fg2 hover:text-fg"}">${icon ? ph(icon, "text-[14px]") : ""}${label}<span class="tnum text-[11px] rounded-full px-1.5 py-px ${state.artStage === k ? "bg-[#e3ecfd]" : "bg-surface2 text-muted"}">${n}</span>${nb ? `<span class="size-1.5 rounded-full bg-crit" title="${nb} failed"></span>` : ""}${state.artStage === k ? `<span class="absolute left-2 right-2 bottom-0 h-0.5 rounded-full bg-[#2f6bed]"></span>` : ""}</button>`;
       return tab("", "All", "", fmt(cache.rows.length), cache.rows.filter(bad).length)
-        + STAGES.filter(([k]) => cnt[k]).map(([k, l, i]) => tab(k, l, i, cnt[k], failed[k])).join("");
+        + STAGES.filter(([k]) => cnt[k]).map(([k, l, i]) => tab(k, l, i, cnt[k], failed[k])).join("")
+        + (filtersActive() ? `<span class="ml-auto inline-flex items-center gap-2 pl-3 pr-2 text-[11.5px] text-muted whitespace-nowrap"><span class="tnum">${fmt(visible().length)} of ${fmt(cache.rows.length)}</span><button type="button" data-clearfilters class="text-[#1e50c9] font-medium hover:underline">Clear filters</button></span>` : "");
     };
     const span = () => { const st = cache.rows.map(startOf).filter((x) => x !== null), en = cache.rows.map(endOf).filter((x) => x !== null);
       return st.length ? { t0: Math.min(...st), t1: Math.max(...en) } : null; };
@@ -3103,6 +3117,12 @@ const VIEWS = {
       const s = $("#art-sum", v); if (s) s.innerHTML = summary();
       bindRows();
     };
+    const clearFilters = () => {
+      state.artQ = ""; state.artStage = ""; state.artStatus = ""; state.artHost = ""; state.artTool = "";
+      const q = $("#art-q", v); if (q) q.value = "";
+      v.querySelectorAll("[data-astatus]").forEach((x) => { const on = x.dataset.astatus === ""; x.classList.toggle("bg-white", on); x.classList.toggle("text-fg", on); x.classList.toggle("shadow-sm", on); x.classList.toggle("text-muted", !on); });
+      paint();
+    };
     const rowBy = (k) => cache.rows.find((x) => keyOf(x) === k);
     /* one command in a side panel: what ran, every argument, what it was handed and what it printed */
     const openDrawer = (k) => {
@@ -3152,6 +3172,7 @@ const VIEWS = {
         v.querySelectorAll("[data-astatus]").forEach((x) => { const on = x.dataset.astatus === state.artStatus; x.classList.toggle("bg-white", on); x.classList.toggle("text-fg", on); x.classList.toggle("shadow-sm", on); x.classList.toggle("text-muted", !on); });
         paint(); });
       v.querySelectorAll("[data-stage]").forEach((b) => b.onclick = () => { state.artStage = b.dataset.stage; paint(); });
+      v.querySelectorAll("[data-clearfilters]").forEach((b) => b.onclick = clearFilters);
       v.querySelectorAll("[data-otab]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); cache.tab[b.dataset.otab] = b.dataset.t; paint(); });
       v.querySelectorAll("[data-copy-cmd]").forEach((b) => b.onclick = async (e) => { e.stopPropagation(); try { await navigator.clipboard.writeText(rowBy(b.dataset.copyCmd)?.command || ""); toast("Command copied"); } catch (e2) { toast("Copy failed", true); } });
       v.querySelectorAll("[data-copy-out]").forEach((b) => b.onclick = async () => { try { await navigator.clipboard.writeText(rowBy(b.dataset.copyOut)?.output || ""); toast("Output copied"); } catch (e) { toast("Copy failed", true); } });
