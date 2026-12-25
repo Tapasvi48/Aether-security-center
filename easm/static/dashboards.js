@@ -46,14 +46,15 @@
   };
 
   /* ---------------------------------------------------------------- building blocks */
-  const empty = (msg, icon) => `<div class="h-full min-h-[120px] flex flex-col items-center justify-center gap-2 text-center px-4 py-6">
+  const empty = (hint, icon) => `<div class="h-full min-h-[120px] flex flex-col items-center justify-center gap-1.5 text-center px-4 py-6">
       <span class="grid place-items-center size-9 rounded-xl bg-surface2 border border-border text-muted">${ph(icon || "chart-bar", "text-[17px]")}</span>
-      <div class="text-[12.5px] text-muted max-w-[34ch]">${esc(msg)}</div></div>`;
+      <div class="text-[13px] font-medium text-fg2">Nothing to show for this scope yet</div>
+      <div class="text-[12px] text-muted max-w-[34ch] leading-snug">${esc(hint || "Add a seed or widen the scope to populate this widget.")}</div></div>`;
   const viewAll = (href, label) => href ? `<a href="${href}" class="shrink-0 inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:underline whitespace-nowrap">${esc(label || "View all")}${ph("arrow-right", "text-[11px]")}</a>` : "";
   /* one widget: title + optional subtitle, "View all" top-right, body; span = Tailwind column classes */
   const W = (o) => `<section class="card p-4 min-w-0 flex flex-col ${o.span || "xl:col-span-4"}" ${o.id ? `data-w="${o.id}"` : ""}>
       <div class="flex items-start justify-between gap-3 mb-3"><div class="min-w-0"><h3 class="text-[14px] font-semibold text-fg leading-tight">${o.title}</h3>${o.sub ? `<div class="text-[11.5px] text-muted mt-0.5 truncate">${o.sub}</div>` : ""}</div>${viewAll(o.href, o.hrefLabel)}</div>
-      <div class="flex-1 min-h-0">${o.isEmpty ? empty(o.emptyMsg || "Nothing to show for this scope yet.", o.emptyIcon) : o.body}</div></section>`;
+      <div class="flex-1 min-h-0">${o.isEmpty ? empty(o.emptyMsg, o.emptyIcon) : o.body}</div></section>`;
   const canvas = (id, h) => `<div class="relative" style="height:${h || 220}px"><canvas id="${id}" role="img" aria-label="chart"></canvas></div>`;
   /* KPI tile (Rapid7-style coloured number tile) */
   const KPI = (cls, label, value, href, sub, title) => `<a href="${href || "#"}" title="${esc(title || label)}" class="tile ${cls} !min-h-[112px] !p-4 group relative block hover:shadow-md transition-shadow min-w-0">
@@ -105,6 +106,14 @@
     plugins: { legend: { display: false }, tooltip: { mode: "index", intersect: false } },
     scales: { x: { grid: { display: false }, border: { display: false }, ticks: { color: "#77828f", font: { size: 11, family: "Inter" }, maxRotation: 0, autoSkip: true, maxTicksLimit: 7 } },
       y: { beginAtZero: true, grid: { color: "#eaeef4" }, border: { display: false }, ticks: { color: "#77828f", precision: 0, font: { size: 11, family: "Inter" } } } } });
+  /* horizontal bar chart: category on y, value on x — clickable per bar (hrefs[index]) */
+  const hbar = (id, labels, data, colors, hrefs) => chart(id, "bar", { labels, datasets: [{ data, backgroundColor: colors, borderRadius: 4, borderSkipped: false, maxBarThickness: 26 }] }, {
+    indexAxis: "y",
+    onClick: (e, els) => { if (els.length && hrefs) go(hrefs[els[0].index]); },
+    onHover: (e, els) => { if (e.native && e.native.target) e.native.target.style.cursor = els.length && hrefs ? "pointer" : "default"; },
+    plugins: { legend: { display: false }, tooltip: { callbacks: { label: (x) => ` ${fmt(x.raw)}` } } },
+    scales: { x: { beginAtZero: true, grid: { color: "#eaeef4" }, border: { display: false }, ticks: { color: "#77828f", precision: 0, font: { size: 11, family: "Inter" } } },
+      y: { grid: { display: false }, border: { display: false }, ticks: { color: "#3f4b5a", font: { size: 11.5, family: "Inter" } } } } });
 
   /* ---------------------------------------------------------------- tabs */
   const T = {};
@@ -119,7 +128,7 @@
       KPI("tile-r7blue", "Host names", K.hostnames, "#dashboards?" + qs(Object.assign({ tab: "certs" }, SCOPE)), `in ${plural(K.domains || 0, "registered domain")}`),
       KPI("tile-r7dark", "Open findings", K.open_findings, link("vulns"), `${fmt(K.critical_high)} crit / high · ${fmt(K.kev)} KEV`),
     ]);
-    const types = d.assets_by_type || [];
+    const types = d.assets_by_type || [], typesTotal = types.reduce((a, t) => a + (t.n || 0), 0);
     const typeHref = { ips: link("qips"), services: link("qservices"), web: link("webexposure"), certs: link("certificates"), hostnames: "#dashboards?" + qs(Object.assign({ tab: "certs" }, SCOPE)), domains: "#dashboards?" + qs(Object.assign({ tab: "certs" }, SCOPE)) };
     const risk = d.services_by_risk || [], riskTotal = risk.reduce((a, b) => a + b.n, 0);
     const RL = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
@@ -132,10 +141,10 @@
     const tr = d.services_trend || { values: [] };
     const top = d.top_hosts || [];
     return html + `<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-4 mt-4">
-      ${W({ title: "Assets by type", sub: "Everything the surface exposes", span: "xl:col-span-4", isEmpty: !types.some((t) => t.n),
-        body: bars(types.map((t) => ({ label: esc(t.label), n: t.n, href: typeHref[t.key], color: "bg-accent" }))) })}
-      ${W({ title: "Network services by risk", sub: "Risk score ≥ 90 · 80–89 · 40–79 · < 40", href: link("qservices", { risky: 1 }), hrefLabel: "Risky services", span: "xl:col-span-4", isEmpty: !riskTotal,
-        body: donutBlock("dw-risk", risk.map((r) => ({ label: RL[r.key], n: r.n, color: RISKC[r.key], href: riskHref(r.key) })), riskTotal, "services") })}
+      ${W({ title: "Assets by type", sub: "Everything the surface exposes", span: "xl:col-span-4", isEmpty: !typesTotal, emptyIcon: "stack", emptyMsg: "No assets discovered in this scope yet.",
+        body: donutBlock("dw-types", types.map((t, i) => ({ label: esc(t.label), n: t.n, color: PAL[i % PAL.length], href: typeHref[t.key] })), typesTotal, "assets") })}
+      ${W({ title: "Network services by risk", sub: "Risk score ≥ 90 · 80–89 · 40–79 · < 40", href: link("qservices", { risky: 1 }), hrefLabel: "Risky services", span: "xl:col-span-4", isEmpty: !riskTotal, emptyIcon: "plugs-connected", emptyMsg: "No network services in this scope yet.",
+        body: canvas("dw-risk", 196) + legend(risk.map((r) => [RISKC[r.key], `${RL[r.key]} <span class="tnum text-muted">${fmt(r.n)}</span>`, riskHref(r.key)])) })}
       ${W({ title: "Open findings by severity", sub: "Every open finding, all engines", href: link("vulns"), span: "md:col-span-2 xl:col-span-4", isEmpty: !sevTotal, emptyIcon: "shield-check", emptyMsg: "No open findings in this scope.",
         body: donutBlock("dw-sev", sev.map((s) => ({ label: SEVL[s.key], n: s.n, color: SEVC[s.key], href: link("vulns", { severity: s.key }) })), sevTotal, "open") })}
       ${W({ title: "New findings per week", sub: "By severity, when first seen (last 12 weeks)", href: link("vulns", { status: "all", sort: "first_seen", dir: "desc" }), span: "md:col-span-2 xl:col-span-8", isEmpty: !fwTotal, emptyMsg: "No findings were first seen in the last 12 weeks.",
@@ -154,9 +163,13 @@
     </div>`;
   };
   T.summary.after = (d) => {
+    const types = d.assets_by_type || [];
+    const typeHref = { ips: link("qips"), services: link("qservices"), web: link("webexposure"), certs: link("certificates"), hostnames: "#dashboards?" + qs(Object.assign({ tab: "certs" }, SCOPE)), domains: "#dashboards?" + qs(Object.assign({ tab: "certs" }, SCOPE)) };
+    donut("dw-types", types.map((t) => t.label), types.map((t) => t.n), types.map((t, i) => PAL[i % PAL.length]), types.map((t) => typeHref[t.key]), "assets");
     const risk = d.services_by_risk || [];
+    const RL = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
     const RH = (k) => k === "critical" || k === "high" ? link("qservices", { risky: 1 }) : link("qservices", { sort: "risk", dir: "desc" });
-    donut("dw-risk", risk.map((r) => r.key), risk.map((r) => r.n), risk.map((r) => RISKC[r.key]), risk.map((r) => RH(r.key)), "services");
+    hbar("dw-risk", risk.map((r) => RL[r.key]), risk.map((r) => r.n), risk.map((r) => RISKC[r.key]), risk.map((r) => RH(r.key)));
     const sev = d.findings_by_severity || [];
     donut("dw-sev", sev.map((s) => SEVL[s.key]), sev.map((s) => s.n), sev.map((s) => SEVC[s.key]), sev.map((s) => link("vulns", { severity: s.key })), "findings");
     const fw = d.findings_weekly || { labels: [], series: {} };
@@ -421,6 +434,9 @@
     const tab = TABS.some((t) => t[0] === rq.tab) ? rq.tab : (state.dashTab && TABS.some((t) => t[0] === state.dashTab) ? state.dashTab : "summary");
     state.dashTab = tab;
     SCOPE = Object.fromEntries(["target", "asn", "country"].filter((k) => rq[k]).map((k) => [k, rq[k]]));
+    // tear down this page's chart instances before repaint: chart() only destroys when its own canvas is still in the
+    // DOM, so a tab switch (or a widget turning empty) would otherwise leave dw-* charts alive on detached canvases.
+    Object.keys(state.charts || {}).forEach((k) => { if (k.indexOf("dw-") === 0) { try { state.charts[k].destroy(); } catch (e) { /* already gone */ } delete state.charts[k]; } });
     const sub = $("#page-sub"); if (sub) sub.textContent = "";
     const hashFor = (t, scope) => "#dashboards?" + qs(Object.assign({ tab: t }, scope));
     v.innerHTML = `<div class="anim">
