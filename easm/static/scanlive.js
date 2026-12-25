@@ -87,7 +87,7 @@
     const rows = d.tools || [];
     if (!rows.length) return `<div class="px-4 py-6 text-[12.5px] text-muted">No commands recorded.</div>`;
     const total = rows.reduce((a, r) => a + (r.total_ms || 0), 0) || 1;
-    return `<table data-native-filters="1" class="w-full text-[12.5px]"><thead><tr class="text-left text-[11.5px] text-muted border-b border-border">
+    return `<table class="w-full text-[12.5px]"><thead><tr class="text-left text-[11.5px] text-muted border-b border-border">
         <th class="pl-4 pr-2 py-2 font-medium">Tool</th><th class="px-2 py-2 font-medium">Stage</th><th class="px-2 py-2 font-medium text-right">Runs</th>
         <th class="px-2 py-2 font-medium">Share of tool time</th><th class="px-2 py-2 font-medium text-right">Avg</th><th class="px-2 py-2 font-medium text-right">Max</th>
         <th class="pl-2 pr-4 py-2 font-medium text-right">Problems</th></tr></thead><tbody>

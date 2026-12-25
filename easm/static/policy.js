@@ -1,9 +1,9 @@
 /* policy.js — Scan Console → Scan Policies (loads after recon.js and tools.js).
-   Two policies: On-demand (every "Scan now" and every new seed) and Weekly (the recurring scan, with its own schedule
-   switch). One policy is edited at a time, laid out as the pipeline it runs: each stage says what it takes in and what
+   Edits the saved scan profiles (create, rename, duplicate, delete) and which one the On-demand and Weekly scans use.
+   One profile is edited at a time, laid out as the pipeline it runs: each stage says what it takes in and what
    it hands to the next, and every tool is a tile — its switch turns it on or off, a click on the tile shows the exact
    command the scan will run (built by the scanner's own command builders) with every argument explained.
-   Backend: GET / PUT /policies (easm/server.py over easm/policy.py); editing is admin-only. */
+   Backend: /scan-profiles (CRUD), GET / PUT /policies (easm/server.py over easm/policy.py); editing is admin-only. */
 (function () {
   if (!document.getElementById("cmd-pre-css")) {
     const st = document.createElement("style"); st.id = "cmd-pre-css";
@@ -67,31 +67,36 @@
   }
 
   async function policiesView(v) {
-    let d, pv = null;
-    try { [d, pv] = await Promise.all([api("/policies"), api("/policies/preview").catch(() => null)]); } catch (e) { v.innerHTML = `<div class="card p-6 text-crit text-[13px]">${esc(e.message)}</div>`; return; }
+    let d, sp;
+    try { [d, sp] = await Promise.all([api("/policies"), api("/scan-profiles")]); } catch (e) { v.innerHTML = `<div class="card p-6 text-crit text-[13px]">${esc(e.message)}</div>`; return; }
     if (typeof viewStale === "function" && viewStale(v)) return;
     const canEdit = (typeof AUTH === "undefined") || !AUTH.user || AUTH.user.role === "admin";
-    const cads = d.cadences.map((c) => c.key);
-    let work = clone(d.policies);
-    let cur = (state.routeQuery || {}).policy && cads.includes(state.routeQuery.policy) ? state.routeQuery.policy : cads[0];
+    /* the page edits saved scan profiles: `d.policies` / `work` hold each profile's steps, keyed by profile */
+    const NEW = "__new__", rq = state.routeQuery || {};
+    let work = {}, meta = {}, cads = [], cur = "";
+    const load = (data, want) => {
+      const keep = cads.filter((k) => k !== cur && k !== NEW && dirtyKey(k)).map((k) => [k, work[k], meta[k]]);   // other profiles' unsaved edits
+      sp = data;
+      const P = sp.profiles || [];
+      d.cadences = P.map((p) => ({ key: p.key, label: p.name })); d.policies = Object.fromEntries(P.map((p) => [p.key, clone(p.steps)]));
+      d.defaults = Object.fromEntries([...P.map((p) => p.key), NEW].map((k) => [k, clone(sp.default_steps)])); d.weekly_enabled = sp.weekly_enabled;
+      cads = P.map((p) => p.key); work = clone(d.policies); meta = Object.fromEntries(P.map((p) => [p.key, { name: p.name }]));
+      keep.forEach(([k, w, m]) => { if (cads.includes(k)) { work[k] = w; meta[k] = m; } });
+      cur = cads.includes(want) ? want : cads[0];
+    };
+    load(sp, rq.profile);
+    const nameOf = (k) => (meta[k] || {}).name || "", saved = (k) => (sp.profiles || []).find((p) => p.key === k);
     const st = d.settings || {};
     const top = st.warm_top_ports || 1000;
-    const dirty = () => JSON.stringify(work) !== JSON.stringify(d.policies);
+    const dirtyKey = (k) => k === NEW || JSON.stringify(work[k]) !== JSON.stringify(d.policies[k]) || nameOf(k) !== (saved(k) || {}).name;
+    const dirty = () => dirtyKey(cur);
     const changed = (cad, key) => JSON.stringify(work[cad][key]) !== JSON.stringify(d.defaults[cad][key]);
     const byKey = Object.fromEntries(d.steps.map((s) => [s.key, s]));
     const stepKeys = d.steps.map((s) => s.key);
     const toolLabel = (step, t) => (step.tool_labels || {})[t] || t;
     const DOC = () => window.TOOLDOC || { tools: {}, parse: () => ({ items: [] }) };
-    // the saved policy's commands; while an unsaved edit matches a profile exactly, that profile's commands
-    // (GET /policies sends each profile's preview), so picking Fast / Medium shows its commands before saving
-    const cmdsOf = (cad, key) => {
-      const w = work[cad], saved = (d.policies || {})[cad];
-      if (w && JSON.stringify(w) !== JSON.stringify(saved)) {
-        const pr = (d.profiles || []).find((x) => x.commands && Object.keys(x.steps).every((k) => JSON.stringify(w[k]) === JSON.stringify(x.steps[k])));
-        if (pr) return pr.commands[key] || [];
-      }
-      return ((d.commands || {})[cad] || {})[key] || [];
-    };
+    const pvCache = {};   // steps -> the exact commands a scan with them would run
+    const preview = async (steps) => { const key = JSON.stringify(steps); return (pvCache[key] = pvCache[key] || await api("/policies/preview?steps=" + encodeURIComponent(key))); };
     const SWEEP = { off: "Off", top: `Top ${top}`, auto: `Auto (top ${top}, full when due)`, full: "All 65,535 ports" };
     const DEEP = { off: "Off", due: "When due", on: "Every run" };
 
@@ -182,7 +187,6 @@
       const right = `${canEdit ? `<div class="inline-flex rounded-lg border border-border bg-surface p-0.5"><button type="button" data-srcall="${stepKey}" data-cad="${cad}" class="h-7 px-2.5 rounded-md text-[12px] font-medium text-fg2 hover:bg-surface2">Include all</button><button type="button" data-srcnone="${stepKey}" data-cad="${cad}" class="h-7 px-2.5 rounded-md text-[12px] font-medium text-fg2 hover:bg-surface2">None</button></div>` : ""}${runBtn(stepKey === "reputation_feeds" ? "reputation" : "osint", "Check all")}`;
       return `<div class="mt-7 pt-6 border-t border-border/70">${sectionHead(`${title}${count(`${chosen.size} / ${step.tools.length}`)}`, hint, right)}${cardGrid(cards, "sm:grid-cols-2 xl:grid-cols-3")}</div>`;
     };
-    const flowStep = (n, label, text) => `<div class="flex-1 min-w-[180px] rounded-lg bg-surface2 px-3.5 py-3"><div class="text-[11px] font-medium text-muted"><span class="inline-grid place-items-center size-4 rounded-full bg-surface text-[10px] font-semibold text-accent mr-1.5 border border-border">${n}</span>${label}</div><div class="text-[12.5px] text-fg2 leading-snug mt-1">${esc(text || "—")}</div></div>`;
     /* the right-hand panel: one stage in full */
     const stagePanel = (cad, idx) => {
       const sg = STAGES[idx], p = work[cad];
@@ -208,8 +212,7 @@
           `<button type="button" data-ports="${proto}" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-border bg-surface text-[12.5px] font-medium text-fg2 hover:border-accent/50 hover:text-accent">${ph("pencil-simple", "text-[13px]")}Edit ports</button>`)}
           <div class="flex flex-wrap gap-1.5">${list.slice(0, 80).map((x) => `<span class="h-7 min-w-[44px] px-2 rounded-md bg-surface2 text-[12px] font-mono text-fg2 grid place-items-center">${x}</span>`).join("")}${list.length > 80 ? `<span class="self-center text-[12px] text-muted px-1">+${list.length - 80} more</span>` : ""}</div></div>`;
       }
-      if (window.POLUI && pv && keys.includes("verify") && p.verify) extra += POLUI.nmapModes(pv.nmap_modes, p.nmap_mode);
-      if (window.POLUI && !keys.every((k) => ["nuclei", "bbot"].includes(k))) extra += `<div class="mt-7 pt-6 border-t border-border/70" data-pol-cmds></div>`;
+            if (window.POLUI && !keys.every((k) => ["nuclei", "bbot"].includes(k))) extra += `<div class="mt-7 pt-6 border-t border-border/70" data-pol-cmds></div>`;
       if (keys.includes("deep") && p.deep !== "off") {
         const eng = String(DP.engine || "").split(",").filter((x) => x && x !== "off");
         extra += `<div class="mt-7 pt-6 border-t border-border/70">${sectionHead("Scan profile", "The template or config the deep scanner runs.")}<div class="grid sm:grid-cols-2 gap-3">${eng.map((e) => `<div class="rounded-xl border border-border bg-surface p-4 flex items-center gap-3">
@@ -225,9 +228,9 @@
             <div class="min-w-0 flex-1"><div class="flex flex-wrap items-center gap-2"><h2 class="text-[17px] font-semibold tracking-[-0.01em] text-fg">${esc(sg.title)}</h2>${edited ? `<span class="rounded-full px-2 py-0.5 text-[11px] font-medium bg-surface2 text-fg2" title="Changed from the default">edited</span>` : ""}${on && ss.worst && ss.worst !== "ok" ? badge({ state: ss.worst, label: `${ss.bad} need${ss.bad === 1 ? "s" : ""} attention` }, true) : ""}</div>
               <p class="text-[13px] text-muted mt-1 leading-relaxed max-w-[80ch]">${esc(sg.output)}</p></div>
             <div class="flex flex-wrap items-center gap-2">${controls}</div></div>
-          <div class="flex flex-wrap gap-2.5 mt-4">${flowStep(1, "Takes in", sg.input)}${flowStep(2, "Produces", sg.output)}${flowStep(3, "Hands to", sg.next)}</div></div>
-        <div class="px-6 py-6">${on ? `${cards ? sectionHead(`Tools${count(tools.length)}`, tools.some((x) => x[3]) ? "Switch a tool off to leave it out of this policy." : "These run whenever the stage is enabled.", stageTests.length ? runBtn(stageTests.join(","), "Check stage") : "") + cardGrid(cards) : ""}${extra}`
-          : `<div class="rounded-xl border border-dashed border-border px-6 py-12 text-center"><span class="mx-auto size-11 rounded-xl grid place-items-center bg-surface2 text-muted">${ph("power", "text-[20px]")}</span><div class="mt-3 text-[13.5px] font-medium text-fg">This stage is disabled in the ${esc((d.cadences.find((x) => x.key === cad) || {}).label || "")}</div><div class="text-[12.5px] text-muted mt-1">Enable it above to choose its tools.</div></div>`}</div></section>`;
+          </div>
+        <div class="px-6 py-6">${on ? `${cards ? sectionHead(`Tools${count(tools.length)}`, tools.some((x) => x[3]) ? "Switch a tool on or off for this profile." : "These run whenever the stage is enabled.", stageTests.length ? runBtn(stageTests.join(","), "Check stage") : "") + cardGrid(cards) : ""}${extra}`
+          : `<div class="rounded-xl border border-dashed border-border px-6 py-12 text-center"><span class="mx-auto size-11 rounded-xl grid place-items-center bg-surface2 text-muted">${ph("power", "text-[20px]")}</span><div class="mt-3 text-[13.5px] font-medium text-fg">This stage is disabled in the ${esc(nameOf(cad) || "profile")}</div><div class="text-[12.5px] text-muted mt-1">Enable it above to choose its tools.</div></div>`}</div></section>`;
     };
     /* the left-hand list of stages, grouped */
     const stageNav = (cad) => {
@@ -237,13 +240,13 @@
         if (GROUP_AT[i]) html += `<div class="px-3 pt-4 pb-1.5 text-[11px] font-semibold uppercase tracking-[.06em] text-muted first:pt-1.5">${GROUP_AT[i]}</div>`;
         const ss = stageState(cad, sg), active = i === state.polStage;
         const t = ss.worst ? TONE[ss.worst] : null;
-        const sub = !ss.on ? "Off in this policy" : ss.bad ? `On · ${ss.bad} need${ss.bad === 1 ? "s" : ""} attention` : `On · ${plural(ss.n, "tool")} ready`;
+        const sub = !ss.on ? "Off" : ss.bad ? `On · ${ss.bad} need${ss.bad === 1 ? "s" : ""} attention` : `On · ${plural(ss.n, "tool")} ready`;
         html += `<button type="button" data-stage="${i}" class="relative w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-left transition-colors ${active ? "bg-accent/[.08]" : "hover:bg-surface2"}">
           ${active ? `<span class="absolute -left-2 top-2 bottom-2 w-[3px] rounded-r-full bg-accent"></span>` : ""}
           <span class="size-8 rounded-lg grid place-items-center shrink-0 ${active ? "bg-accent/15 text-accent" : ss.on ? "bg-surface2 text-fg2" : "bg-surface2 text-muted/60"}">${ph(sg.icon, "text-[16px]")}</span>
           <span class="min-w-0 flex-1"><span class="block text-[13px] font-medium truncate ${active ? "text-accent" : ss.on ? "text-fg" : "text-muted"}">${esc(sg.title)}</span>
             <span class="block text-[11.5px] truncate" style="color:${ss.on && ss.bad && t ? t[0] : "#77828f"}">${sub}</span></span>
-          ${!ss.on ? `<span class="shrink-0 rounded-full bg-surface2 px-2 py-0.5 text-[10.5px] font-semibold text-muted" title="Disabled in this policy">Off</span>`
+          ${!ss.on ? `<span class="shrink-0 rounded-full bg-surface2 px-2 py-0.5 text-[10.5px] font-semibold text-muted" title="Off in this profile">Off</span>`
             : ss.bad ? `<span class="shrink-0 inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10.5px] font-semibold ${ss.worst === "fail" ? "bg-crit/10 text-crit" : "bg-warn/10 text-warn"}" title="${ss.bad} tool${ss.bad === 1 ? "" : "s"} need attention">${ph("warning", "text-[11px]")}${ss.bad}</span>`
             : `<span class="shrink-0 rounded-full bg-good/10 px-2 py-0.5 text-[10.5px] font-semibold text-good" title="Enabled, every tool ready">On</span>`}</button>`;
       });
@@ -270,32 +273,15 @@
       return sw(p[key].length > 0, `${data} data-group="1" aria-label="${esc(step.label)}"`, dis);
     };
 
-    /* scan profiles: a whole policy in one click. The edited policy shows which profile it still matches. */
-    const PROFILES = d.profiles || [];
-    const profileOf = (pol) => (PROFILES.find((pr) => Object.keys(pr.steps).every((k) => JSON.stringify(pol[k]) === JSON.stringify(pr.steps[k]))) || {}).key || "custom";
-    const profileBar = () => {
-      if (!PROFILES.length) return "";
-      const now = profileOf(work[cur]);
-      const btn = (pr) => `<button type="button" data-useprofile="${pr.key}" ${canEdit ? "" : "disabled"} title="${esc(pr.note)}"
-        class="h-8 px-3 rounded-md text-[12.5px] font-medium transition-all ${now === pr.key ? "bg-surface text-fg shadow-[0_1px_2px_rgba(16,24,40,.10)]" : "text-muted hover:text-fg"}">${esc(pr.label)}</button>`;
-      const cur_ = PROFILES.find((pr) => pr.key === now);
-      return `<div class="mt-4 flex flex-wrap items-center gap-3"><span class="text-[12px] font-medium text-fg2">Profile</span>
-        <div class="inline-flex p-1 rounded-lg bg-surface2">${PROFILES.map(btn).join("")}${now === "custom" ? `<span class="h-8 px-3 inline-flex items-center rounded-md text-[12.5px] font-medium bg-surface text-fg shadow-[0_1px_2px_rgba(16,24,40,.10)]">Custom</span>` : ""}</div>
-        <span class="text-[12px] text-muted max-w-[90ch]">${esc(cur_ ? cur_.note : "Changed from a profile by hand. Pick a profile to start again from it.")}</span></div>`;
-    };
-    /* one line under the tabs: when this policy runs and which profile it is (the profile text lives in the comparison) */
-    const headLine = (cd) => {
-      const now = profileOf(work[cur]), pr = PROFILES.find((x) => x.key === now);
-      const lead = String(cd.note || "").split(" Starts on")[0].trim();
-      return `<p class="mt-3 text-[13px] text-muted">${esc(lead)} <span class="mx-1 text-border">|</span> Profile: <span class="font-semibold text-fg">${esc(pr ? pr.label : "Custom")}</span>${pr ? "" : " (edited by hand)"}${dirty() ? ` <span class="ml-1 rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">unsaved</span>` : ""}</p>`;
-    };
-    const policyTab = (c) => {
-      const cd = d.cadences.find((x) => x.key === c);
-      const edited = stepKeys.some((k) => changed(c, k));
-      const active = c === cur;
-      return `<button data-pol="${c}" class="inline-flex items-center gap-2 h-8 px-3.5 rounded-md text-[13px] font-medium transition-all ${active ? "bg-surface text-fg shadow-[0_1px_2px_rgba(16,24,40,.10)]" : "text-muted hover:text-fg"}">
-        ${ph(ICON[c] || "sliders-horizontal", `text-[15px] ${active ? "text-accent" : ""}`)}${esc(cd.label)}${edited ? `<span class="size-1.5 rounded-full bg-accent/70" title="Changed from the default"></span>` : ""}</button>`;
-    };
+    /* the saved profiles: pick one to edit, or start a new one */
+    const usedBy = (p) => [p.seed_count ? plural(p.seed_count, "seed") : "", ...(p.cadences || []).map((c) => (c === "weekly" ? "weekly scan" : "on-demand scan"))].filter(Boolean).join(" · ");
+    const profileTile = (k) => { const p = saved(k) || {}, on = k === cur, steps = work[k];
+      const icons = ["masscan", "nmap", ...(steps.nuclei ? ["nuclei"] : []), ...(steps.web || []), ...(steps.katana ? ["katana"] : []), ...(steps.passive || [])].filter((t, i) => (i === 0 ? steps.ports !== "off" : i === 1 ? steps.verify : true));
+      return `<button type="button" data-pol="${esc(k)}" aria-pressed="${on}" class="text-left rounded-xl border px-4 py-3 min-w-0 transition-colors ${on ? "border-accent bg-accent/[.05] ring-1 ring-accent/30" : "border-border bg-surface hover:border-borderStrong"}">
+        <span class="flex items-center gap-2"><span class="text-[13.5px] font-semibold truncate ${on ? "text-accent" : "text-fg"}">${esc(nameOf(k) || "New profile")}</span>${dirtyKey(k) ? `<span class="size-2 rounded-full bg-accent shrink-0" title="Unsaved changes"></span>` : ""}</span>
+        <span class="mt-2 flex items-center gap-1">${icons.slice(0, 7).map((t) => `<span class="size-6 rounded-md grid place-items-center bg-surface2 border border-border/60" title="${esc(t)}">${engIcon(t, "13px")}</span>`).join("")}${icons.length > 7 ? `<span class="text-[11.5px] text-muted pl-1">+${icons.length - 7}</span>` : ""}</span>
+        <span class="block mt-1.5 text-[11.5px] text-muted truncate">${esc(k === NEW ? "Not saved yet" : usedBy(p) || "Not used yet")}</span></button>`; };
+    const useSelect = (c, label) => `<label class="inline-flex items-center gap-2 text-[12.5px] text-fg2">${ph(ICON[c], "text-[15px] text-muted")}${label}<select data-cadsel="${c}" ${canEdit ? "" : "disabled"} class="${sel}" aria-label="${label} profile">${(sp.cadence_profiles || {})[c] ? "" : `<option value="">Own steps</option>`}${cads.filter((k) => k !== NEW).map((k) => `<option value="${esc(k)}" ${(sp.cadence_profiles || {})[c] === k ? "selected" : ""}>${esc((saved(k) || {}).name)}</option>`).join("")}</select></label>`;
 
     function paint() {
       const now = Date.now();
@@ -311,20 +297,18 @@
       const p = work[cur];
       const mainKeys = stepKeys.filter((k) => !byKey[k].sub_of);
       const nOn = mainKeys.filter((k) => isOn(p, k)).length;
-      const facts = [[`${nOn} of ${mainKeys.length}`, "stages on"], [SWEEP[p.ports] || p.ports, "port sweep"], [DEEP[p.deep] || p.deep, "deep scan"]];
-      const cd = d.cadences.find((x) => x.key === cur) || {};
       if (state.polStage == null || !STAGES[state.polStage]) state.polStage = 0;
-      const kpi = (label, value, sub) => `<div class="rounded-lg bg-surface2 px-4 py-3 min-w-[150px]"><div class="text-[11.5px] text-muted">${label}</div><div class="text-[14px] font-semibold text-fg mt-0.5">${esc(value)}</div>${sub ? `<div class="text-[11.5px] text-muted mt-0.5">${esc(sub)}</div>` : ""}</div>`;
       v.innerHTML = `<div class="space-y-4 anim pb-20">
         <section class="card p-5">
-          <div class="flex flex-wrap items-center gap-3">
-            <div class="inline-flex p-1 rounded-lg bg-surface2">${cads.map(policyTab).join("")}</div>
-            ${cur === "weekly" ? `<label class="inline-flex items-center gap-2.5 h-9 px-3 rounded-lg border border-border text-[12.5px] font-medium text-fg2">Run every week ${sw(!!d.weekly_enabled, `id="pol-weekly" aria-label="Run the weekly scan"`, !canEdit)}</label>` : ""}
-            <span class="ml-auto flex items-center gap-2">${canEdit ? `<button id="pol-reset" class="btn btn-ghost h-9 px-3.5 inline-flex items-center gap-1.5 text-[12.5px]">${ph("arrow-counter-clockwise", "text-[14px]")}Reset to defaults</button><button type="button" data-testall class="btn btn-accent h-9 px-4 inline-flex items-center gap-1.5 text-[12.5px]">${ph("play", "text-[13px]")}Check everything</button>` : `<span class="text-[12px] text-muted">${ph("lock-simple", "text-[13px]")} Admin only</span>`}</span></div>
-          ${window.POLUI && pv ? headLine(cd) : `${profileBar()}${cd.note ? `<p class="mt-3 text-[13px] leading-relaxed text-muted max-w-[110ch]">${esc(cd.note)}</p>` : ""}`}
-          <div class="mt-4 flex flex-wrap gap-2.5">${kpi("Stages enabled", facts[0][0])}${kpi("Port sweep", facts[1][0], "one pass up to " + (st.full_sweep_one_stage_max || 256) + " addresses")}${kpi("Deep scan", facts[2][0])}${runnerTile()}</div>
+          <div class="flex flex-wrap items-center gap-x-5 gap-y-2.5 mb-4"><h2 class="text-[15px] font-semibold text-fg">Scan profiles</h2>
+            <span class="ml-auto flex flex-wrap items-center gap-x-5 gap-y-2">${useSelect("ondemand", "On-demand")}${useSelect("weekly", "Weekly")}${sw(!!d.weekly_enabled, `id="pol-weekly" aria-label="Run the weekly scan" title="Run the weekly scan"`, !canEdit)}</span></div>
+          <div class="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">${cads.map(profileTile).join("")}
+            ${canEdit && !cads.includes(NEW) ? `<button type="button" data-newprofile class="rounded-xl border border-dashed border-borderStrong min-h-[104px] grid place-items-center text-[13px] font-medium text-fg2 hover:border-accent hover:text-accent hover:bg-accent/[.03] transition-colors"><span class="inline-flex items-center gap-2">${ph("plus", "text-[15px]")}New profile</span></button>` : ""}</div>
         </section>
-        ${window.POLUI && pv ? POLUI.compareCard(pv, { now: profileOf(work[cur]), curLabel: cd.label || "", canEdit }) : ""}
+        <section class="card px-5 py-3 flex flex-wrap items-center gap-3">
+          <input id="pol-name" value="${esc(nameOf(cur))}" ${canEdit ? "" : "disabled"} maxlength="80" placeholder="Profile name" aria-label="Profile name" class="h-9 w-[240px] rounded-lg border border-border bg-surface px-3 text-[14px] font-semibold text-fg outline-none focus:border-accent"/>
+          <span class="text-[12.5px] text-muted">${nOn} of ${mainKeys.length} stages on · ${esc(SWEEP[p.ports] || p.ports)}</span>
+          <span class="ml-auto flex flex-wrap items-center gap-2">${canEdit ? `${cur === NEW ? "" : `<button type="button" data-dup class="tu-btn">${ph("copy", "text-[14px]")}Duplicate</button>${cads.length > 1 ? `<button type="button" data-del class="tu-btn">${ph("trash", "text-[14px] text-crit")}Delete</button>` : ""}`}<button type="button" data-testall class="tu-btn">${ph("play", "text-[13px] text-accent")}Check tools</button>` : `<span class="text-[12px] text-muted">${ph("lock-simple", "text-[13px]")} Admin only</span>`}</span></section>
         <div class="grid lg:grid-cols-[260px_minmax(0,1fr)] gap-4 items-start">
           ${stageNav(cur)}
           ${stagePanel(cur, state.polStage)}
@@ -333,14 +317,15 @@
           <table data-native-filters="1" class="w-full text-[12.5px] border-t border-[#eef0f3]"><thead><tr class="text-left text-[11px] text-[#6b7280]"><th class="pl-5 py-2 font-medium">Seed</th><th class="px-2 py-2 font-medium">Repeats</th><th class="px-2 pr-5 py-2 text-right font-medium">Next run</th></tr></thead><tbody>${seeds || `<tr><td colspan="3" class="px-5 py-3 text-[#6b7280]">No enabled seeds.</td></tr>`}</tbody></table></details>
       </div>
       ${canEdit && dirty() ? `<div class="pol-savebar card fixed bottom-14 left-1/2 -translate-x-1/2 z-[60] flex items-center gap-3 pl-4 pr-2 py-2 shadow-[0_12px_32px_-10px_rgba(16,24,40,.35)]">
-        <span class="inline-flex items-center gap-2 text-[12.5px] text-fg2"><span class="size-2 rounded-full bg-accent"></span>Unsaved changes to the ${esc(cd.label || "")}</span>
+        <span class="inline-flex items-center gap-2 text-[12.5px] text-fg2"><span class="size-2 rounded-full bg-accent"></span>${cur === NEW ? "New profile" : `Unsaved changes to ${esc(nameOf(cur))}`}</span>
         <button type="button" data-discard class="btn btn-ghost h-8 px-3 text-[12.5px]">Discard</button>
-        <button id="pol-save" type="button" class="btn btn-accent h-8 px-4 text-[12.5px]">Save changes</button></div>` : ""}`;
+        <button id="pol-save" type="button" class="btn btn-accent h-8 px-4 text-[12.5px]">${cur === NEW ? "Create profile" : "Save changes"}</button></div>` : ""}`;
       bind();
     }
 
     /* the command drawer: what this tool runs in the chosen policy, every argument explained, and what it feeds */
-    function openCommands(stepKey, tool) {
+    async function openCommands(stepKey, tool) {
+      let cmds = {}; try { cmds = (await preview(work[cur])).profiles[0].commands || {}; } catch (e) { toast(`Command preview unavailable: ${e.message}`, true); return; }
       document.querySelectorAll(".pol-cmd-drawer").forEach((e) => e.remove());
       const D = DOC();
       const key = stepKey === "engines" ? "ports" : stepKey;
@@ -361,16 +346,13 @@
       const offWhy = (c) => {
         const p = work[c], st_ = byKey[stepKey];
         const onNow = st_ && st_.type === "tools" ? (p[stepKey] || []).includes(tool) : isOn(p, key);
-        const onSaved = st_ && st_.type === "tools" ? ((d.policies[c] || {})[stepKey] || []).includes(tool) : isOn(d.policies[c] || {}, key);
-        if (onNow && !onSaved) return "Switched on but not saved yet — save the policy and the exact command appears here.";
-        if (!onNow) return `${esc(tool)} is off in this policy, so nothing runs. ${canEdit ? "Click its name to switch it on." : ""}`;
+        if (!onNow) return `${esc(tool)} is off in this profile, so nothing runs.`;
         return "This step has no command preview (it runs only when its condition is met during the scan).";
       };
       const cols = [cur].map((c) => {
-        const all = cmdsOf(c, key);
+        const all = cmds[key] || [];
         const list = tool ? all.filter((x) => x.tool === tool) : all;
-        const cdx = d.cadences.find((x) => x.key === c);
-        return `<section><div class="flex items-center gap-1.5 mb-2 text-[12.5px] font-semibold text-fg">${ph(ICON[c] || "sliders-horizontal", "text-[14px] text-[#2f6bed]")}${esc(cdx.label)}</div>
+        return `<section><div class="flex items-center gap-1.5 mb-2 text-[12.5px] font-semibold text-fg">${ph(ICON[c] || "sliders-horizontal", "text-[14px] text-[#2f6bed]")}${esc(nameOf(c) || "New profile")}</div>
           ${list.length ? `<div class="space-y-2">${list.map(block).join("")}</div>` : `<div class="rounded-xl border border-dashed border-border px-3 py-4 text-[12px] text-muted">${offWhy(c)}</div>`}</section>`;
       }).join("");
       const what = (D.tools[tool] || {}).what || "";
@@ -456,31 +438,29 @@
       paint();
     }
 
-    /* the stage's command preview, for the policy as edited (cached per policy) */
-    const pvCache = {};
+    /* the stage's command preview, for the profile as edited */
     async function fillCmds() {
       const slot = v.querySelector("[data-pol-cmds]"); if (!slot || !window.POLUI) return;
-      const sg = STAGES[state.polStage], key = JSON.stringify(work[cur]);
-      const draw = (r) => { if (!slot.isConnected) return; slot.innerHTML = POLUI.stageCommands(r.profiles[0].commands, sg.keys, { dirty: dirty() }); POLUI.bindCopy(slot); };
-      if (pvCache[key]) { draw(pvCache[key]); return; }
-      slot.innerHTML = `<div class="text-[12.5px] text-muted inline-flex items-center gap-2">${ph("circle-notch", "spin text-[14px]")}Building the command preview…</div>`;
-      try { pvCache[key] = await api("/policies/preview?steps=" + encodeURIComponent(key)); draw(pvCache[key]); }
+      const sg = STAGES[state.polStage];
+      try { const r = await preview(work[cur]); if (slot.isConnected) { slot.innerHTML = POLUI.stageCommands(r.profiles[0].commands, sg.keys, { dirty: dirty() }); POLUI.bindCopy(slot); } }
       catch (e) { if (slot.isConnected) slot.innerHTML = `<div class="text-[12.5px] text-muted">Command preview unavailable: ${esc(e.message)}</div>`; }
     }
 
     function bind() {
       fillCmds();
-      v.querySelectorAll("[data-pvprofile]").forEach((b) => b.onclick = () => {
-        const pr = ((pv || {}).profiles || []).find((x) => x.key === b.dataset.pvprofile); if (pr) POLUI.openProfileCommands(pr, pv); });
-      v.querySelectorAll("[data-switchprofile]").forEach((b) => b.onclick = async () => {
-        const pr = PROFILES.find((x) => x.key === b.dataset.switchprofile); if (!pr || !canEdit) return;
-        const lbl = (d.cadences.find((x) => x.key === cur) || {}).label || cur;
-        if (dirty() && !(await askConfirm({ title: `Switch the ${lbl} to ${pr.label}?`, body: "Your unsaved changes on this page are discarded.", verb: `Use ${pr.label}`, icon: "arrows-left-right" }))) return;
-        b.disabled = true;
-        try { d = await api("/policies", { method: "PUT", body: { policies: { [cur]: clone(pr.steps) } } }); work = clone(d.policies); paint(); toast(`${pr.label} profile saved to the ${lbl}`); }
-        catch (e) { toast(e.message, true); b.disabled = false; }
-      });
-      v.querySelectorAll("[data-discard]").forEach((b) => b.onclick = () => { work = clone(d.policies); paint(); });
+      const reload = async (want) => { load(await api("/scan-profiles"), want); paint(); };
+      const name = $("#pol-name", v);
+      if (name) name.onchange = () => { meta[cur].name = name.value.trim(); paint(); };
+      v.querySelectorAll("[data-newprofile]").forEach((b) => b.onclick = () => { cads = [...cads, NEW]; work[NEW] = clone(sp.default_steps); meta[NEW] = { name: "" }; cur = NEW; paint(); $("#pol-name", v).focus(); });
+      v.querySelectorAll("[data-discard]").forEach((b) => b.onclick = () => { if (cur === NEW) { cads = cads.filter((k) => k !== NEW); delete work[NEW]; cur = cads[0]; } else { work[cur] = clone(d.policies[cur]); meta[cur].name = saved(cur).name; } paint(); });
+      v.querySelectorAll("[data-dup]").forEach((b) => b.onclick = async () => { if (dirty()) { toast("Save or discard your changes first", true); return; } try { const r = await api(`/scan-profiles/${encodeURIComponent(cur)}/duplicate`, { method: "POST", body: {} }); toast("Profile duplicated"); await reload(r.profile.key); } catch (e) { toast(e.message, true); } });
+      v.querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => {
+        const p = saved(cur), used = usedBy(p);
+        if (!(await askConfirm({ title: `Delete “${p.name}”?`, icon: "trash", danger: true, verb: "Delete profile", body: used ? `Used by ${used}. They go back to the default.` : "This profile is not used by any seed or schedule." }))) return;
+        try { await api(`/scan-profiles/${encodeURIComponent(cur)}${used ? "?reassign=" : ""}`, { method: "DELETE" }); toast("Profile deleted"); await reload(sp.default_key); } catch (e) { toast(e.message, true); } });
+      v.querySelectorAll("[data-cadsel]").forEach((x) => x.onchange = async () => { const c = x.dataset.cadsel;
+        try { await api("/policies", { method: "PUT", body: { cadence_profiles: { [c]: x.value } } }); sp.cadence_profiles[c] = x.value; sp.profiles = (await api("/scan-profiles")).profiles; paint(); toast(`${c === "weekly" ? "Weekly" : "On-demand"} scans now use ${(saved(x.value) || {}).name || "their own steps"}`); }
+        catch (e) { toast(e.message, true); paint(); } });
       v.querySelectorAll("[data-stage]").forEach((b) => b.onclick = () => { state.polStage = +b.dataset.stage; paint(); });
       v.querySelectorAll("[data-test]").forEach((b) => b.onclick = () => runTests(b.dataset.test.split(","), b));
       v.querySelectorAll("[data-testall]").forEach((b) => b.onclick = () => runTests(allTests(), b));
@@ -490,9 +470,6 @@
       v.querySelectorAll("[data-ports]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); editPorts(b.dataset.ports); });
       v.querySelectorAll("[data-profile]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); chooseProfile(b.dataset.profile); });
       v.querySelectorAll("[data-pol]").forEach((b) => b.onclick = () => { cur = b.dataset.pol; paint(); });
-      v.querySelectorAll("[data-useprofile]").forEach((b) => b.onclick = () => {
-        const pr = PROFILES.find((x) => x.key === b.dataset.useprofile); if (!pr) return;
-        work[cur] = clone(pr.steps); paint(); toast(`${pr.label} profile selected — save to apply`); });
       v.querySelectorAll("[data-open]").forEach((t) => t.onclick = (e) => { e.stopPropagation(); openCommands(t.dataset.open, t.dataset.tool); });
       v.querySelectorAll("input[data-step]").forEach((inp) => inp.onchange = () => {
         const p = work[inp.dataset.cad], k = inp.dataset.step;
@@ -510,14 +487,17 @@
       });
       const wk = $("#pol-weekly", v);
       if (wk) wk.onchange = async () => {
-        try { const was = dirty(); d = { ...(await api("/policies", { method: "PUT", body: { weekly_enabled: wk.checked } })) }; if (!was) work = clone(d.policies); paint(); toast(wk.checked ? "Weekly scan switched on" : "Weekly scan switched off"); }
+        try { await api("/policies", { method: "PUT", body: { weekly_enabled: wk.checked } }); d.weekly_enabled = wk.checked; paint(); toast(wk.checked ? "Weekly scan switched on" : "Weekly scan switched off"); }
         catch (e) { toast(e.message, true); wk.checked = !wk.checked; }
       };
-      const reset = $("#pol-reset", v), save = $("#pol-save", v);
-      if (reset) reset.onclick = () => { work = clone(d.defaults); paint(); toast("Defaults restored — save to apply"); };
+      const save = $("#pol-save", v);
       if (save) save.onclick = async () => {
+        if (name) meta[cur].name = name.value.trim();
+        if (!nameOf(cur)) { toast("Give the profile a name first", true); name && name.focus(); return; }
         save.disabled = true;
-        try { d = await api("/policies", { method: "PUT", body: { policies: work } }); work = clone(d.policies); paint(); toast("Scan policies saved"); }
+        const body = { name: nameOf(cur), steps: work[cur] };
+        try { const r = cur === NEW ? await api("/scan-profiles", { method: "POST", body: { ...body, from: "standard" } }) : await api(`/scan-profiles/${encodeURIComponent(cur)}`, { method: "PUT", body });
+          toast(cur === NEW ? "Profile created" : "Profile saved"); await reload(r.profile.key); }
         catch (e) { toast(e.message, true); save.disabled = false; }
       };
     }

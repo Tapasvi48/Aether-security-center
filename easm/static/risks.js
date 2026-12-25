@@ -87,37 +87,30 @@
       <div id="rk-sum" class="grid grid-cols-1 lg:grid-cols-5 gap-3"><div class="skel h-[150px] lg:col-span-3"></div><div class="skel h-[150px] lg:col-span-2"></div></div>
       <div class="card px-3 py-2.5"><div class="flex flex-wrap items-center gap-2">
         <div class="relative flex-1 min-w-[200px] max-w-[380px]">${ph("magnifying-glass", "text-[15px] text-muted absolute left-3 top-1/2 -translate-y-1/2")}<input id="rk-q" value="${esc(F.q)}" placeholder="Search risks, CVE ids, ports" aria-label="Search risks" class="h-9 w-full rounded-lg border border-border bg-surface pl-9 pr-3 text-[13px] text-fg outline-none focus:border-borderStrong"/></div>
-        <div id="rk-status" class="inline-flex h-9 rounded-lg border border-border bg-surface2/60 p-0.5 overflow-x-auto max-w-full" role="group" aria-label="Status"></div>
-        <div id="rk-kind" class="inline-flex h-9 rounded-lg border border-border bg-surface2/60 p-0.5" role="group" aria-label="Kind"></div>
-        <select id="rk-target" aria-label="Seed" class="h-9 rounded-lg border border-border bg-surface px-2.5 text-[13px] text-fg2 outline-none focus:border-borderStrong max-w-[200px]"><option value="">All seeds</option></select>
         <span class="ml-auto inline-flex items-center gap-2">
           <span id="rk-took" class="hidden sm:inline text-[11.5px] text-muted tnum"></span>
-          <button id="rk-csv" type="button" class="btn btn-ghost h-8 px-3 inline-flex items-center gap-1.5 text-[12.5px]" title="Download every risk that matches the filters">${ph("download-simple", "text-[14px]")}Export CSV</button></span></div></div>
-      <div id="rk-chips" class="flex flex-wrap items-center gap-1.5 empty:hidden"></div>
+          <button id="rk-csv" type="button" class="btn btn-ghost h-8 px-3 inline-flex items-center gap-1.5 text-[12.5px]" title="Download every risk that matches the filters">${ph("download-simple", "text-[14px]")}Export CSV</button></span></div>
+        <div id="rk-filters" class="mt-2.5 pt-2.5 border-t border-border"></div></div>
       <div class="card overflow-hidden"><div class="overflow-x-auto"><table data-native-filters="1" class="w-full table-fixed !min-w-0 text-[13px]" id="rk-table">
         <thead id="rk-head"></thead><tbody id="rk-body"><tr><td class="p-4"><div class="skel h-64"></div></td></tr></tbody></table></div>
         <div id="rk-foot" class="flex items-center justify-between gap-3 px-5 py-3 border-t border-border text-[12.5px] text-muted"></div></div></div>`;
 
     /* ---------------------------------------------------------------- filters bar */
-    const seg = (id, items, cur, attr) => { $(id, v).innerHTML = items.map(([k, l]) => `<button type="button" ${attr}="${esc(k)}" aria-pressed="${cur === k}" class="h-full px-3 rounded-md text-[12.5px] whitespace-nowrap transition-colors ${cur === k ? "bg-surface text-fg font-medium shadow-sm" : "text-fg2 hover:text-fg"}">${esc(l)}</button>`).join(""); };
-    const paintBar = () => { seg("#rk-status", STATUSES, F.status, "data-rks"); seg("#rk-kind", KINDS, F.kind, "data-rkk"); };
-    paintBar();
-
-    const catLabel = (k) => ((D && D.categories) || []).find((c) => c.key === k)?.label || k;
-    const paintChips = () => {
-      const chips = [];
-      F.severity.forEach((s) => chips.push([`Severity: ${(SEVL[s] || [s, s])[1]}`, `severity:${s}`]));
-      F.category.forEach((c) => chips.push([`Category: ${catLabel(c)}`, `category:${c}`]));
-      if (F.status !== "open") chips.push([`Status: ${STATUSES.find((s) => s[0] === F.status)[1]}`, "status"]);
-      if (F.kind) chips.push([F.kind === "finding" ? "Findings only" : "Exposures only", "kind"]);
-      if (F.target) chips.push([`Seed: ${((D && D.targets) || []).find((t) => String(t.id) === F.target)?.label || F.target}`, "target"]);
-      if (F.kev) chips.push(["Known exploited (KEV)", "kev"]);
-      if (F.new) chips.push(["New since last scan", "new"]);
-      if (F.overdue) chips.push(["Past SLA", "overdue"]);
-      if (F.q) chips.push([`“${F.q}”`, "q"]);
-      $("#rk-chips", v).innerHTML = chips.length ? chips.map(([l, k]) => `<span class="inline-flex items-center gap-1 rounded-full bg-accent/10 text-accent px-2.5 py-1 text-[12px] font-medium">${esc(l)}<button type="button" data-rkx="${esc(k)}" class="hover:opacity-70 grid place-items-center" aria-label="Remove filter ${esc(l)}">${ph("x", "text-[11px]")}</button></span>`).join("")
-        + `<button type="button" data-rkx="*" class="text-[12px] text-muted hover:text-fg px-1.5">Clear all</button>` : "";
-    };
+    const O = (l) => l.map(([value, label]) => ({ value, label }));
+    const FLAGS = { kev: "Known exploited", new: "New since last scan", overdue: "Past SLA" };
+    const defs = () => { const S = (D && D.summary) || {}; return {
+      severity: { label: "Severity", icon: "warning", options: SEVS.map((s) => ({ value: s[0], label: s[1], n: n0(((S.severity || {})[s[0]] || {}).risks), tone: s[3] })), tone: (e) => e.tone },
+      category: { label: "Category", icon: "tag", options: ((D && D.categories) || []).map((c) => ({ value: c.key, label: c.label, n: n0(((S.category || {})[c.key] || {}).risks) })) },
+      status: { label: "Status", icon: "circle-half", single: true, options: O(STATUSES) },
+      kind: { label: "Kind", icon: "stack", single: true, options: O(KINDS.filter((k) => k[0])) },
+      target: { label: "Seed", icon: "crosshair", single: true, options: ((D && D.targets) || []).map((t) => ({ value: String(t.id), label: t.label || t.value || `Seed ${t.id}` })) },
+      kev: { label: FLAGS.kev, icon: "warning-octagon", toggle: "1" }, new: { label: FLAGS.new, icon: "sparkle", toggle: "1" }, overdue: { label: FLAGS.overdue, icon: "timer", toggle: "1" } }; };
+    const fOpts = () => ({ defs: defs(), keys: ["severity", "category", "status", "kind", "target", "kev", "new", "overdue"], lead: ["severity", "category", "status"],
+      get: (k) => (Array.isArray(F[k]) ? F[k] : k in FLAGS ? (F[k] ? ["1"] : []) : F[k] ? [F[k]] : []),
+      set: (k, vals) => { if (Array.isArray(F[k])) F[k] = vals; else if (k in FLAGS) F[k] = !!vals.length; else F[k] = vals[0] || (k === "status" ? "open" : ""); Object.keys(AS).forEach((x) => delete AS[x]); refresh(); },
+      any: F.status !== "open" || !!(F.severity.length || F.category.length || F.kind || F.target || F.kev || F.new || F.overdue),
+      clearAll: () => { Object.assign(F, { status: "open", kind: "", target: "", severity: [], category: [], kev: false, new: false, overdue: false }); Object.keys(AS).forEach((x) => delete AS[x]); refresh(); } });
+    const paintBar = () => EX.facetBar($("#rk-filters", v), fOpts());
 
     /* ---------------------------------------------------------------- summary */
     const paintSummary = () => {
@@ -153,9 +146,6 @@
               <span class="text-[12px] text-muted tnum shrink-0 whitespace-nowrap">${plural(r.affected, "asset")}</span>${ph("caret-right", "text-[12px] text-muted shrink-0")}</button>`).join("")}</div></div>` : ""}</section>
         <section class="card p-4 lg:col-span-2 min-w-0"><div class="flex items-baseline justify-between gap-2 mb-2"><h3 class="text-[13.5px] font-semibold text-fg">By category</h3><span class="text-[11.5px] text-muted">risk types · assets</span></div>
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-x-4">${catRows}</div></section>`;
-      const sel = $("#rk-target", v);
-      if (sel.options.length <= 1) sel.insertAdjacentHTML("beforeend", (D.targets || []).map((t) => `<option value="${t.id}">${esc(t.label || t.value || "Seed " + t.id)}</option>`).join(""));
-      sel.value = F.target;
       $("#rk-took", v).textContent = `${plural(D.total, "risk type")}`;
       $("#rk-took", v).title = D.took_ms != null ? `Built in ${D.took_ms} ms` : "";
     };
@@ -177,7 +167,7 @@
     const curSort = () => (D && D.sort) || "severity";
     const paintHead = () => {
       const s = curSort(), d = (D && D.dir) || "desc";
-      $("#rk-head", v).innerHTML = `<tr class="border-b border-border bg-surface2/50 text-left">${COLS.map(([k, l, cls]) => `<th scope="col" class="${cls} py-2.5 font-medium text-[12px] text-fg2 whitespace-nowrap">${k ? `<button type="button" data-rksort="${k}" class="inline-flex items-center gap-1 hover:text-fg ${s === k ? "text-fg" : ""}">${l}${s === k ? ph(d === "asc" ? "caret-up" : "caret-down", "text-[11px]") : ""}</button>` : `<span class="sr-only">Expand</span>`}</th>`).join("")}</tr>`;
+      $("#rk-head", v).innerHTML = `<tr class="border-b border-border bg-surface2/50 text-left">${COLS.map(([k, l, cls]) => `<th scope="col" class="${cls} py-2.5 font-medium text-[12px] text-fg2 whitespace-nowrap">${k ? `<button type="button" data-rksort="${k}" class="inline-flex items-center gap-1 hover:text-fg ${s === k ? "text-fg" : ""}">${l}${s === k ? ph(d === "asc" ? "caret-up" : "caret-down", "text-[11px]") : ""}</button>${["severity", "category"].includes(k) ? TU.funnel(`data-rkfil="${k}"`, F[k].length > 0, l) : ""}` : `<span class="sr-only">Expand</span>`}</th>`).join("")}</tr>`;
     };
     const slaCell = (r) => {
       if (!r.sla_due) return `<span class="text-muted">—</span>`;
@@ -325,13 +315,13 @@
       if (my !== seq || viewStale(v)) return;
       D = d;
       syncUrl(push);
-      paintBar(); paintChips(); paintSummary(); paintTable();
+      paintBar(); paintSummary(); paintTable();
     }
     const refresh = (push = true) => load(push);
+    $("#rk-head", v).addEventListener("click", (e) => { const b = e.target.closest("[data-rkfil]"); if (b) { e.stopPropagation(); EX.openFacet(b, b.dataset.rkfil, fOpts()); } });
 
     /* ---------------------------------------------------------------- events */
     $("#rk-q", v).addEventListener("input", (e) => { clearTimeout(timer); timer = setTimeout(() => { F.q = e.target.value.trim(); refresh(false); }, 250); });
-    $("#rk-target", v).onchange = (e) => { F.target = e.target.value; Object.keys(AS).forEach((k) => delete AS[k]); refresh(); };
     $("#rk-csv", v).onclick = () => EX.download(`/risks?${qs({ ...params(), format: "csv" })}`, `${fmt((D && D.total) || 0)} risk types`);
     v.addEventListener("click", (e) => {
       const t = e.target.closest("button, a, input, tr[data-rkrow]");

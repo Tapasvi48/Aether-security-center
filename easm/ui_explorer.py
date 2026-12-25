@@ -320,12 +320,26 @@ def _hosts_compat(w, p):
     """The /api/easm/hosts parameters, so pages and deep links that already use them keep working here."""
     if p.get("ip"):
         w.add("ip", "h.ip=?", [p["ip"]])
-    ips = [x.strip() for x in str(p.get("ips") or "").split(",") if x.strip()]
+    ips = [x.strip() for x in str(p.get("ips") or "").replace("|", ",").split(",") if x.strip()]
     if ips:
         s, prm = _in("h.ip", ips)
         w.add("ips", s, prm)
-    if p.get("org"):
-        w.add("org", "COALESCE(NULLIF(h.org,''),h.asn_holder)=?", [p["org"]])
+    orgs = _multi(p, "org")
+    if orgs:
+        s, prm = _in("COALESCE(NULLIF(h.org,''),h.asn_holder)", orgs)
+        w.add("org", s, prm)
+    vers = [x for x in _multi(p, "ipver") if x in ("4", "6")]
+    if len(vers) == 1:
+        w.add("ipver", f"h.ip {'NOT LIKE' if vers[0] == '4' else 'LIKE'} '%:%'")
+    pub = _multi(p, "public")
+    if len(pub) == 1 and pub[0] in ("1", "0"):
+        w.add("public", f"NOT COALESCE({PRIVATE_IP},0)" if pub[0] == "1" else PRIVATE_IP)
+    bands = [RISK_BANDS[x][1] for x in _multi(p, "risk_band") if x in RISK_BANDS]
+    if bands:
+        w.add("risk_band", " OR ".join(f"({b})" for b in bands))
+    seen = str(p.get("seen_days") or "")
+    if seen.isdigit() and int(seen):
+        w.add("seen_days", "h.last_seen>=?", [db.iso(db.now() - timedelta(days=min(int(seen), 3650)))])
     if p.get("risky") == "1":
         w.add("risky", "h.risk>=80")
     vals = _multi(p, "netname")
@@ -394,6 +408,13 @@ def _want(p, default):
     return {x.strip() for x in str(raw).split(",") if x.strip()}
 
 
+# 10/8, 172.16/12, 192.168/16, 100.64/10, 127/8, 169.254/16
+PRIVATE_IP = ("(h.ip_num BETWEEN 167772160 AND 184549375 OR h.ip_num BETWEEN 2886729728 AND 2887778303"
+              " OR h.ip_num BETWEEN 3232235520 AND 3232301055 OR h.ip_num BETWEEN 1681915904 AND 1686110207"
+              " OR h.ip_num BETWEEN 2130706432 AND 2147483647 OR h.ip_num BETWEEN 2851995648 AND 2852061183)")
+RISK_BANDS = {"critical": ("Critical (80–100)", "h.risk>=80"), "high": ("High (40–79)", "h.risk>=40 AND h.risk<80"),
+              "low": ("Low (1–39)", "h.risk>0 AND h.risk<40"), "none": ("No risk (0)", "COALESCE(h.risk,0)=0")}
+SEEN_DAYS = ((1, "Last 24 hours"), (7, "Last 7 days"), (30, "Last 30 days"), (90, "Last 90 days"))
 HOST_FACETS = ("port", "service", "severity", "asn", "country", "target", "kev", "web", "cert")
 
 
@@ -455,6 +476,30 @@ def _host_facets(w, want, kind="active"):
     if "netname" in want:
         s, prm = hw("netname")
         out["netname"] = _rows_kv(f"SELECT h.netname k, COUNT(*) n FROM hosts h WHERE {s} GROUP BY 1 ORDER BY n DESC LIMIT 200", prm)
+    # the Assets page's "Add filter" fields
+    if "ips" in want:
+        s, prm = hw("ips")
+        out["ips"] = [{"value": r["ip"], "label": f"{r['ip']} · {r['hostname']}" if r["hostname"] else r["ip"]} for r in
+                      db.rows(f"SELECT h.ip, h.hostname FROM hosts h WHERE {s} ORDER BY h.ip_num LIMIT 200", prm)]
+    if "org" in want:
+        s, prm = hw("org")
+        out["org"] = _rows_kv(f"SELECT COALESCE(NULLIF(h.org,''),h.asn_holder) k, COUNT(*) n FROM hosts h WHERE {s} GROUP BY 1 ORDER BY n DESC LIMIT 200", prm)
+    if "ipver" in want:
+        s, prm = hw("ipver")
+        out["ipver"] = [dict(e, label="IPv" + e["value"]) for e in
+                        _rows_kv(f"SELECT CASE WHEN h.ip LIKE '%:%' THEN '6' ELSE '4' END k, COUNT(*) n FROM hosts h WHERE {s} GROUP BY 1 ORDER BY 1", prm)]
+    if "public" in want:
+        s, prm = hw("public")
+        r = db.one(f"SELECT COUNT(*) total, SUM(COALESCE({PRIVATE_IP},0)) priv FROM hosts h WHERE {s}", prm)
+        out["public"] = [{"value": "1", "label": "Public", "n": (r["total"] or 0) - (r["priv"] or 0)}, {"value": "0", "label": "Private", "n": r["priv"] or 0}]
+    if "risk_band" in want:
+        s, prm = hw("risk_band")
+        r = db.one("SELECT " + ", ".join(f'SUM({sql}) "{k}"' for k, (_, sql) in RISK_BANDS.items()) + f" FROM hosts h WHERE {s}", prm)
+        out["risk_band"] = [{"value": k, "label": RISK_BANDS[k][0], "n": r[k] or 0} for k in RISK_BANDS]
+    if "seen_days" in want:
+        s, prm = hw("seen_days")
+        out["seen_days"] = [{"value": str(d), "label": lab, "n": db.one(f"SELECT COUNT(*) n FROM hosts h WHERE {s} AND h.last_seen>=?",
+                             prm + [db.iso(db.now() - timedelta(days=d))])["n"]} for d, lab in SEEN_DAYS]
     if "attribution" in want:
         s, prm = hw("attribution")
         out["attribution"] = _rows_kv(f"SELECT LOWER(COALESCE(NULLIF(h.attribution,''),'unverified')) k, COUNT(*) n FROM hosts h WHERE {s} GROUP BY 1 ORDER BY n DESC", prm)
