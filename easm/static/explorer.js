@@ -252,7 +252,7 @@
     let facets = {}, lastSig = null, data = { rows: [], total: 0 }, seq = 0, pushNext = false;
     // server params drive the API + CSV export; client-side column filters (cf) and hidden columns live in the hash only
     const params = () => ({ ...S.scope, q: S.q, watched: S.watched, critical: S.critical, new_ports: S.new_ports, ...S.f, sort: S.sort, dir: S.sort ? S.dir : "" });
-    const encCf = () => { const o = {}; Object.keys(S.cf).forEach((id) => { const f = S.cf[id]; if (!f) return; if (f.t === "text" || f.t === "select") { if (f.v) o["cf." + id] = f.v; } else if (f.t === "num") { if (f.min != null || f.max != null) o["cf." + id] = `${f.min != null ? f.min : ""}~${f.max != null ? f.max : ""}`; } else if (f.t === "date") { if (f.from || f.to) o["cf." + id] = `${f.from || ""}~${f.to || ""}`; } }); return o; };
+    const encCf = () => { const o = {}; Object.keys(S.cf).forEach((id) => { const f = S.cf[id]; if (!f) return; if (f.t === "text" || f.t === "select") { if (f.v) o["cf." + id] = `${f.op || (f.t === "select" ? "is" : "contains")}~${f.v}`; } else if (f.t === "num") { if (f.min != null || f.max != null) o["cf." + id] = `${f.min != null ? f.min : ""}~${f.max != null ? f.max : ""}`; } else if (f.t === "date") { if (f.from || f.to) o["cf." + id] = `${f.from || ""}~${f.to || ""}`; } }); return o; };
     const hiddenList = () => COLDEFS.filter((c) => c.hideable !== false && S.cols[c.id] === false).map((c) => c.id).join(",");
     const urlState = () => ({ ...params(), ...encCf(), cols: hiddenList(), page: S.page > 1 ? S.page : "", size: S.size !== 25 ? S.size : "" });
 
@@ -304,30 +304,40 @@
     COLDEFS.forEach((c) => { if (!(c.id in S.cols)) S.cols[c.id] = true; });
     String(rq.cols || "").split(",").map((s) => s.trim()).filter(Boolean).forEach((id) => { const c = COLDEFS.find((x) => x.id === id); if (c && c.hideable !== false) S.cols[id] = false; });
     Object.keys(rq).forEach((k) => { if (k.indexOf("cf.") !== 0) return; const id = k.slice(3), def = COLDEFS.find((c) => c.id === id); if (!def || !def.ftype) return; const raw = String(rq[k]); let f = null;
-      if (def.ftype === "text") f = { t: "text", v: raw };
-      else if (def.ftype === "select") f = { t: "select", v: raw };
-      else if (def.ftype === "num") { const p = raw.split("~"), mn = p[0], mx = p[1], min = mn != null && mn !== "" ? +mn : null, max = mx != null && mx !== "" ? +mx : null; if (min != null || max != null) f = { t: "num", min, max }; }
+      if (def.ftype === "text" || def.ftype === "select") { const i = raw.indexOf("~"), defOp = def.ftype === "select" ? "is" : "contains"; let op = defOp, val = raw; if (i >= 0) { op = raw.slice(0, i); val = raw.slice(i + 1); } const ok = (def.ftype === "select" ? ["is", "isnot"] : ["contains", "ncontains", "eq", "starts"]).includes(op); if (val) f = { t: def.ftype, op: ok ? op : defOp, v: val }; }
+      else if (def.ftype === "num") { const p = raw.split("~"), mn = p[0], mx = p[1], a = mn != null && mn !== "" ? +mn : null, b = mx != null && mx !== "" ? +mx : null, min = Number.isFinite(a) ? a : null, max = Number.isFinite(b) ? b : null; if (min != null || max != null) f = { t: "num", min, max }; }
       else if (def.ftype === "date") { const p = raw.split("~"), from = p[0] || "", to = p[1] || ""; if (from || to) f = { t: "date", from, to }; }
       if (f) S.cf[id] = f; });
 
+    const TEXT_OPS = [["contains", "contains"], ["ncontains", "excludes"], ["eq", "equals"], ["starts", "starts with"]];
+    const SEL_OPS = [["is", "is"], ["isnot", "is not"]];
     const selectOpts = (def) => { let opts = def.opts ? def.opts.slice() : []; if (def.dynamicOpts) { const set = new Set(); (data.rows || []).forEach((r) => { const val = def.val(r, derive(r)); if (val) set.add(String(val)); }); opts = [...set].sort(); } const cur = S.cf[def.id]; if (cur && cur.v && !opts.includes(cur.v)) opts.push(cur.v); return opts; };
+    const opSelect = (ops, cur) => `<select data-cfop class="h-8 shrink-0 rounded-md border border-border bg-surface px-1.5 text-[12px] outline-none">${ops.map(([k, l]) => `<option value="${k}" ${cur === k ? "selected" : ""}>${l}</option>`).join("")}</select>`;
     const cfFieldsHtml = (def, f) => { f = f || {};
-      if (def.ftype === "text") return `<input data-cfv value="${esc(f.v || "")}" placeholder="Contains…" class="h-8 w-full rounded-md border border-border bg-surface px-2.5 text-[12.5px] outline-none focus:border-borderStrong"/>`;
-      if (def.ftype === "select") return `<select data-cfv class="h-8 w-full rounded-md border border-border bg-surface px-2 text-[12.5px] outline-none"><option value="">Any</option>${selectOpts(def).map((o) => `<option ${f.v === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+      if (def.ftype === "text") return `<div class="flex items-center gap-1.5">${opSelect(TEXT_OPS, f.op || "contains")}<input data-cfv value="${esc(f.v || "")}" placeholder="value" class="h-8 w-full rounded-md border border-border bg-surface px-2.5 text-[12.5px] outline-none focus:border-borderStrong"/></div>`;
+      if (def.ftype === "select") return `<div class="flex items-center gap-1.5">${opSelect(SEL_OPS, f.op || "is")}<select data-cfv class="h-8 w-full rounded-md border border-border bg-surface px-2 text-[12.5px] outline-none"><option value="">Any</option>${selectOpts(def).map((o) => `<option ${f.v === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select></div>`;
       if (def.ftype === "num") return `<div class="flex items-center gap-1.5"><input data-cfmin type="number" value="${f.min != null ? f.min : ""}" placeholder="min" class="h-8 w-full rounded-md border border-border bg-surface px-2 text-[12.5px] outline-none"/><span class="text-muted text-[12px]">–</span><input data-cfmax type="number" value="${f.max != null ? f.max : ""}" placeholder="max" class="h-8 w-full rounded-md border border-border bg-surface px-2 text-[12.5px] outline-none"/></div>`;
       if (def.ftype === "date") return `<div class="flex items-center gap-1.5"><input data-cffrom type="date" value="${f.from || ""}" class="h-8 w-full rounded-md border border-border bg-surface px-2 text-[12px] outline-none"/><span class="text-muted text-[12px]">–</span><input data-cfto type="date" value="${f.to || ""}" class="h-8 w-full rounded-md border border-border bg-surface px-2 text-[12px] outline-none"/></div>`;
       return ""; };
     const cfReadFields = (def, root) => {
-      if (def.ftype === "text" || def.ftype === "select") { const val = (root.querySelector("[data-cfv]").value || "").trim(); return val ? { t: def.ftype, v: val } : null; }
-      if (def.ftype === "num") { const mn = root.querySelector("[data-cfmin]").value, mx = root.querySelector("[data-cfmax]").value; if (mn === "" && mx === "") return null; return { t: "num", min: mn === "" ? null : +mn, max: mx === "" ? null : +mx }; }
+      if (def.ftype === "text") { const op = root.querySelector("[data-cfop]").value, val = (root.querySelector("[data-cfv]").value || "").trim(); return val ? { t: "text", op, v: val } : null; }
+      if (def.ftype === "select") { const op = root.querySelector("[data-cfop]").value, val = (root.querySelector("[data-cfv]").value || "").trim(); return val ? { t: "select", op, v: val } : null; }
+      if (def.ftype === "num") { const mn = root.querySelector("[data-cfmin]").value, mx = root.querySelector("[data-cfmax]").value; if (mn === "" && mx === "") return null; const min = mn === "" ? null : +mn, max = mx === "" ? null : +mx; if (min != null && !Number.isFinite(min)) return null; if (max != null && !Number.isFinite(max)) return null; return { t: "num", min, max }; }
       if (def.ftype === "date") { const fr = root.querySelector("[data-cffrom]").value, to = root.querySelector("[data-cfto]").value; if (!fr && !to) return null; return { t: "date", from: fr, to: to }; }
       return null; };
-    const cfChipLabel = (def, f) => { if (!def || !f) return ""; if (f.t === "text") return `${def.label} ~ "${f.v}"`; if (f.t === "select") return `${def.label}: ${f.v}`; if (f.t === "num") return f.min != null && f.max != null ? `${def.label} ${f.min}–${f.max}` : f.min != null ? `${def.label} ≥ ${f.min}` : `${def.label} ≤ ${f.max}`; if (f.t === "date") return f.from && f.to ? `${def.label} ${f.from}→${f.to}` : f.from ? `${def.label} ≥ ${f.from}` : `${def.label} ≤ ${f.to}`; return def.label; };
+    const opLabel = (ops, k) => (ops.find(([x]) => x === k) || [, k])[1];
+    const cfChipLabel = (def, f) => { if (!def || !f) return "";
+      if (f.t === "text") return `${def.label} ${opLabel(TEXT_OPS, f.op || "contains")} "${f.v}"`;
+      if (f.t === "select") return `${def.label} ${opLabel(SEL_OPS, f.op || "is")} ${f.v}`;
+      if (f.t === "num") return f.min != null && f.max != null ? `${def.label} ${f.min}–${f.max}` : f.min != null ? `${def.label} ≥ ${f.min}` : `${def.label} ≤ ${f.max}`;
+      if (f.t === "date") return f.from && f.to ? `${def.label} ${f.from}→${f.to}` : f.from ? `${def.label} ≥ ${f.from}` : `${def.label} ≤ ${f.to}`;
+      return def.label; };
     const matchOne = (def, f, r, d) => {
-      if (f.t === "text") return String(def.val(r, d) || "").toLowerCase().includes(String(f.v).toLowerCase());
-      if (f.t === "select") return String(def.val(r, d)) === String(f.v);
+      if (f.t === "text") { const hay = String(def.val(r, d) || "").toLowerCase(), needle = String(f.v).toLowerCase(); const op = f.op || "contains";
+        if (op === "ncontains") return !hay.includes(needle); if (op === "eq") return hay === needle; if (op === "starts") return hay.startsWith(needle); return hay.includes(needle); }
+      if (f.t === "select") { const eq = String(def.val(r, d)) === String(f.v); return f.op === "isnot" ? !eq : eq; }
       if (f.t === "num") { const n = +def.val(r, d) || 0; if (f.min != null && n < f.min) return false; if (f.max != null && n > f.max) return false; return true; }
-      if (f.t === "date") { const t = tsDate(def.val(r, d)).getTime(); if (isNaN(t)) return !f.from && !f.to; if (f.from && t < tsDate(f.from).getTime()) return false; if (f.to && t > tsDate(f.to).getTime() + 86399999) return false; return true; }
+      if (f.t === "date") { const t = tsDate(def.val(r, d)).getTime(); if (isNaN(t)) return !f.from && !f.to; if (f.from && t < new Date(f.from + "T00:00:00").getTime()) return false; if (f.to && t > new Date(f.to + "T23:59:59.999").getTime()) return false; return true; }
       return true; };
     const cfMatch = (r) => { const d = derive(r); return Object.keys(S.cf).every((id) => { const def = COLDEFS.find((c) => c.id === id); return !def || matchOne(def, S.cf[id], r, d); }); };
     const hasCf = () => Object.keys(S.cf).length > 0;
@@ -342,11 +352,11 @@
       const on = def.sort && S.sort === def.sort, active = !!S.cf[def.id];
       const title = def.sort ? `<button type="button" data-exsort="${def.id}" class="group inline-flex items-center gap-1 hover:text-fg" title="Sort by ${esc(def.label)}">${esc(def.label)}<span class="${on ? "text-accent" : "text-muted opacity-0 group-hover:opacity-70"}">${ph(on ? (S.dir === "asc" ? "caret-up" : "caret-down") : "arrows-down-up", "text-[12px]")}</span></button>` : `<span>${esc(def.label)}</span>`;
       const flt = def.ftype ? `<button type="button" data-colflt="${def.id}" title="Filter by ${esc(def.label)}" aria-label="Filter by ${esc(def.label)}" class="shrink-0 grid place-items-center size-5 rounded ${active ? "text-accent bg-accent/10" : "text-muted/70 hover:text-fg hover:bg-surface2"}">${ph("funnel-simple", "text-[12px]")}</button>` : "";
-      return `<th class="${def.th} py-2.5 font-semibold whitespace-nowrap sticky top-0 bg-surface z-20"><span class="inline-flex items-center gap-1">${title}${flt}</span></th>`;
+      return `<th class="${def.th} py-2.5 font-semibold whitespace-nowrap sticky top-0 bg-surface z-20 shadow-[inset_0_-1px_0_#e4e6eb]"><span class="inline-flex items-center gap-1">${title}${flt}</span></th>`;
     };
     const renderHead = () => {
       const vdefs = COLDEFS.filter((c) => S.cols[c.id] !== false), head = $("#as-head", v);
-      head.innerHTML = `<tr class="border-b border-border text-left text-fg2"><th class="pl-5 pr-2 py-2.5 w-9 sticky top-0 bg-surface z-20"><input id="as-select-page" type="checkbox" aria-label="Select page assets"/></th>${vdefs.map(headTh).join("")}</tr>`;
+      head.innerHTML = `<tr class="border-b border-border text-left text-fg2"><th class="pl-5 pr-2 py-2.5 w-9 sticky top-0 bg-surface z-20 shadow-[inset_0_-1px_0_#e4e6eb]"><input id="as-select-page" type="checkbox" aria-label="Select page assets"/></th>${vdefs.map(headTh).join("")}</tr>`;
       const table = $("#as-table", v); if (table) table.style.minWidth = vdefs.length >= 14 ? "1440px" : Math.max(760, vdefs.length * 104 + 56) + "px";
       head.querySelectorAll("[data-exsort]").forEach((b) => b.onclick = () => { const def = COLDEFS.find((c) => c.id === b.dataset.exsort), s = def.sort; if (S.sort === s) S.dir = S.dir === "asc" ? "desc" : "asc"; else { S.sort = s; S.dir = ["ip", "netname", "asn", "org", "os"].includes(s) ? "asc" : "desc"; } S.page = 1; pushNext = true; renderHead(); load(); });
       head.querySelectorAll("[data-colflt]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); openColFilter(b, COLDEFS.find((c) => c.id === b.dataset.colflt)); });
