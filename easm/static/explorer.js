@@ -221,17 +221,15 @@
       f: Object.fromEntries(ASSET_FACETS.map((k) => [k, EX.list(rq[k])])),
       scope: Object.fromEntries(["cidr", "domain", "ips"].filter((k) => rq[k]).map((k) => [k, rq[k]])),
       selected: prev.selected || [],
+      cf: {}, cols: {},   // client-side per-column filters + visible columns (rebuilt from the URL below)
     });
-    const nd = (s) => `<span class="inline-flex items-center gap-1">${s}</span>`;
-    const sortTh = (key, label, cls) => { const on = S.sort === ASSET_SORTS[key];
-      return `<th class="${cls} py-3 font-semibold whitespace-nowrap">${ASSET_SORTS[key] ? `<button type="button" data-exsort="${key}" class="group inline-flex items-center gap-1 hover:text-fg" title="Sort by ${esc(label)}">${label}<span class="${on ? "text-accent" : "text-muted opacity-0 group-hover:opacity-70"}">${ph(on ? (S.dir === "asc" ? "caret-up" : "caret-down") : "arrows-down-up", "text-[12px]")}</span></button>` : nd(label)}</th>`; };
     v.innerHTML = `<div class="space-y-4 anim">
       <div class="flex gap-1 border-b border-[#e4e6eb]"><button data-asset-tab="assets" class="r7tab on shrink-0">Assets</button><button data-asset-tab="seeds" class="r7tab shrink-0">Seeds</button></div>
       <div class="flex flex-wrap items-end justify-between gap-3">
         <div><div class="text-[22px] font-semibold tracking-tight">Assets</div>
           <div class="text-[12px] text-muted uppercase tracking-wide mt-0.5"><span id="as-total" class="tnum">—</span> assets in the unified model</div></div>
         <div class="flex flex-wrap items-center gap-2">
-          <button id="as-csv" class="btn btn-ghost h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px]" title="Download every asset that matches the current filters">${ph("download-simple", "text-[14px]")}Export CSV</button>
+          <button id="as-csv" class="btn btn-ghost h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px]" title="Download every asset matching the search and facet filters (per-column filters below apply to the on-screen view only)">${ph("download-simple", "text-[14px]")}Export CSV</button>
           <button id="as-scan" class="btn btn-accent h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px]">${ph("play", "text-[13px]")}Scan surface</button>
           <button id="as-nessus" class="btn btn-ghost h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] disabled:opacity-40 disabled:cursor-not-allowed"></button>
           <button id="as-wf" class="btn btn-ghost h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] disabled:opacity-40 disabled:cursor-not-allowed">${ph("flow-arrow", "text-[14px]")}Run workflow ${ph("caret-down", "text-[11px]")}</button></div></div>
@@ -241,49 +239,121 @@
           <button id="as-watch" class="h-8 px-3 rounded-[14px] border text-[12.5px] inline-flex items-center gap-1.5 transition-colors ${S.watched ? "bg-[#fff4d6] border-[#e6c15a] text-[#7a5a00]" : "border-border text-fg2 hover:border-borderStrong"}">${ph(S.watched ? "star-fill" : "star", "text-[13px]")}Watchlist</button>
           <button id="as-crit" class="h-8 px-3 rounded-[14px] border text-[12.5px] inline-flex items-center gap-1.5 transition-colors ${S.critical ? "bg-crit/10 border-crit/40 text-crit" : "border-border text-fg2 hover:border-borderStrong"}">${ph("warning-octagon", "text-[13px]")}Critical only</button>
           <button id="as-newp" class="h-8 px-3 rounded-[14px] border text-[12.5px] inline-flex items-center gap-1.5 transition-colors ${S.new_ports ? "bg-accent/10 border-accent/40 text-accent" : "border-border text-fg2 hover:border-borderStrong"}">${ph("clock-counter-clockwise", "text-[13px]")}New ports · 7d</button>
+          <span class="mx-0.5 w-px self-stretch bg-border/70 hidden sm:block"></span>
+          <button id="as-addf" class="h-8 px-3 rounded-[14px] border border-dashed border-borderStrong text-[12.5px] inline-flex items-center gap-1.5 text-fg2 hover:border-accent hover:text-accent transition-colors" title="Add a per-column filter to the view">${ph("plus", "text-[12px]")}Add filter</button>
+          <button id="as-cols" class="h-8 px-3 rounded-[14px] border border-border text-[12.5px] inline-flex items-center gap-1.5 text-fg2 hover:border-borderStrong transition-colors" title="Show or hide columns">${ph("columns", "text-[13px]")}Columns${ph("caret-down", "text-[11px] opacity-70")}</button>
           <span id="as-tokens" class="flex flex-wrap items-center gap-1"></span></div>
         <div id="as-facets"></div></div>
-      <div class="card overflow-hidden"><div class="overflow-x-auto"><table data-native-filters="1" class="text-[13px] w-full min-w-[1440px]">
-        <thead><tr class="border-b border-border text-left text-fg2">
-          <th class="pl-5 pr-2 py-3 w-9"><input id="as-select-page" type="checkbox" aria-label="Select page assets"/></th>
-          ${sortTh("ip", "Asset", "pl-3 pr-2")}${sortTh("type", "Type", "px-2")}${sortTh("ipver", "IP version", "px-2")}${sortTh("network", "Network", "px-2")}
-          ${sortTh("asn", "ASN", "px-2")}${sortTh("public", "Public?", "px-2")}${sortTh("cloud", "Cloud provider", "px-2")}${sortTh("owner", "Owner / Org", "px-2")}
-          ${sortTh("os", "Operating System", "px-2")}${sortTh("ports", "Open ports", "px-2")}${sortTh("nessus", "Nessus scan", "px-2")}${sortTh("findings", "Findings", "px-2")}
-          ${sortTh("risk", "Risk", "px-2")}${sortTh("last", "Last seen", "pl-2 pr-5")}</tr></thead>
+      <div class="card overflow-hidden"><div class="overflow-auto max-h-[70vh]"><table id="as-table" data-native-filters="1" class="text-[13px] w-full min-w-[1440px]">
+        <thead id="as-head"></thead>
         <tbody id="as-body"></tbody></table></div>
         <div id="as-pager" class="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-t border-border text-[12.5px] text-muted"></div></div></div>`;
-    const COLS = 15;
     const body = $("#as-body", v);
     let facets = {}, lastSig = null, data = { rows: [], total: 0 }, seq = 0, pushNext = false;
+    // server params drive the API + CSV export; client-side column filters (cf) and hidden columns live in the hash only
     const params = () => ({ ...S.scope, q: S.q, watched: S.watched, critical: S.critical, new_ports: S.new_ports, ...S.f, sort: S.sort, dir: S.sort ? S.dir : "" });
-    const urlState = () => ({ ...params(), page: S.page > 1 ? S.page : "", size: S.size !== 25 ? S.size : "" });
+    const encCf = () => { const o = {}; Object.keys(S.cf).forEach((id) => { const f = S.cf[id]; if (!f) return; if (f.t === "text" || f.t === "select") { if (f.v) o["cf." + id] = f.v; } else if (f.t === "num") { if (f.min != null || f.max != null) o["cf." + id] = `${f.min != null ? f.min : ""}~${f.max != null ? f.max : ""}`; } else if (f.t === "date") { if (f.from || f.to) o["cf." + id] = `${f.from || ""}~${f.to || ""}`; } }); return o; };
+    const hiddenList = () => COLDEFS.filter((c) => c.hideable !== false && S.cols[c.id] === false).map((c) => c.id).join(",");
+    const urlState = () => ({ ...params(), ...encCf(), cols: hiddenList(), page: S.page > 1 ? S.page : "", size: S.size !== 25 ? S.size : "" });
 
-    const skel = () => { body.innerHTML = Array.from({ length: 8 }).map(() => `<tr class="border-b border-border/50 last:border-0">${Array.from({ length: COLS }).map((_, i) => `<td class="${i ? "px-2" : "pl-5 pr-2"} py-3.5"><span class="inline-block h-3 ${i === 1 ? "w-32" : i ? "w-14" : "w-4"} rounded bg-surface2 animate-pulse"></span></td>`).join("")}</tr>`).join(""); };
     const portNums = (r) => [...new Set((r.ports || []).map((p) => +p.port).filter((n) => Number.isFinite(n)))].sort((a, b) => a - b);
+    const derive = (r) => { const ip = r.ip || "", a = r.asset || {}, sub = r.hostname || a.name || ""; const portAll = portNums(r), portShow = portAll.slice(0, 6).join(", ") + (portAll.length > 6 ? ` +${portAll.length - 6}` : ""); const org = r.org || a.lobs || "—", meta = [r.country, r.seed, a.lobs].filter(Boolean).join(" · "); return { ip, a, sub, portAll, portShow, org, meta }; };
     const boolPill = (on) => `<span class="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-0.5 text-[13px] font-medium ${on ? "bg-good/12 text-good" : "bg-surface2 text-fg2"}">${ph(on ? "check-circle" : "prohibit", "text-[13px]")}${on ? "True" : "False"}</span>`;
     const nessusPill = (s) => { const val = typeof s === "object" && s ? s.status : s; const cfg = { pending: ["Pending", "bg-warn/12 text-warn"], running: ["Running", "bg-accent/12 text-accent"], ok: ["Complete", "bg-good/12 text-good"], imported: ["Imported", "bg-good/12 text-good"], error: ["Failed", "bg-crit/12 text-crit"], not_configured: ["Not configured", "bg-surface2 text-muted"] }[String(val || "unknown").toLowerCase()] || [cap(val || "Unknown"), "bg-surface2 text-muted"];
       return `<span title="${esc(typeof s === "object" && s ? s.message || "" : "")}" class="inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-medium ${cfg[1]}">${cfg[0]}</span>`; };
-    const rowTr = (r) => {
-      const ip = r.ip || "", a = r.asset || {}, sub = r.hostname || a.name || "";
-      const portAll = portNums(r), portShow = portAll.slice(0, 6).join(", ") + (portAll.length > 6 ? ` +${portAll.length - 6}` : "");
-      const org = r.org || a.lobs || "—", meta = [r.country, r.seed, a.lobs].filter(Boolean).join(" · ");
-      return `<tr data-host="${esc(ip)}" class="border-b border-border/50 last:border-0 hover:bg-surface2/40 cursor-pointer align-top">
-        <td class="pl-5 pr-2 py-3.5"><input data-select-ip="${esc(ip)}" type="checkbox" ${S.selected.includes(ip) ? "checked" : ""} aria-label="Select ${esc(ip)}"/></td>
-        <td class="pl-3 pr-2 py-3.5"><div class="flex items-start gap-1.5"><button data-watch="${esc(ip)}" class="shrink-0 mt-0.5 ${r.watched ? "text-[#d29a00]" : "text-muted hover:text-[#d29a00]"} transition-colors" title="${r.watched ? "Remove from watchlist" : "Add to watchlist"}" aria-label="${r.watched ? "Remove from watchlist" : "Add to watchlist"}">${ph(r.watched ? "star-fill" : "star", "text-[15px]")}</button><div class="min-w-[170px]">${ipLink(ip)}${sub ? `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(sub)}">${esc(sub)}</div>` : ""}</div></div></td>
-        <td class="px-2 py-3.5 text-fg2">IP address</td>
-        <td class="px-2 py-3.5 text-fg2">${ip.includes(":") ? "IPv6" : "IPv4"}</td>
-        <td class="px-2 py-3.5 text-fg2"><span class="block truncate max-w-[200px]" title="${esc(r.netname || "")}">${esc(r.netname || "—")}</span></td>
-        <td class="px-2 py-3.5 text-fg2 font-mono">${esc(r.asn || "—")}</td>
-        <td class="px-2 py-3.5">${boolPill(isPublicIp(ip))}</td>
-        <td class="px-2 py-3.5 text-fg2"><span class="block truncate max-w-[140px]">${esc(cloudOf(org) || "—")}</span></td>
-        <td class="px-2 py-3.5"><div class="text-fg2 truncate max-w-[220px]" title="${esc(org)}">${esc(org)}</div>${meta ? `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(meta)}">${esc(meta)}</div>` : ""}</td>
-        <td class="px-2 py-3.5 text-fg2"><span class="block truncate max-w-[190px]">${osCell({ ...r, os: a.os })}</span></td>
-        <td class="px-2 py-3.5"><span class="tnum text-fg">${fmt(portAll.length || r.open_ports || 0)}</span>${portShow ? `<div class="text-[11.5px] text-muted font-mono" style="white-space:nowrap" title="${esc(portAll.join(", "))}">${esc(portShow)}</div>` : ""}</td>
-        <td class="px-2 py-3.5">${nessusPill(r.nessus_status)}</td>
-        <td class="px-2 py-3.5"><span class="tnum ${r.vulns ? "text-crit font-medium" : "text-muted"}">${fmt(r.vulns || 0)}</span>${r.vulns_critical ? `<span class="text-[11px] text-crit font-medium"> · ${fmt(r.vulns_critical)} critical</span>` : ""}${r.vulns_high ? `<span class="text-[11px] text-serious"> · ${fmt(r.vulns_high)} high</span>` : ""}${r.kev ? `<div class="mt-0.5">${kev()}</div>` : ""}</td>
-        <td class="px-2 py-3.5">${riskPill(r.risk || 0)}${r.critical_ports ? `<div class="text-[10.5px] text-crit mt-0.5">${plural(r.critical_ports, "critical port")}</div>` : ""}</td>
-        <td class="pl-2 pr-5 py-3.5 text-fg2 tnum whitespace-nowrap">${dshort(r.last_seen)}${r.new_ports_7d ? `<div class="text-[10.5px] text-accent mt-0.5">${plural(r.new_ports_7d, "new port")} · 7d</div>` : ""}${r.last_change_at ? `<div class="text-[10.5px] text-muted mt-0.5">changed ${rel(r.last_change_at)}</div>` : ""}</td></tr>`;
+
+    /* every column defined once: header classes, cell renderer, the value a client filter reads, its filter type, show/hide */
+    const COLDEFS = [
+      { id: "ip", label: "Asset", th: "pl-3 pr-2", td: "pl-3 pr-2 py-2.5", sort: "ip", ftype: "text", hideable: false,
+        val: (r, d) => `${d.ip} ${d.sub}`,
+        cell: (r, d) => `<div class="flex items-start gap-1.5"><button data-watch="${esc(d.ip)}" class="shrink-0 mt-0.5 ${r.watched ? "text-[#d29a00]" : "text-muted hover:text-[#d29a00]"} transition-colors" title="${r.watched ? "Remove from watchlist" : "Add to watchlist"}" aria-label="${r.watched ? "Remove from watchlist" : "Add to watchlist"}">${ph(r.watched ? "star-fill" : "star", "text-[15px]")}</button><div class="min-w-[170px]">${ipLink(d.ip)}${d.sub ? `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(d.sub)}">${esc(d.sub)}</div>` : ""}</div></div>` },
+      { id: "type", label: "Type", th: "px-2", td: "px-2 py-2.5 text-fg2", ftype: "select", opts: ["IP address"],
+        val: () => "IP address", cell: () => "IP address" },
+      { id: "ipver", label: "IP version", th: "px-2", td: "px-2 py-2.5 text-fg2", ftype: "select", opts: ["IPv4", "IPv6"],
+        val: (r, d) => d.ip.includes(":") ? "IPv6" : "IPv4", cell: (r, d) => d.ip.includes(":") ? "IPv6" : "IPv4" },
+      { id: "network", label: "Network", th: "px-2", td: "px-2 py-2.5 text-fg2", sort: "netname", ftype: "text",
+        val: (r) => r.netname || "", cell: (r) => `<span class="block truncate max-w-[200px]" title="${esc(r.netname || "")}">${esc(r.netname || "—")}</span>` },
+      { id: "asn", label: "ASN", th: "px-2", td: "px-2 py-2.5 text-fg2 font-mono", sort: "asn", ftype: "text",
+        val: (r) => r.asn || "", cell: (r) => esc(r.asn || "—") },
+      { id: "public", label: "Public?", th: "px-2", td: "px-2 py-2.5", ftype: "select", opts: ["True", "False"],
+        val: (r, d) => isPublicIp(d.ip) ? "True" : "False", cell: (r, d) => boolPill(isPublicIp(d.ip)) },
+      { id: "cloud", label: "Cloud provider", th: "px-2", td: "px-2 py-2.5 text-fg2", ftype: "select", dynamicOpts: true,
+        val: (r, d) => cloudOf(d.org) || "", cell: (r, d) => `<span class="block truncate max-w-[140px]">${esc(cloudOf(d.org) || "—")}</span>` },
+      { id: "owner", label: "Owner / Org", th: "px-2", td: "px-2 py-2.5", sort: "org", ftype: "text",
+        val: (r, d) => d.org === "—" ? "" : d.org,
+        cell: (r, d) => `<div class="text-fg2 truncate max-w-[220px]" title="${esc(d.org)}">${esc(d.org)}</div>${d.meta ? `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(d.meta)}">${esc(d.meta)}</div>` : ""}` },
+      { id: "os", label: "Operating System", th: "px-2", td: "px-2 py-2.5 text-fg2", sort: "os", ftype: "text",
+        val: (r, d) => r.os_guess || d.a.os || r.os || "", cell: (r, d) => `<span class="block truncate max-w-[190px]">${osCell({ ...r, os: d.a.os })}</span>` },
+      { id: "ports", label: "Open ports", th: "px-2", td: "px-2 py-2.5", sort: "ports", ftype: "num",
+        val: (r, d) => d.portAll.length || r.open_ports || 0,
+        cell: (r, d) => `<span class="tnum text-fg">${fmt(d.portAll.length || r.open_ports || 0)}</span>${d.portShow ? `<div class="text-[11.5px] text-muted font-mono" style="white-space:nowrap" title="${esc(d.portAll.join(", "))}">${esc(d.portShow)}</div>` : ""}` },
+      { id: "nessus", label: "Nessus scan", th: "px-2", td: "px-2 py-2.5",
+        cell: (r) => nessusPill(r.nessus_status) },
+      { id: "findings", label: "Findings", th: "px-2", td: "px-2 py-2.5", sort: "findings", ftype: "num",
+        val: (r) => r.vulns || 0,
+        cell: (r) => `<span class="tnum ${r.vulns ? "text-crit font-medium" : "text-muted"}">${fmt(r.vulns || 0)}</span>${r.vulns_critical ? `<span class="text-[11px] text-crit font-medium"> · ${fmt(r.vulns_critical)} critical</span>` : ""}${r.vulns_high ? `<span class="text-[11px] text-serious"> · ${fmt(r.vulns_high)} high</span>` : ""}${r.kev ? `<div class="mt-0.5">${kev()}</div>` : ""}` },
+      { id: "risk", label: "Risk", th: "px-2", td: "px-2 py-2.5", sort: "risk", ftype: "num",
+        val: (r) => r.risk || 0,
+        cell: (r) => `${riskPill(r.risk || 0)}${r.critical_ports ? `<div class="text-[10.5px] text-crit mt-0.5">${plural(r.critical_ports, "critical port")}</div>` : ""}` },
+      { id: "last", label: "Last seen", th: "pl-2 pr-5", td: "pl-2 pr-5 py-2.5 text-fg2 tnum whitespace-nowrap", sort: "last_seen", ftype: "date",
+        val: (r) => r.last_seen,
+        cell: (r) => `${dshort(r.last_seen)}${r.new_ports_7d ? `<div class="text-[10.5px] text-accent mt-0.5">${plural(r.new_ports_7d, "new port")} · 7d</div>` : ""}${r.last_change_at ? `<div class="text-[10.5px] text-muted mt-0.5">changed ${rel(r.last_change_at)}</div>` : ""}` },
+    ];
+
+    // rebuild client filters + visible columns from the URL (shared links, back/forward, and the full-view repaint)
+    COLDEFS.forEach((c) => { if (!(c.id in S.cols)) S.cols[c.id] = true; });
+    String(rq.cols || "").split(",").map((s) => s.trim()).filter(Boolean).forEach((id) => { const c = COLDEFS.find((x) => x.id === id); if (c && c.hideable !== false) S.cols[id] = false; });
+    Object.keys(rq).forEach((k) => { if (k.indexOf("cf.") !== 0) return; const id = k.slice(3), def = COLDEFS.find((c) => c.id === id); if (!def || !def.ftype) return; const raw = String(rq[k]); let f = null;
+      if (def.ftype === "text") f = { t: "text", v: raw };
+      else if (def.ftype === "select") f = { t: "select", v: raw };
+      else if (def.ftype === "num") { const p = raw.split("~"), mn = p[0], mx = p[1], min = mn != null && mn !== "" ? +mn : null, max = mx != null && mx !== "" ? +mx : null; if (min != null || max != null) f = { t: "num", min, max }; }
+      else if (def.ftype === "date") { const p = raw.split("~"), from = p[0] || "", to = p[1] || ""; if (from || to) f = { t: "date", from, to }; }
+      if (f) S.cf[id] = f; });
+
+    const selectOpts = (def) => { let opts = def.opts ? def.opts.slice() : []; if (def.dynamicOpts) { const set = new Set(); (data.rows || []).forEach((r) => { const val = def.val(r, derive(r)); if (val) set.add(String(val)); }); opts = [...set].sort(); } const cur = S.cf[def.id]; if (cur && cur.v && !opts.includes(cur.v)) opts.push(cur.v); return opts; };
+    const cfFieldsHtml = (def, f) => { f = f || {};
+      if (def.ftype === "text") return `<input data-cfv value="${esc(f.v || "")}" placeholder="Contains…" class="h-8 w-full rounded-md border border-border bg-surface px-2.5 text-[12.5px] outline-none focus:border-borderStrong"/>`;
+      if (def.ftype === "select") return `<select data-cfv class="h-8 w-full rounded-md border border-border bg-surface px-2 text-[12.5px] outline-none"><option value="">Any</option>${selectOpts(def).map((o) => `<option ${f.v === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+      if (def.ftype === "num") return `<div class="flex items-center gap-1.5"><input data-cfmin type="number" value="${f.min != null ? f.min : ""}" placeholder="min" class="h-8 w-full rounded-md border border-border bg-surface px-2 text-[12.5px] outline-none"/><span class="text-muted text-[12px]">–</span><input data-cfmax type="number" value="${f.max != null ? f.max : ""}" placeholder="max" class="h-8 w-full rounded-md border border-border bg-surface px-2 text-[12.5px] outline-none"/></div>`;
+      if (def.ftype === "date") return `<div class="flex items-center gap-1.5"><input data-cffrom type="date" value="${f.from || ""}" class="h-8 w-full rounded-md border border-border bg-surface px-2 text-[12px] outline-none"/><span class="text-muted text-[12px]">–</span><input data-cfto type="date" value="${f.to || ""}" class="h-8 w-full rounded-md border border-border bg-surface px-2 text-[12px] outline-none"/></div>`;
+      return ""; };
+    const cfReadFields = (def, root) => {
+      if (def.ftype === "text" || def.ftype === "select") { const val = (root.querySelector("[data-cfv]").value || "").trim(); return val ? { t: def.ftype, v: val } : null; }
+      if (def.ftype === "num") { const mn = root.querySelector("[data-cfmin]").value, mx = root.querySelector("[data-cfmax]").value; if (mn === "" && mx === "") return null; return { t: "num", min: mn === "" ? null : +mn, max: mx === "" ? null : +mx }; }
+      if (def.ftype === "date") { const fr = root.querySelector("[data-cffrom]").value, to = root.querySelector("[data-cfto]").value; if (!fr && !to) return null; return { t: "date", from: fr, to: to }; }
+      return null; };
+    const cfChipLabel = (def, f) => { if (!def || !f) return ""; if (f.t === "text") return `${def.label} ~ "${f.v}"`; if (f.t === "select") return `${def.label}: ${f.v}`; if (f.t === "num") return f.min != null && f.max != null ? `${def.label} ${f.min}–${f.max}` : f.min != null ? `${def.label} ≥ ${f.min}` : `${def.label} ≤ ${f.max}`; if (f.t === "date") return f.from && f.to ? `${def.label} ${f.from}→${f.to}` : f.from ? `${def.label} ≥ ${f.from}` : `${def.label} ≤ ${f.to}`; return def.label; };
+    const matchOne = (def, f, r, d) => {
+      if (f.t === "text") return String(def.val(r, d) || "").toLowerCase().includes(String(f.v).toLowerCase());
+      if (f.t === "select") return String(def.val(r, d)) === String(f.v);
+      if (f.t === "num") { const n = +def.val(r, d) || 0; if (f.min != null && n < f.min) return false; if (f.max != null && n > f.max) return false; return true; }
+      if (f.t === "date") { const t = tsDate(def.val(r, d)).getTime(); if (isNaN(t)) return !f.from && !f.to; if (f.from && t < tsDate(f.from).getTime()) return false; if (f.to && t > tsDate(f.to).getTime() + 86399999) return false; return true; }
+      return true; };
+    const cfMatch = (r) => { const d = derive(r); return Object.keys(S.cf).every((id) => { const def = COLDEFS.find((c) => c.id === id); return !def || matchOne(def, S.cf[id], r, d); }); };
+    const hasCf = () => Object.keys(S.cf).length > 0;
+    const filteredRows = () => hasCf() ? (data.rows || []).filter(cfMatch) : (data.rows || []);
+    const setCf = (id, f) => { if (f) S.cf[id] = f; else delete S.cf[id]; EX.setUrl("assets", urlState(), false); applyClient(); };
+
+    const skel = () => { const n = COLDEFS.filter((c) => S.cols[c.id] !== false).length + 1; body.innerHTML = Array.from({ length: 8 }).map(() => `<tr class="border-b border-border/50 last:border-0">${Array.from({ length: n }).map((_, i) => `<td class="${i ? "px-2" : "pl-5 pr-2"} py-3"><span class="inline-block h-3 ${i === 1 ? "w-32" : i ? "w-14" : "w-4"} rounded bg-surface2 animate-pulse"></span></td>`).join("")}</tr>`).join(""); };
+    const rowTr = (r, vdefs) => { const d = derive(r);
+      return `<tr data-host="${esc(d.ip)}" class="border-b border-border/50 last:border-0 hover:bg-surface2/40 cursor-pointer align-top"><td class="pl-5 pr-2 py-2.5"><input data-select-ip="${esc(d.ip)}" type="checkbox" ${S.selected.includes(d.ip) ? "checked" : ""} aria-label="Select ${esc(d.ip)}"/></td>${vdefs.map((c) => `<td class="${c.td}">${c.cell(r, d)}</td>`).join("")}</tr>`; };
+
+    const headTh = (def) => {
+      const on = def.sort && S.sort === def.sort, active = !!S.cf[def.id];
+      const title = def.sort ? `<button type="button" data-exsort="${def.id}" class="group inline-flex items-center gap-1 hover:text-fg" title="Sort by ${esc(def.label)}">${esc(def.label)}<span class="${on ? "text-accent" : "text-muted opacity-0 group-hover:opacity-70"}">${ph(on ? (S.dir === "asc" ? "caret-up" : "caret-down") : "arrows-down-up", "text-[12px]")}</span></button>` : `<span>${esc(def.label)}</span>`;
+      const flt = def.ftype ? `<button type="button" data-colflt="${def.id}" title="Filter by ${esc(def.label)}" aria-label="Filter by ${esc(def.label)}" class="shrink-0 grid place-items-center size-5 rounded ${active ? "text-accent bg-accent/10" : "text-muted/70 hover:text-fg hover:bg-surface2"}">${ph("funnel-simple", "text-[12px]")}</button>` : "";
+      return `<th class="${def.th} py-2.5 font-semibold whitespace-nowrap sticky top-0 bg-surface z-20"><span class="inline-flex items-center gap-1">${title}${flt}</span></th>`;
     };
+    const renderHead = () => {
+      const vdefs = COLDEFS.filter((c) => S.cols[c.id] !== false), head = $("#as-head", v);
+      head.innerHTML = `<tr class="border-b border-border text-left text-fg2"><th class="pl-5 pr-2 py-2.5 w-9 sticky top-0 bg-surface z-20"><input id="as-select-page" type="checkbox" aria-label="Select page assets"/></th>${vdefs.map(headTh).join("")}</tr>`;
+      const table = $("#as-table", v); if (table) table.style.minWidth = vdefs.length >= 14 ? "1440px" : Math.max(760, vdefs.length * 104 + 56) + "px";
+      head.querySelectorAll("[data-exsort]").forEach((b) => b.onclick = () => { const def = COLDEFS.find((c) => c.id === b.dataset.exsort), s = def.sort; if (S.sort === s) S.dir = S.dir === "asc" ? "desc" : "asc"; else { S.sort = s; S.dir = ["ip", "netname", "asn", "org", "os"].includes(s) ? "asc" : "desc"; } S.page = 1; pushNext = true; renderHead(); load(); });
+      head.querySelectorAll("[data-colflt]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); openColFilter(b, COLDEFS.find((c) => c.id === b.dataset.colflt)); });
+      const pb = $("#as-select-page", v); if (pb) pb.onchange = (e) => { const ips = filteredRows().map((r) => r.ip); S.selected = e.target.checked ? [...new Set([...S.selected, ...ips])] : S.selected.filter((ip) => !ips.includes(ip)); draw(); };
+      syncPageBox();
+    };
+
     const updateSel = () => {
       const n = S.selected.length, nb = $("#as-nessus", v), wf = $("#as-wf", v);
       if (nb) { nb.disabled = !n; nb.innerHTML = `${ph("shield-check", "text-[14px]")}Nessus for selected${n ? ` (${n})` : ""}`; }
@@ -292,18 +362,24 @@
     const paintFacets = () => EX.facetBar($("#as-facets", v), {
       keys: ASSET_FACETS, facets, get: (k) => S.f[k] || [], set: (k, vals) => { S.f[k] = vals; S.page = 1; pushNext = true; load(); },
       total: data.total, totalAll: data.total_all, noun: "hosts", took: data.took_ms,
-      extraChips: Object.keys(S.scope).map((k) => ({ label: `${k === "cidr" ? "Range" : k === "ips" ? "Addresses" : "Domain"}: ${S.scope[k].length > 40 ? S.scope[k].slice(0, 40) + "…" : S.scope[k]}`, clear: () => { delete S.scope[k]; S.page = 1; pushNext = true; load(); } })),
-      clearAll: () => { ASSET_FACETS.forEach((k) => { S.f[k] = []; }); S.scope = {}; S.q = ""; $("#as-q", v).value = ""; S.watched = S.critical = S.new_ports = false; S.page = 1; pushNext = true; exAssetsRepaint(); },
+      extraChips: [
+        ...Object.keys(S.scope).map((k) => ({ label: `${k === "cidr" ? "Range" : k === "ips" ? "Addresses" : "Domain"}: ${S.scope[k].length > 40 ? S.scope[k].slice(0, 40) + "…" : S.scope[k]}`, clear: () => { delete S.scope[k]; S.page = 1; pushNext = true; load(); } })),
+        ...Object.keys(S.cf).map((id) => ({ label: cfChipLabel(COLDEFS.find((c) => c.id === id), S.cf[id]), clear: () => setCf(id, null) })),
+      ],
+      clearAll: () => { ASSET_FACETS.forEach((k) => { S.f[k] = []; }); S.scope = {}; S.cf = {}; S.q = ""; $("#as-q", v).value = ""; S.watched = S.critical = S.new_ports = false; S.page = 1; pushNext = true; exAssetsRepaint(); },
     });
     const exAssetsRepaint = () => { EX.setUrl("assets", urlState(), true); exAssets(v); };
     const paintTokens = (toks) => { $("#as-tokens", v).innerHTML = (toks || []).filter((t) => t.kind !== "text").map((t) => `<span class="inline-flex items-center h-6 px-2 rounded-md bg-surface2 border border-border text-[11.5px] text-fg2" title="How the search reads this term">${esc({ ip: "IP", ipprefix: "IP prefix", cidr: "Range", port: "Port", service: "Service", product: "Product", cve: "CVE", asn: "ASN", country: "Country", host: "Host", tech: "Tech", seed: "Seed" }[t.kind] || t.kind)}<span class="ml-1 font-mono text-fg">${esc(t.value)}</span></span>`).join(""); };
+    const applyClient = () => { paintFacets(); renderHead(); draw(); };   // a client-side filter / column change: no server round-trip
     const draw = () => {
-      const rows = data.rows || [], total = data.total || 0, pages = Math.max(1, Math.ceil(total / S.size));
+      const rows = filteredRows(), total = data.total || 0, pages = Math.max(1, Math.ceil(total / S.size));
       const from = total ? (S.page - 1) * S.size + 1 : 0, to = Math.min(total, S.page * S.size);
       $("#as-total", v).textContent = fmt(data.total_all ?? total);
-      const any = !!(S.q || S.watched || S.critical || S.new_ports || Object.keys(S.scope).length || ASSET_FACETS.some((k) => S.f[k].length));
-      body.innerHTML = rows.length ? rows.map(rowTr).join("") : emptyRow(COLS, any ? "No assets match these filters." : "No assets yet — run a scan to populate the unified model.", any ? null : ["Run a scan", "#dashboard"]);
-      $("#as-pager", v).innerHTML = `<span class="tnum">${fmt(from)}–${fmt(to)} of ${fmt(total)}${total !== data.total_all ? ` <span class="text-muted">(filtered from ${fmt(data.total_all)})</span>` : ""}</span>
+      const anyS = !!(S.q || S.watched || S.critical || S.new_ports || Object.keys(S.scope).length || ASSET_FACETS.some((k) => S.f[k].length));
+      const vdefs = COLDEFS.filter((c) => S.cols[c.id] !== false), span = vdefs.length + 1;
+      body.innerHTML = rows.length ? rows.map((r) => rowTr(r, vdefs)).join("") : emptyRow(span, hasCf() ? "No rows on this page match the column filters — clear a filter or try another page." : anyS ? "No assets match these filters." : "No assets yet — run a scan to populate the unified model.", (anyS || hasCf()) ? null : ["Run a scan", "#dashboard"]);
+      const cfNote = hasCf() ? ` <span class="text-accent">· ${fmt(rows.length)} of ${fmt((data.rows || []).length)} on this page match column filters</span>` : "";
+      $("#as-pager", v).innerHTML = `<span class="tnum">${fmt(from)}–${fmt(to)} of ${fmt(total)}${total !== data.total_all ? ` <span class="text-muted">(filtered from ${fmt(data.total_all)})</span>` : ""}${cfNote}</span>
         <div class="flex items-center gap-2"><label class="inline-flex items-center gap-1.5 text-[12px] mr-2">Rows<select id="as-size" class="h-8 rounded-md border border-border bg-surface px-1.5 text-[12px]">${[25, 50, 100, 200].map((n) => `<option ${n === S.size ? "selected" : ""}>${n}</option>`).join("")}</select></label>
           <button id="as-prev" ${S.page <= 1 ? "disabled" : ""} class="btn btn-ghost h-8 px-3 disabled:opacity-40">Previous</button><span class="tnum px-1">Page ${fmt(S.page)} of ${fmt(pages)}</span><button id="as-next" ${to >= total ? "disabled" : ""} class="btn btn-ghost h-8 px-3 disabled:opacity-40">Next</button></div>`;
       $("#as-prev", v).onclick = () => { S.page--; pushNext = true; load(); };
@@ -313,20 +389,20 @@
       body.querySelectorAll("[data-select-ip]").forEach((cb) => { cb.onclick = (e) => e.stopPropagation(); cb.onchange = (e) => { const ip = e.target.dataset.selectIp; S.selected = e.target.checked ? [...new Set([...S.selected, ip])] : S.selected.filter((x) => x !== ip); updateSel(); syncPageBox(); }; });
       body.querySelectorAll("[data-watch]").forEach((b) => b.onclick = async (e) => {
         e.preventDefault(); e.stopPropagation(); b.disabled = true;
-        const on = !(rows.find((r) => r.ip === b.dataset.watch) || {}).watched;
+        const on = !((data.rows || []).find((r) => r.ip === b.dataset.watch) || {}).watched;
         try { await api(`/hosts/${encodeURIComponent(b.dataset.watch)}/watch`, { method: "PUT", body: { watched: on } }); toast(on ? "Added to watchlist" : "Removed from watchlist"); lastSig = null; load(); }
         catch (err) { toast(err.message, true); b.disabled = false; }
       });
       syncPageBox(); updateSel();
     };
-    const syncPageBox = () => { const pb = $("#as-select-page", v), ips = (data.rows || []).map((r) => r.ip); if (pb) { pb.checked = ips.length > 0 && ips.every((ip) => S.selected.includes(ip)); pb.indeterminate = !pb.checked && ips.some((ip) => S.selected.includes(ip)); } };
+    const syncPageBox = () => { const pb = $("#as-select-page", v), ips = filteredRows().map((r) => r.ip); if (pb) { pb.checked = ips.length > 0 && ips.every((ip) => S.selected.includes(ip)); pb.indeterminate = !pb.checked && ips.some((ip) => S.selected.includes(ip)); } };
     const load = async () => {
       const my = ++seq, p = params(), sig = EX.qs({ ...p, sort: "", dir: "" });
       const want = sig !== lastSig;
       if (!data.rows.length) skel(); else body.style.opacity = ".55";
       let d;
       try { d = await api(`/explore/hosts?${EX.qs({ ...p, page: S.page, size: S.size, facets: want ? ASSET_FACETS.join(",") : "0" })}`); }
-      catch (e) { if (my === seq && !viewStale(v)) body.innerHTML = emptyRow(COLS, e.message || "Could not load assets."); return; }
+      catch (e) { if (my === seq && !viewStale(v)) body.innerHTML = emptyRow(COLDEFS.filter((c) => S.cols[c.id] !== false).length + 1, e.message || "Could not load assets."); return; }
       if (my !== seq || viewStale(v)) return;   // a newer search, or the reader navigated away mid-fetch
       body.style.opacity = "";
       data = d; if (want) { facets = d.facets || {}; lastSig = sig; }
@@ -335,14 +411,45 @@
       paintTokens(d.query); paintFacets(); draw();
     };
 
+    // a per-column filter popover (opened from the funnel in each header)
+    function openColFilter(anchor, def) {
+      if (!def || !def.ftype) return;
+      const pop = qsMenu(anchor, `<div class="px-2 pt-1.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">${esc(def.label)}</div><div data-cff class="px-1.5 pb-1">${cfFieldsHtml(def, S.cf[def.id])}</div><div class="flex items-center justify-between gap-2 border-t border-border mt-1 px-1.5 pt-2 pb-0.5"><button type="button" data-cfclear class="h-8 px-2.5 rounded-md text-[12.5px] text-muted hover:text-fg hover:bg-surface2">Clear</button><button type="button" data-cfok class="h-8 px-3.5 rounded-md bg-accent text-white text-[12.5px] font-medium hover:bg-accent/90">Apply</button></div>`);
+      pop.style.width = "260px";
+      const host = pop.querySelector("[data-cff]"), inp = host.querySelector("input,select"); if (inp) setTimeout(() => { inp.focus(); inp.select && inp.select(); }, 0);
+      const apply = () => { const nf = cfReadFields(def, host); pop.remove(); setCf(def.id, nf); };
+      pop.querySelector("[data-cfok]").onclick = apply;
+      pop.querySelector("[data-cfclear]").onclick = () => { pop.remove(); setCf(def.id, null); };
+      pop.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); apply(); } });
+    }
+    // "+ Add filter": pick any column, then set the operator / value for its type
+    function openAddFilter(anchor) {
+      const defs = COLDEFS.filter((c) => c.ftype);
+      const pop = qsMenu(anchor, `<div class="px-2 pt-1.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">Add filter</div><div class="px-1.5 pb-1"><select data-afcol class="h-8 w-full rounded-md border border-border bg-surface px-2 text-[12.5px] outline-none">${defs.map((c) => `<option value="${c.id}">${esc(c.label)}</option>`).join("")}</select></div><div data-aff class="px-1.5 pb-1"></div><div class="flex items-center justify-end gap-2 border-t border-border mt-1 px-1.5 pt-2 pb-0.5"><button type="button" data-afcancel class="h-8 px-2.5 rounded-md text-[12.5px] text-muted hover:text-fg hover:bg-surface2">Cancel</button><button type="button" data-afok class="h-8 px-3.5 rounded-md bg-accent text-white text-[12.5px] font-medium hover:bg-accent/90">Add</button></div>`);
+      pop.style.width = "280px";
+      const sel = pop.querySelector("[data-afcol]"), host = pop.querySelector("[data-aff]");
+      const renderFields = () => { const def = defs.find((c) => c.id === sel.value); host.innerHTML = cfFieldsHtml(def, S.cf[def.id]); const inp = host.querySelector("input,select"); if (inp) setTimeout(() => inp.focus(), 0); };
+      sel.onchange = renderFields; renderFields();
+      const add = () => { const def = defs.find((c) => c.id === sel.value), nf = cfReadFields(def, host); if (!nf) { toast("Enter a filter value first", true); return; } pop.remove(); setCf(def.id, nf); };
+      pop.querySelector("[data-afcancel]").onclick = () => pop.remove();
+      pop.querySelector("[data-afok]").onclick = add;
+      pop.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } });
+    }
+    // show / hide columns
+    function openColsMenu(anchor) {
+      const pop = qsMenu(anchor, `<div class="px-2 pt-1.5 pb-1 flex items-center justify-between"><span class="text-[11px] font-semibold uppercase tracking-wide text-muted">Columns</span><button type="button" data-colreset class="text-[11px] text-accent hover:underline">Show all</button></div><div class="max-h-72 overflow-y-auto px-0.5">${COLDEFS.map((c) => `<label class="flex items-center gap-2.5 px-2 py-1.5 rounded-md ${c.hideable === false ? "opacity-60" : "hover:bg-surface2 cursor-pointer"}"><input type="checkbox" data-colv="${c.id}" ${S.cols[c.id] !== false ? "checked" : ""} ${c.hideable === false ? "disabled" : ""} class="size-4 accent-[#2b4bf2] shrink-0"/><span class="flex-1 text-[12.5px] truncate">${esc(c.label)}</span></label>`).join("")}</div>`);
+      pop.style.width = "230px";
+      pop.querySelectorAll("[data-colv]").forEach((cb) => cb.onchange = () => { S.cols[cb.dataset.colv] = cb.checked; EX.setUrl("assets", urlState(), false); renderHead(); draw(); });
+      pop.querySelector("[data-colreset]").onclick = () => { COLDEFS.forEach((c) => { S.cols[c.id] = true; }); pop.querySelectorAll("[data-colv]").forEach((cb) => { cb.checked = true; }); EX.setUrl("assets", urlState(), false); renderHead(); draw(); };
+    }
+
     v.querySelectorAll("[data-asset-tab]").forEach((b) => b.onclick = () => { if (b.dataset.assetTab !== "seeds") return; state.r7asTab = "seeds"; location.hash = "#assets?tab=seeds"; });
-    v.querySelectorAll("[data-exsort]").forEach((b) => b.onclick = () => { const s = ASSET_SORTS[b.dataset.exsort]; if (S.sort === s) S.dir = S.dir === "asc" ? "desc" : "asc"; else { S.sort = s; S.dir = ["ip", "netname", "asn", "org", "os"].includes(s) ? "asc" : "desc"; } S.page = 1; pushNext = true;
-      v.querySelectorAll("[data-exsort]").forEach((x) => { const on = ASSET_SORTS[x.dataset.exsort] === S.sort; const g = x.querySelector("span"); g.className = on ? "text-accent" : "text-muted opacity-0 group-hover:opacity-70"; g.innerHTML = ph(on ? (S.dir === "asc" ? "caret-up" : "caret-down") : "arrows-down-up", "text-[12px]"); }); load(); });
     let tm; $("#as-q", v).oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => { S.q = e.target.value.trim(); S.page = 1; load(); }, 250); };
     $("#as-q", v).onkeydown = (e) => { if (e.key === "Enter") { clearTimeout(tm); S.q = e.target.value.trim(); S.page = 1; pushNext = true; load(); } if (e.key === "Escape" && e.target.value) { e.stopPropagation(); e.target.value = ""; S.q = ""; S.page = 1; load(); } };
     const toggle = (k) => () => { S[k] = !S[k]; S.page = 1; exAssetsRepaint(); };
     $("#as-watch", v).onclick = toggle("watched"); $("#as-crit", v).onclick = toggle("critical"); $("#as-newp", v).onclick = toggle("new_ports");
-    $("#as-select-page", v).onchange = (e) => { const ips = (data.rows || []).map((r) => r.ip); S.selected = e.target.checked ? [...new Set([...S.selected, ...ips])] : S.selected.filter((ip) => !ips.includes(ip)); draw(); };
+    $("#as-addf", v).onclick = (e) => { e.stopPropagation(); openAddFilter(e.currentTarget); };
+    $("#as-cols", v).onclick = (e) => { e.stopPropagation(); openColsMenu(e.currentTarget); };
     $("#as-csv", v).onclick = () => EX.download(`/explore/hosts?${EX.qs({ ...params(), format: "csv" })}`, `${fmt(data.total || 0)} assets`);
     $("#as-scan", v).onclick = async () => { try { const r = await api("/scan", { method: "POST", body: { mode: "full" } }); toast(r.ok ? "Surface scan started" : (r.message || "Scan not started"), !r.ok); if (r.ok && typeof pollStatus === "function") pollStatus(); } catch (e) { toast(e.message, true); } };
     $("#as-wf", v).onclick = (e) => {
@@ -363,6 +470,7 @@
       try { const r = await api("/scan", { method: "POST", body: { mode: "nessus", ips: S.selected } }); toast(r.ok ? `Nessus scan started for ${S.selected.length} selected assets` : (r.message || "Scan not started"), !r.ok); if (r.ok && typeof pollStatus === "function") pollStatus(); }
       catch (e) { toast(e.message, true); }
     };
+    renderHead();
     updateSel();
     await load();
   }
