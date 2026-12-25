@@ -106,6 +106,7 @@ async def _static_no_cache(request: Request, call_next):
 @app.on_event("startup")
 def _startup():
     db.init_db()
+    policy.ensure_default_profile()   # first run: the one saved profile ("Custom") the profile builder starts from
     auth.bootstrap()     # first run: create the admin (EASM_ADMIN_USER / EASM_ADMIN_PASSWORD or a one-time password)
     auth.prune_audit()
     if os.environ.get("EASM_CONSOLE_DB"):
@@ -1663,7 +1664,8 @@ def scan_profiles():
     """The profiles a Scan now / Run now / re-run can pick, fastest first, and the profile the On-demand policy matches
     (what a run without a profile does). Each scan row's scan_profile says which one a past run used."""
     key = policy.cadence_profile_key("ondemand")
-    return {"profiles": policy.profiles_brief(), "ondemand_profile": key,
+    policy.ensure_default_profile()
+    return {"profiles": [p for p in policy.profiles_brief() if not p.get("builtin")], "ondemand_profile": key,
             "ondemand_profile_name": policy.profile_name(key) or "On-demand policy (custom steps)",
             # what POST /api/easm/scan's `profile` takes besides a profile key
             "choices": [{"key": "seed", "label": "Seed's own profile", "default": True,
@@ -4480,6 +4482,82 @@ def put_policies(request: Request, data: dict = Body(...)):
                                  "profile key}} and/or {weekly_enabled: true|false}")
     request.state.audit_target = ",".join(targets)
     return policy.overview()
+
+
+# ------------------------------------------------------------------ custom scan profiles (builder + CRUD)
+def _who(request: Request):
+    return (getattr(request.state, "principal", None) or {}).get("username") or ""
+
+
+def _profile_payload(p, s, usage):
+    u = usage.get(p["key"], {"seeds": 0, "cadences": []})
+    return {"key": p["key"], "name": p["name"], "description": p["description"], "steps": p["steps"],
+            "tuning": p["tuning"], "based_on": p["based_on"], "updated_at": p["updated_at"],
+            "updated_by": p["updated_by"], "seed_count": u["seeds"], "cadences": u["cadences"]}
+
+
+@app.get("/api/easm/scan-profiles")
+def list_scan_profiles():
+    """The operator's saved scan profiles (the built-in presets are deliberately hidden — the builder works only with
+    saved profiles), the step catalog the builder renders, which profile each cadence follows and the schedule switch,
+    plus each seed's chosen profile so the Scan Console can show it. One saved profile ("Custom") always exists."""
+    policy.ensure_default_profile()
+    s = db.get_settings()
+    usage = policy.usage_counts()
+    profiles = [_profile_payload(p, s, usage) for p in policy.saved_profiles()]
+    assignments = {r["id"]: str(r["scan_profile"] or "").strip().lower()
+                   for r in db.rows("SELECT id, scan_profile FROM targets WHERE COALESCE(scan_profile,'')<>''")}
+    return {
+        "profiles": profiles, "steps": policy.STEPS, "default_steps": policy._copy(policy.PROFILES["standard"]),
+        "default_key": policy.DEFAULT_PROFILE_KEY,
+        "cadences": [{"key": k, "label": policy.CADENCE_LABEL[k], "note": policy.CADENCE_LEAD[k]} for k in policy.CADENCES],
+        "cadence_profiles": {k: policy.cadence_profiles().get(k, "") for k in policy.CADENCES},
+        "weekly_enabled": s.get("weekly_scan_enabled") == "1",
+        "assignments": assignments,
+    }
+
+
+@app.post("/api/easm/scan-profiles")
+def create_scan_profile(request: Request, data: dict = Body(...)):
+    """Create a saved profile. Body: {name, from? (a profile to copy, default Standard), steps?, tuning?, description?}."""
+    prof, errs = policy.create_profile(data, who=_who(request))
+    if errs:
+        raise HTTPException(400, errs[0])
+    request.state.audit_target = f"profile {prof['key']}"
+    return {"ok": True, "profile": prof}
+
+
+@app.post("/api/easm/scan-profiles/{key}/duplicate")
+def duplicate_scan_profile(key: str, request: Request, data: dict = Body(default={})):
+    """A saved copy of any profile (built-in or saved). Body: {name?}."""
+    prof, errs = policy.duplicate_profile(key, name=(data or {}).get("name"), who=_who(request))
+    if errs:
+        raise HTTPException(404 if errs[0] == "no such profile" else 400, errs[0])
+    request.state.audit_target = f"profile {prof['key']} (copy of {key})"
+    return {"ok": True, "profile": prof}
+
+
+@app.put("/api/easm/scan-profiles/{key}")
+def update_scan_profile(key: str, request: Request, data: dict = Body(...)):
+    """Rename / re-describe / edit a saved profile. Body: {name?, description?, steps? (merged), tuning?}."""
+    prof, errs = policy.update_profile(key, data, who=_who(request))
+    if errs:
+        raise HTTPException(404 if errs[0] == "no such profile" else 400, errs[0])
+    request.state.audit_target = f"profile {key}"
+    return {"ok": True, "profile": prof}
+
+
+@app.delete("/api/easm/scan-profiles/{key}")
+def delete_scan_profile(key: str, request: Request, reassign: str = None):
+    """Delete a saved profile. Refused (409) while a seed or cadence names it unless `reassign` is given: "" moves them
+    to the default (seeds → their cadence policy), or another profile's key moves them to it."""
+    res, errs, usage = policy.delete_profile(key, reassign=reassign, who=_who(request))
+    if errs:
+        if errs[0] == "no such profile":
+            raise HTTPException(404, errs[0])
+        raise HTTPException(409 if usage is not None else 400, errs[0])
+    request.state.audit_target = f"profile {key}"
+    return {"ok": True, **res}
 
 
 # ------------------------------------------------------------------ EASM insights dashboards (Rapid7 Surface Command style)
