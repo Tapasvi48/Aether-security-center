@@ -224,9 +224,60 @@
     await load();
   }
 
+  /* ---------- Scan Console: per-seed scan profile + Run (the seed task table is painted by app.js) ----------
+     The row select is the seed's default profile (saved on change); Run scans that seed with the chosen profile; the
+     pencil opens the profile in the builder (#policies). Re-applied on every console repaint (app.js rebuilds #sc-rows
+     and calls scanliveDash afterwards), so nothing has to survive the repaint. Backend: GET /api/easm/scan-profiles. */
+  const SP = { at: 0, loading: false, profiles: [], assignments: {}, defaultKey: "" };
+  function spLoad(cb) {
+    if (SP.loading) return;
+    SP.loading = true;
+    api("/scan-profiles").then((d) => { SP.at = Date.now(); SP.profiles = d.profiles || []; SP.assignments = d.assignments || {}; SP.defaultKey = d.default_key || ""; SP.loading = false; cb && cb(); })
+      .catch(() => { SP.loading = false; });
+  }
+  function enhanceSeedRows(v) {
+    const body = v && v.querySelector("#sc-rows");
+    if (!body) return;
+    const admin = (typeof AUTH === "undefined") || !AUTH.user || AUTH.user.role === "admin";
+    if (!SP.at || Date.now() - SP.at > 20000) spLoad(() => { if (state.route === "dashboard") enhanceSeedRows(v); });
+    body.querySelectorAll("tr").forEach((tr) => {
+      const runBtn = tr.querySelector("[data-sc-run]");   // skips the empty-state row
+      if (!runBtn) return;
+      const id = runBtn.dataset.scRun, cell = tr.querySelector("td:last-child");
+      if (!cell || cell.querySelector("[data-sl-prof]")) return;
+      const cur = String(SP.assignments[id] || ""), known = SP.profiles.some((p) => p.key === cur);
+      const opts = `<option value="">On-demand policy</option>`
+        + SP.profiles.map((p) => `<option value="${esc(p.key)}" ${p.key === cur ? "selected" : ""}>${esc(p.name)}</option>`).join("")
+        + (cur && !known ? `<option value="${esc(cur)}" selected>${esc(cur)}</option>` : "");
+      const wrap = el(`<span class="inline-flex items-center gap-1 mr-1.5 align-middle">
+        <select data-sl-prof="${id}" ${admin ? "" : "disabled"} title="Scan profile for this seed — saved as its default" class="h-8 max-w-[150px] rounded-lg border border-border bg-white px-2 text-[12px] text-fg2 outline-none focus:border-borderStrong cursor-pointer">${opts}</select>
+        ${admin ? `<button type="button" data-sl-run="${id}" class="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-accent/40 text-accent text-[12px] font-medium hover:bg-accent/10 transition-colors" title="Scan this seed now with the selected profile">${ph("play", "text-[12px]")}Run</button>` : ""}
+        <a href="#policies${cur ? "?profile=" + encodeURIComponent(cur) : ""}" class="inline-grid place-items-center size-8 rounded-lg border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors" title="Edit scan profiles in the builder">${ph("pencil-simple", "text-[13px]")}</a></span>`);
+      cell.insertBefore(wrap, cell.firstChild);
+      const sel = wrap.querySelector("[data-sl-prof]");
+      sel.onchange = async () => {
+        try { await api("/targets/scan-profile", { method: "POST", body: { ids: [+id], scan_profile: sel.value } }); SP.assignments[id] = sel.value;
+          toast(sel.value ? "Seed scan profile set" : "Seed uses the On-demand policy"); }
+        catch (e) { toast(e.message, true); sel.value = cur; }
+      };
+      const run = wrap.querySelector("[data-sl-run]");
+      if (run) run.onclick = async () => {
+        run.disabled = true;
+        try {
+          const b = { target_id: +id, mode: "full", deep: !!(typeof state !== "undefined" && state.deepScan) };
+          if (sel.value) b.profile = sel.value;
+          const r = await api("/scan", { method: "POST", body: b });
+          toast(r.ok ? (r.message || "Full scan started") : r.message, !r.ok);
+          if (typeof pollStatus === "function") pollStatus();
+        } catch (e) { toast(e.message, true); } finally { run.disabled = false; }
+      };
+    });
+  }
+
   /* ---------- Scan Console: live stage timing for every running scan ---------- */
   const dash = { at: 0, busy: false, data: {} };
   function scanliveDash(v, s) {
+    enhanceSeedRows(v);   // per-seed profile + Run controls (runs whether or not a scan is live)
     const host = v && v.querySelector("#dash-scan");
     if (!host) return;
     const ids = [...new Set([...(s.jobs || []).filter((j) => j.running && j.scan_id > 0).map((j) => j.scan_id),
