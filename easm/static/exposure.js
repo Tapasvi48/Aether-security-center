@@ -22,6 +22,64 @@
   ];
   const n0 = (x) => Number(x) || 0;
   const sevLink = (s) => `#vulns?severity=${encodeURIComponent(s)}&status=open`;
+  const clamp = (r) => Math.max(0, Math.min(100, Math.round(n0(r))));
+  const riskTone = (r) => r >= 80 ? "text-crit" : r >= 60 ? "text-serious" : r >= 40 ? "text-warn" : "text-muted";
+  const riskBarTone = (r) => r >= 80 ? "bg-crit" : r >= 60 ? "bg-serious" : r >= 40 ? "bg-warn" : "bg-info";
+
+  /* inline 0–100 risk bar + figure, reusing the severity tones */
+  function riskBar(risk) {
+    const r = clamp(risk);
+    return `<span class="inline-flex items-center gap-2 w-full" title="Risk score ${r} / 100">
+      <span class="flex-1 min-w-[40px] h-1.5 rounded-full bg-surface2 overflow-hidden"><span class="block h-full rounded-full ${riskBarTone(r)}" style="width:${Math.max(3, r)}%"></span></span>
+      <span class="tnum text-[12.5px] font-semibold w-6 text-right ${riskTone(r)}">${r}</span></span>`;
+  }
+
+  /* --- client-side column sort, shared by the three tables. Raw values live in each td's data-sort attribute, so
+     formatted numbers, IPs, relative times and the mobile-only duplicate cells all sort correctly. State is kept
+     per table key in IIFE scope and re-applied after every re-render (the view re-runs on the live-scan timer). */
+  const sortState = {};
+  function applySort(table, key) {
+    const st = sortState[key]; if (!st) return;
+    const tb = table.querySelector("tbody"); if (!tb) return;
+    const rows = [...tb.querySelectorAll("tr")];
+    if (rows.length < 2 || rows.some((r) => r.querySelector("td[colspan]"))) return;   // skip the emptyRow
+    const raw = (tr) => { const td = tr.querySelectorAll("td")[st.i]; if (!td) return ""; const d = td.getAttribute("data-sort"); return d != null ? d : (td.textContent || "").trim(); };
+    const numeric = rows.every((r) => /^-?\d+(\.\d+)?$/.test(raw(r)));   // plain integers/decimals only — IPs & CIDRs fall to locale sort
+    rows.sort((a, b) => { const x = raw(a), y = raw(b); const c = numeric ? parseFloat(x) - parseFloat(y) : String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: "base" }); return c * st.dir; });
+    rows.forEach((r) => tb.appendChild(r));
+    table.querySelectorAll("thead th [data-sort-caret]").forEach((e) => e.remove());
+    const th = table.querySelectorAll("thead th")[st.i];
+    if (th) { const s = document.createElement("span"); s.dataset.sortCaret = "1"; s.className = "ml-1 inline-flex align-middle text-accent"; s.innerHTML = ph(st.dir > 0 ? "caret-up" : "caret-down", "text-[11px]"); th.appendChild(s); }
+  }
+  function enhanceSort(table, key) {
+    table.querySelectorAll("thead th").forEach((th, i) => {
+      if (th.dataset.nosort === "1") return;
+      th.classList.add("cursor-pointer", "select-none");
+      th.title = th.title || "Sort";
+      th.onclick = () => { const st = sortState[key]; sortState[key] = (st && st.i === i) ? { i, dir: -st.dir } : { i, dir: 1 }; applySort(table, key); };
+    });
+    if (sortState[key]) applySort(table, key);
+  }
+
+  /* Chart.js severity donut — one instance per view, destroyed before each render; colours read from the theme
+     CSS variables so light / dark both track. A slice click opens that severity's open-findings list. */
+  let sevChart = null;
+  function sevDonut(F) {
+    const cv = document.getElementById("ex-sev-donut");
+    if (sevChart) { sevChart.destroy(); sevChart = null; }
+    if (!cv || typeof Chart === "undefined") return;
+    const rgb = (name, fb) => { const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim(); return val ? `rgb(${val})` : fb; };
+    const colorFor = { critical: rgb("--c-crit", "#c81e1e"), high: rgb("--c-serious", "#b43c0a"), medium: rgb("--c-warn", "#965800"), low: rgb("--c-info", "#1f5bd8"), info: "rgb(148 163 184)" };
+    const parts = SEVS.map(([k, label]) => ({ k, label, n: n0(F[k]) }));
+    const has = n0(F.total) > 0 && parts.some((p) => p.n > 0);
+    sevChart = new Chart(cv, {
+      type: "doughnut",
+      data: { labels: parts.map((p) => p.label),
+        datasets: [{ data: has ? parts.map((p) => p.n) : [1], backgroundColor: has ? parts.map((p) => colorFor[p.k]) : ["rgb(226 232 240)"], borderWidth: 0, hoverOffset: has ? 4 : 0 }] },
+      options: { cutout: "68%", responsive: true, maintainAspectRatio: false, animation: false,
+        plugins: { legend: { display: false }, tooltip: { enabled: has, callbacks: { label: (c) => ` ${c.label}: ${fmt(c.parsed)}` } } },
+        onClick: has ? (_e, els) => { if (els && els.length) location.hash = sevLink(parts[els[0].index].k); } : null } });
+  }
 
   /* a number that opens the page listing those rows */
   const num = (value, href, cls = "") => href
@@ -36,9 +94,10 @@
     return `<span class="inline-flex items-center gap-0.5 text-[11.5px] font-medium tnum ${up ? "text-crit" : "text-good"}" title="Change in the last scan">${ph(up ? "arrow-up-right" : "arrow-down-right", "text-[12px]")}${up ? "+" : "−"}${fmt(Math.abs(d))} ${label || ""}</span>`;
   }
 
+  /* One KPI cell in the Rapid7-style strip (cells sit in a gap-px grid over a border bg, so hairlines divide them). */
   function tile({ label, value, href, icon, tone, sub, d, dlabel, cls = "" }) {
-    return `<div class="card card-hover p-4 sm:p-5 flex flex-col gap-2 min-w-0 ${cls}">
-      <div class="flex items-center justify-between gap-2"><span class="text-[12.5px] text-muted font-medium truncate">${label}</span><span class="${tone || "text-muted"}">${ph(icon, "text-[17px]")}</span></div>
+    return `<div class="bg-surface p-4 sm:p-5 flex flex-col gap-2 min-w-0 ${cls}">
+      <div class="flex items-center justify-between gap-2"><span class="text-[12.5px] text-fg2 font-medium truncate">${label}</span><span class="${tone || "text-muted"}">${ph(icon, "text-[17px]")}</span></div>
       <div class="text-[26px] sm:text-[30px] leading-none font-semibold tracking-tight ${tone && tone !== "text-muted" ? tone : "text-fg"}">${num(value, href)}</div>
       <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-muted min-h-[16px]">${sub || ""}${d !== undefined ? delta(d, dlabel) : ""}</div></div>`;
   }
@@ -108,20 +167,26 @@
         : "No scan has finished yet"}${d.scans_running ? ` · <a href="#dashboard" class="inline-flex items-center gap-1 text-accent font-medium">${ph("circle-notch", "spin text-[12px]")}${plural(d.scans_running, "scan")} running</a>` : ""}</div>
       <button id="ex-refresh" class="btn btn-ghost h-9 px-3 inline-flex items-center gap-1.5 shrink-0" title="Reload these figures">${ph("arrows-clockwise", "text-[14px]")}<span class="hidden sm:inline">Refresh</span></button></div>`;
 
-    // ---- KPI tiles
-    const tiles = `<div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
+    // ---- KPI tiles: one card, hairline-divided 5-up row (Rapid7 style); trend arrows only where a delta exists
+    const tiles = `<div class="card overflow-hidden"><div class="grid grid-cols-2 lg:grid-cols-5 gap-px bg-border">
       ${tile({ label: "Live hosts", value: T.hosts, href: tid ? `#qips?target=${tid}` : "#qips", icon: "wifi-high", sub: `${fmt(F.hosts)} with open findings ·`, d: n0(S.new_hosts) - n0(S.hosts_down) })}
       ${tile({ label: "Open ports", value: T.open_ports, href: "#qservices", icon: "plugs-connected", sub: `${plural(T.services, "service")} · ${fmt(T.risky_ports)} risky ·`, d: n0(S.new_ports) - n0(S.closed_ports) })}
       ${tile({ label: "Critical + high findings", value: ch, href: sevLink("critical|high"), icon: "warning", tone: ch ? "text-crit" : "text-muted", sub: `<a href="${sevLink("critical")}" class="hover:text-crit">${fmt(F.critical)} crit</a> · <a href="${sevLink("high")}" class="hover:text-serious">${fmt(F.high)} high</a> ·`, d: S.new_findings, dlabel: "new" })}
       ${tile({ label: "Known exploited (KEV)", value: F.kev, href: "#vulns?kev=1&status=open", icon: "skull", tone: F.kev ? "text-crit" : "text-muted", sub: F.kev ? "CISA KEV — fix these first" : "none open" })}
-      ${tile({ label: "Certificates < 30 days", value: certSoon, href: "#certificates", icon: "certificate", tone: certSoon ? "text-serious" : "text-muted", sub: `${fmt(C.expired)} already expired · ${fmt(C.total)} in use`, cls: "col-span-2 sm:col-span-1" })}
-    </div>`;
+      ${tile({ label: "Certificates < 30 days", value: certSoon, href: "#certificates", icon: "certificate", tone: certSoon ? "text-serious" : "text-muted", sub: `${fmt(C.expired)} already expired · ${fmt(C.total)} in use`, cls: "col-span-2 lg:col-span-1" })}
+    </div></div>`;
 
     // ---- severity + certificate bars
     const sevParts = SEVS.map(([k, label, bg, text]) => ({ k, label, bg, text, n: n0(F[k]) }));
     const sevCard = card("Open findings by severity", "warning-diamond",
-      `<div class="flex items-baseline gap-2 mb-3"><span class="text-[24px] font-semibold leading-none">${num(F.total, "#vulns?status=open")}</span><span class="text-[12.5px] text-muted">open on ${plural(F.hosts, "host")}${F.kev ? ` · <a href="#vulns?kev=1&status=open" class="text-crit font-medium hover:underline">${fmt(F.kev)} KEV</a>` : ""}</span></div>`
-      + stackBar(sevParts, F.total, (p) => sevLink(p.k)), more("#vulns?status=open", "All findings"));
+      `<div class="flex items-baseline gap-2 mb-3.5"><span class="text-[24px] font-semibold leading-none">${num(F.total, "#vulns?status=open")}</span><span class="text-[12.5px] text-muted">open on ${plural(F.hosts, "host")}${F.kev ? ` · <a href="#vulns?kev=1&status=open" class="text-crit font-medium hover:underline">${fmt(F.kev)} KEV</a>` : ""}</span></div>
+       <div class="flex flex-col sm:flex-row sm:items-center gap-x-5 gap-y-4">
+         <div class="relative shrink-0 mx-auto sm:mx-0" style="width:128px;height:128px">
+           <canvas id="ex-sev-donut" width="128" height="128" role="img" aria-label="Open findings by severity"></canvas>
+           <div class="absolute inset-0 grid place-items-center pointer-events-none text-center"><div><div class="text-[21px] font-semibold tnum leading-none text-fg">${fmt(F.total)}</div><div class="text-[10.5px] text-muted mt-0.5 uppercase tracking-wide">open</div></div></div>
+         </div>
+         <div class="flex-1 min-w-0">${stackBar(sevParts, F.total, (p) => sevLink(p.k))}</div></div>`,
+      more("#vulns?status=open", "All findings"));
     const certParts = CERTS.map(([k, label, bg, text]) => ({ k, label, bg, text, n: n0(C[k]) }));
     const certCard = card("Certificate expiry", "certificate",
       `<div class="flex items-baseline gap-2 mb-3"><span class="text-[24px] font-semibold leading-none">${num(C.total, "#certificates")}</span><span class="text-[12.5px] text-muted">TLS services · days left counted from today</span></div>`
@@ -151,16 +216,15 @@
       more("#changes", "All changes"));
 
     // ---- top exposed services
-    const riskTone = (r) => r >= 80 ? "text-crit" : r >= 60 ? "text-serious" : r >= 40 ? "text-warn" : "text-muted";
     const svcRows = d.services.map((s) => `<tr class="border-b border-border/50 last:border-0 hover:bg-surface2/60">
-        <td class="pl-4 pr-2 py-2.5"><a href="#qservices?port=${n0(s.port)}" class="font-mono text-[12.5px] font-medium text-fg hover:text-accent">${n0(s.port)}<span class="text-muted">/${esc(s.proto || "tcp")}</span></a></td>
-        <td class="px-2 py-2.5 text-[12.5px] text-fg2"><span class="inline-flex items-center gap-1.5">${n0(s.risk) >= 80 ? `<span class="size-1.5 rounded-full bg-crit"></span>` : n0(s.risk) >= 60 ? `<span class="size-1.5 rounded-full bg-serious"></span>` : `<span class="size-1.5 rounded-full bg-border"></span>`}${esc(s.service)}</span></td>
-        <td class="px-2 py-2.5 text-right"><a href="#qservices?port=${n0(s.port)}" class="text-[12.5px] font-semibold tnum hover:text-accent">${fmt(s.n)}</a></td>
-        <td class="px-2 py-2.5 text-right text-[12.5px] tnum text-fg2 hidden sm:table-cell">${fmt(s.hosts)}</td>
-        <td class="pl-2 pr-4 py-2.5 text-right text-[12.5px] font-semibold tnum ${riskTone(n0(s.risk))}">${n0(s.risk)}</td></tr>`).join("");
+        <td class="pl-4 pr-2 py-2.5" data-sort="${n0(s.port)}"><a href="#qservices?port=${n0(s.port)}" class="font-mono text-[12.5px] font-medium text-fg hover:text-accent">${n0(s.port)}<span class="text-muted">/${esc(s.proto || "tcp")}</span></a></td>
+        <td class="px-2 py-2.5 text-[12.5px] text-fg2" data-sort="${esc(s.service)}"><span class="inline-flex items-center gap-1.5">${n0(s.risk) >= 80 ? `<span class="size-1.5 rounded-full bg-crit"></span>` : n0(s.risk) >= 60 ? `<span class="size-1.5 rounded-full bg-serious"></span>` : `<span class="size-1.5 rounded-full bg-border"></span>`}${esc(s.service)}</span></td>
+        <td class="px-2 py-2.5 text-right" data-sort="${n0(s.n)}"><a href="#qservices?port=${n0(s.port)}" class="text-[12.5px] font-semibold tnum hover:text-accent">${fmt(s.n)}</a></td>
+        <td class="px-2 py-2.5 text-right text-[12.5px] tnum text-fg2 hidden sm:table-cell" data-sort="${n0(s.hosts)}">${fmt(s.hosts)}</td>
+        <td class="pl-2 pr-4 py-2.5" data-sort="${n0(s.risk)}"><div class="w-[108px] ml-auto">${riskBar(s.risk)}</div></td></tr>`).join("");
     const svcCard = `<section class="card min-w-0 overflow-hidden">
       <div class="flex items-center gap-2 px-4 sm:px-5 pt-4 pb-3"><span class="text-accent">${ph("plugs-connected", "text-[16px]")}</span><h2 class="text-[14px] font-semibold flex-1">Top exposed services</h2>${more("#qservices", "Network Services")}</div>
-      <div class="overflow-x-auto"><table class="w-full" data-native-filters="1"><thead><tr class="border-y border-border">
+      <div class="overflow-x-auto"><table id="ex-svc" class="w-full" data-native-filters="1"><thead><tr class="border-y border-border">
         <th class="pl-4 pr-2 py-2">Port</th><th class="px-2 py-2">Service</th><th class="px-2 py-2 text-right">Open</th><th class="px-2 py-2 text-right hidden sm:table-cell">Hosts</th><th class="pl-2 pr-4 py-2 text-right">Risk</th></tr></thead>
         <tbody>${svcRows || emptyRow(5, "No open ports.")}</tbody></table></div>
       <div class="px-4 sm:px-5 py-2.5 text-[11.5px] text-muted border-t border-border">Risky services first (risk ≥ 80, then ≥ 60), then the most widespread.</div></section>`;
@@ -174,33 +238,35 @@
         ? `<a href="#vulns?cve_id=${encodeURIComponent(String(w.vuln_id).toUpperCase())}&status=open" class="text-[12.5px] text-fg2 hover:text-accent truncate" title="${esc(label)}">${esc(label)}</a>`
         : `<span class="text-[12.5px] text-fg2 truncate" title="${esc(label)}">${esc(label)}</span>`}</span>`;
     };
+    const sevRank = { critical: 5, high: 4, medium: 3, low: 2, info: 1 };
     const hostRows = d.risky_hosts.map((h) => `<tr class="border-b border-border/50 last:border-0 hover:bg-surface2/60">
-        <td class="pl-4 pr-2 py-2.5"><div class="leading-tight">${ipLink(h.ip)}</div>${h.hostname ? `<div class="text-[11px] text-muted truncate max-w-[200px] whitespace-nowrap">${esc(h.hostname)}</div>` : ""}<div class="sm:hidden mt-1">${worst(h.worst)}</div></td>
-        <td class="px-2 py-2.5">${riskPill(n0(h.risk))}</td>
-        <td class="px-2 py-2.5 text-right text-[12.5px] tnum text-fg2">${fmt(h.open_ports)}</td>
-        <td class="px-2 py-2.5 text-right text-[12.5px] tnum ${h.findings ? "text-fg" : "text-muted"} hidden sm:table-cell">${fmt(h.findings)}</td>
-        <td class="pl-2 pr-4 py-2.5 hidden sm:table-cell">${worst(h.worst)}</td></tr>`).join("");
+        <td class="pl-4 pr-2 py-2.5" data-sort="${esc(h.ip || "")}"><div class="leading-tight">${ipLink(h.ip)}</div>${h.hostname ? `<div class="text-[11px] text-muted truncate max-w-[200px] whitespace-nowrap">${esc(h.hostname)}</div>` : ""}<div class="sm:hidden mt-1">${worst(h.worst)}</div></td>
+        <td class="px-2 py-2.5" data-sort="${clamp(h.risk)}"><div class="w-[112px]">${riskBar(h.risk)}</div></td>
+        <td class="px-2 py-2.5 text-right text-[12.5px] tnum text-fg2" data-sort="${n0(h.open_ports)}">${fmt(h.open_ports)}</td>
+        <td class="px-2 py-2.5 text-right text-[12.5px] tnum ${h.findings ? "text-fg" : "text-muted"} hidden sm:table-cell" data-sort="${n0(h.findings)}">${fmt(h.findings)}</td>
+        <td class="pl-2 pr-4 py-2.5 hidden sm:table-cell" data-sort="${n0(sevRank[(h.worst || {}).severity])}">${worst(h.worst)}</td></tr>`).join("");
     const hostCard = `<section class="card min-w-0 overflow-hidden">
       <div class="flex items-center gap-2 px-4 sm:px-5 pt-4 pb-3"><span class="text-accent">${ph("fire", "text-[16px]")}</span><h2 class="text-[14px] font-semibold flex-1">Riskiest hosts</h2>${more(tid ? `#qips?target=${tid}` : "#hosts?risky=1", tid ? "This seed's IPs" : "All risky hosts")}</div>
-      <div class="overflow-x-auto"><table class="w-full" data-native-filters="1"><thead><tr class="border-y border-border">
+      <div class="overflow-x-auto"><table id="ex-hosts" class="w-full" data-native-filters="1"><thead><tr class="border-y border-border">
         <th class="pl-4 pr-2 py-2">Host</th><th class="px-2 py-2">Risk</th><th class="px-2 py-2 text-right">Ports</th><th class="px-2 py-2 text-right hidden sm:table-cell">Findings</th><th class="pl-2 pr-4 py-2 hidden sm:table-cell">Worst open finding</th></tr></thead>
         <tbody>${hostRows || emptyRow(5, "No live hosts.")}</tbody></table></div></section>`;
 
     // ---- per seed
     const lastScan = (s) => s.last_scan ? `${statusPill(s.last_scan.status)} <span class="text-[12px] text-muted ml-1 whitespace-nowrap" title="${esc(s.last_scan.finished_at || s.last_scan.started_at || "")}">${rel(s.last_scan.finished_at || s.last_scan.started_at)}</span>` : `<span class="text-[12px] text-muted">Never scanned</span>`;
+    const scanTs = (s) => { const t = s.last_scan && (s.last_scan.finished_at || s.last_scan.started_at); const p = t ? Date.parse(t) : NaN; return isNaN(p) ? 0 : p; };
     const seedRows = d.seeds.map((s) => { const on = String(s.id) === String(tid); return `<tr class="border-b border-border/50 last:border-0 ${on ? "bg-accent/5" : "hover:bg-surface2/60"}">
-        <td class="pl-4 pr-2 py-2.5"><a href="#exposure?target=${s.id}" class="block text-[12.5px] font-medium ${on ? "text-accent" : "text-fg hover:text-accent"} truncate max-w-[220px]" title="Show this seed's exposure">${esc(s.label || s.value)}</a><span class="block font-mono text-[11px] text-muted truncate whitespace-nowrap max-w-[220px]">${esc(s.value)}</span><span class="sm:hidden block mt-1 whitespace-nowrap">${lastScan(s)}</span></td>
-        <td class="px-2 py-2.5 text-right text-[12.5px] font-semibold">${num(s.hosts, `#qips?target=${s.id}`)}</td>
-        <td class="px-2 py-2.5 text-right text-[12.5px] text-fg2 hidden sm:table-cell">${num(s.ports)}</td>
-        <td class="px-2 py-2.5 text-right text-[12.5px] font-semibold ${s.critical ? "text-crit" : "text-muted"}">${fmt(s.critical)}</td>
-        <td class="px-2 py-2.5 text-right text-[12.5px] font-semibold ${s.high ? "text-serious" : "text-muted"}">${fmt(s.high)}</td>
-        <td class="px-2 py-2.5 text-right text-[12.5px] ${s.kev ? "text-crit" : "text-muted"} hidden md:table-cell">${fmt(s.kev)}</td>
-        <td class="px-2 py-2.5 whitespace-nowrap hidden sm:table-cell">${lastScan(s)}</td>
+        <td class="pl-4 pr-2 py-2.5" data-sort="${esc(s.label || s.value)}"><a href="#exposure?target=${s.id}" class="block text-[12.5px] font-medium ${on ? "text-accent" : "text-fg hover:text-accent"} truncate max-w-[220px]" title="Show this seed's exposure">${esc(s.label || s.value)}</a><span class="block font-mono text-[11px] text-muted truncate whitespace-nowrap max-w-[220px]">${esc(s.value)}</span><span class="sm:hidden block mt-1 whitespace-nowrap">${lastScan(s)}</span></td>
+        <td class="px-2 py-2.5 text-right text-[12.5px] font-semibold" data-sort="${n0(s.hosts)}">${num(s.hosts, `#qips?target=${s.id}`)}</td>
+        <td class="px-2 py-2.5 text-right text-[12.5px] text-fg2 hidden sm:table-cell" data-sort="${n0(s.ports)}">${num(s.ports)}</td>
+        <td class="px-2 py-2.5 text-right text-[12.5px] font-semibold ${s.critical ? "text-crit" : "text-muted"}" data-sort="${n0(s.critical)}">${fmt(s.critical)}</td>
+        <td class="px-2 py-2.5 text-right text-[12.5px] font-semibold ${s.high ? "text-serious" : "text-muted"}" data-sort="${n0(s.high)}">${fmt(s.high)}</td>
+        <td class="px-2 py-2.5 text-right text-[12.5px] ${s.kev ? "text-crit" : "text-muted"} hidden md:table-cell" data-sort="${n0(s.kev)}">${fmt(s.kev)}</td>
+        <td class="px-2 py-2.5 whitespace-nowrap hidden sm:table-cell" data-sort="${scanTs(s)}">${lastScan(s)}</td>
         <td class="pl-2 pr-4 py-2.5 text-right hidden md:table-cell"><a href="#assets?target=${s.id}" class="inline-flex items-center h-7 px-2.5 rounded-lg border border-border text-[12px] text-fg2 hover:border-borderStrong transition-colors">Assets</a></td></tr>`; }).join("");
     const seedCard = `<section class="card min-w-0 overflow-hidden">
       <div class="flex items-center gap-2 px-4 sm:px-5 pt-4 pb-3"><span class="text-accent">${ph("crosshair", "text-[16px]")}</span><h2 class="text-[14px] font-semibold flex-1">By seed</h2>${tid ? `<a href="#exposure" class="text-[12px] font-medium text-accent hover:underline">Show all seeds</a>` : ""}</div>
-      <div class="overflow-x-auto"><table class="w-full" data-native-filters="1"><thead><tr class="border-y border-border">
-        <th class="pl-4 pr-2 py-2">Seed</th><th class="px-2 py-2 text-right">Live hosts</th><th class="px-2 py-2 text-right hidden sm:table-cell">Open ports</th><th class="px-2 py-2 text-right">Critical</th><th class="px-2 py-2 text-right">High</th><th class="px-2 py-2 text-right hidden md:table-cell">KEV</th><th class="px-2 py-2 hidden sm:table-cell">Last scan</th><th class="pl-2 pr-4 py-2 hidden md:table-cell"></th></tr></thead>
+      <div class="overflow-x-auto"><table id="ex-seeds" class="w-full" data-native-filters="1"><thead><tr class="border-y border-border">
+        <th class="pl-4 pr-2 py-2">Seed</th><th class="px-2 py-2 text-right">Live hosts</th><th class="px-2 py-2 text-right hidden sm:table-cell">Open ports</th><th class="px-2 py-2 text-right">Critical</th><th class="px-2 py-2 text-right">High</th><th class="px-2 py-2 text-right hidden md:table-cell">KEV</th><th class="px-2 py-2 hidden sm:table-cell">Last scan</th><th class="pl-2 pr-4 py-2 hidden md:table-cell" data-nosort="1"></th></tr></thead>
         <tbody>${seedRows || emptyRow(8, "No seeds yet.", ["Add seeds", "#attacksurface?tab=seeds"])}</tbody></table></div>
       <div class="px-4 sm:px-5 py-2.5 text-[11.5px] text-muted border-t border-border">Hosts belong to the seed whose scan found them. Click a seed to see its exposure.</div></section>`;
 
@@ -219,6 +285,9 @@
     if (sel) sel.onchange = () => { location.hash = sel.value ? `#exposure?target=${sel.value}` : "#exposure"; };
     const rf = v.querySelector("#ex-refresh");
     if (rf) rf.onclick = () => render();
+    // severity donut + client-side sortable tables (re-applies any saved sort after this re-render)
+    sevDonut(F);
+    ["ex-svc", "ex-hosts", "ex-seeds"].forEach((id) => { const t = v.querySelector("#" + id); if (t) enhanceSort(t, id); });
   }
 
   VIEWS.exposure = exposureView;

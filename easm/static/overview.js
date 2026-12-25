@@ -19,9 +19,25 @@
       <div class="text-[22px] sm:text-[26px] leading-none font-semibold tnum text-fg">${fmt(n)}</div>
       <div class="text-[12.5px] sm:text-[14px] text-fg2 mt-1.5 inline-flex items-center group-hover:text-accent transition-colors whitespace-nowrap"><span class="sm:hidden">${short}</span><span class="hidden sm:inline">${label}</span><span class="ml-1">›</span></div>
       ${cap ? `<div class="hidden sm:block text-[11.5px] text-muted mt-0.5">${cap}</div>` : ""}</a>`;
-  const prioCard = (i, num, label, desc, go) => `<a href="${go}" class="r7card block p-6 hover:shadow-md transition-shadow">
-      <div class="flex items-center gap-2.5 flex-wrap">${icon(i)}<span class="text-[28px] leading-none font-bold tnum text-fg">${fmt(num)}</span><span class="text-[15px] text-fg2">${label}</span></div>
-      <div class="text-[14px] text-fg2 mt-3 leading-snug">${desc}</div></a>`;
+  /* A Priority Action card: a div (not a nested anchor) with a primary metric link, a description, and optional
+     secondary links — with a calm "all clear" state at 0 and a muted "—" when the figure is not yet known. */
+  const prioCard = ({ i, num, label, desc, go, unknown, secondary }) => {
+    const sec = (secondary || []).filter(Boolean).map((s) => `<a href="${s.go}" class="inline-flex items-center gap-1 text-[12.5px] text-fg2 hover:text-accent"><span class="font-semibold tnum text-fg">${fmt(s.num)}</span>${s.label}</a>`).join(`<span class="text-border">·</span>`);
+    const secRow = sec ? `<div class="mt-3.5 pt-3 border-t border-border/70 flex flex-wrap items-center gap-x-3 gap-y-1.5">${sec}</div>` : "";
+    let head, body;
+    if (unknown) {
+      head = `${icon(i)}<span class="text-[26px] leading-none font-bold tnum text-muted">—</span><span class="text-[15px] text-fg2 group-hover:text-accent transition-colors">${label}</span>`;
+      body = "No scan data yet — run a scan to populate this.";
+    } else if (!n0(num)) {
+      head = `<span class="text-good">${ph("check-circle", "text-[22px]")}</span><span class="text-[28px] leading-none font-bold tnum text-good">0</span><span class="text-[15px] text-fg2 group-hover:text-accent transition-colors">${label}</span>`;
+      body = "All clear — nothing to action here right now.";
+    } else {
+      head = `${icon(i)}<span class="text-[28px] leading-none font-bold tnum text-fg group-hover:text-accent transition-colors">${fmt(num)}</span><span class="text-[15px] text-fg2 group-hover:text-accent transition-colors">${label}</span>`;
+      body = desc;
+    }
+    return `<div class="r7card p-6 flex flex-col"><a href="${go}" class="group flex items-center gap-2.5 flex-wrap">${head}</a>
+      <div class="text-[14px] text-fg2 mt-3 leading-snug flex-1">${body}</div>${secRow}</div>`;
+  };
   const extCard = (i, num, label, desc, go, tone) => `<a href="${go}" class="r7card block p-6 hover:shadow-md transition-shadow">
       <div class="flex items-center gap-2.5 flex-wrap">${icon(i)}<span class="text-[26px] leading-none font-bold tnum ${tone || "text-fg"}">${typeof num === "number" ? fmt(num) : num}</span><span class="text-[15px] text-fg2">${label}</span></div>
       <div class="text-[14px] text-fg2 mt-3 leading-snug">${desc}</div></a>`;
@@ -55,8 +71,8 @@
     const tot = Math.max(1, inv.hosts || 1);
     const pctOn = inv.hosts ? Math.max(3, Math.min(97, Math.round((inv.on_prem / tot) * 100))) : 50;
     return `<div class="r7card relative overflow-hidden">
-      <div class="absolute inset-0 pointer-events-none" style="background:linear-gradient(105deg,#ffffff 0%,#fdf1ea 55%,rgba(245,198,165,.3) 100%)"></div>
-      <div class="relative p-6 ov-hero">
+      <div class="absolute inset-0 pointer-events-none" style="background:linear-gradient(105deg,#ffffff 0%,#fdf1ea 52%,rgba(245,198,165,.34) 100%)"></div>
+      <div class="relative p-6 sm:p-7 ov-hero">
         <div class="flex flex-wrap items-center justify-between gap-3 mb-5 sm:mb-6">
           <h2 class="flex items-center gap-2.5 text-[18px] sm:text-[20px] font-normal text-fg">${icon("hexagon")}Your Attack Surface</h2>
           <div class="flex items-center gap-3.5 flex-wrap">
@@ -70,7 +86,7 @@
             <div class="mt-3 h-[8px] sm:h-[10px] rounded-full overflow-hidden flex gap-[2px]" style="background:#ece7e1">
               <div class="h-full rounded-l-full" style="width:${pctOn}%;background:#f04e23"></div>
               <div class="h-full rounded-r-full" style="width:${100 - pctOn}%;background:#8c3a1b"></div></div>
-            <div class="mt-2 flex justify-between text-[13px] text-fg2"><span>On-Premises Assets</span><span>Cloud Assets</span></div></div>
+            <div class="mt-2 flex justify-between text-[13px] font-medium text-fg2"><span>On-Premises Assets</span><span>Cloud Assets</span></div></div>
           <div class="ov-stats grid grid-cols-3 gap-x-3 sm:gap-x-8 gap-y-4 w-full sm:w-auto">
             ${statLink(inv.hosts, "Total Assets", "Assets", "#qips", "measured by scans")}
             ${statLink(inv.identities, "Total Identities", "Identities", "#identities", "claimed, not verified")}
@@ -111,22 +127,26 @@
       <span class="lg:ml-auto text-muted inline-flex items-center gap-1.5">${ph("hard-drives", "text-[13px]")}${plural(n0(H.active), "host")} proved live · ${plural(n0(H.passive), "host")} known only from databases${n0(H.unverified) ? ` · ${plural(n0(H.unverified), "host")} unconfirmed` : ""}</span></div>`;
   }
 
-  function trendStrip(T) {
+  /* Top KPI strip: Total assets, Identities, Network services, Open findings — each a click-through with a
+     mini-sparkline over the last scans (identities has no per-scan series, so it shows a calm placeholder). */
+  function kpiStrip(T, inv, ov) {
     const pts = (T && T.points) || [], now = (T && T.now) || {};
     const first = pts[0] || {};
-    const cell = (key, label, go, tone, badUp, ic) => `<div class="min-w-0 px-5 py-3 sm:py-4 flex sm:block items-center gap-4">
-      <div class="shrink-0 w-[132px] sm:w-auto"><div class="flex items-center justify-between gap-2"><span class="text-[12.5px] text-fg2 inline-flex items-center gap-1.5">${ph(ic, "text-[14px] text-muted")}${label}</span><span class="hidden sm:inline">${pts.length > 1 ? delta(now[key], first[key], badUp) : ""}</span></div>
-      <a href="${go}" class="inline-block sm:block text-[22px] sm:text-[24px] leading-tight font-semibold tnum text-fg hover:text-accent mt-1">${fmt(n0(now[key]))}</a><span class="sm:hidden ml-2">${pts.length > 1 ? delta(now[key], first[key], badUp) : ""}</span></div>
-      <div class="flex-1 min-w-0 sm:mt-1.5">${spark(pts, key, tone)}</div></div>`;
+    const cell = (label, go, ic, value, sparkKey, tone, badUp) => `<div class="bg-surface min-w-0 px-5 py-3.5 sm:py-4 flex sm:block items-center gap-4">
+      <div class="shrink-0 w-[132px] sm:w-auto"><div class="flex items-center justify-between gap-2"><span class="text-[12.5px] text-fg2 inline-flex items-center gap-1.5">${ph(ic, "text-[14px] text-muted")}${label}</span><span class="hidden sm:inline">${sparkKey && pts.length > 1 ? delta(now[sparkKey], first[sparkKey], badUp) : ""}</span></div>
+      <a href="${go}" class="inline-block sm:block text-[23px] sm:text-[26px] leading-tight font-semibold tnum text-fg hover:text-accent mt-1">${fmt(n0(value))}</a><span class="sm:hidden ml-2">${sparkKey && pts.length > 1 ? delta(now[sparkKey], first[sparkKey], badUp) : ""}</span></div>
+      <div class="flex-1 min-w-0 sm:mt-1.5">${sparkKey ? spark(pts, sparkKey, tone) : `<div class="h-[46px] grid place-items-center text-[11.5px] text-muted">No per-scan trend</div>`}</div></div>`;
     const span = pts.length > 1 ? `${dshort_(pts[0].finished_at)} → ${dshort_(pts[pts.length - 1].finished_at)}` : "";
+    const findings = n0(now.findings) || n0((ov.vulns || {}).total);
     return `<div class="r7card overflow-hidden">
-      <div class="px-5 pt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1"><span class="eyebrow">Trend · last ${plural(pts.length, "scan")}</span>
+      <div class="px-5 pt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1"><span class="eyebrow">Attack surface · last ${plural(pts.length, "scan")}</span>
         <span class="text-[11.5px] text-muted">${span ? esc(span) : ""}<span class="hidden md:inline">${span ? " · " : ""}surface at the end of each scan, rebuilt from first / last seen · dots open the run</span></span>
         <a href="#dashboard" class="ml-auto text-[12px] text-accent font-medium hover:underline">Scan Console</a></div>
-      <div class="grid sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-border/70">
-        ${cell("hosts", "Live hosts", "#qips", "text-accent", null, "hard-drives")}
-        ${cell("ports", "Open ports", "#qservices", "text-info", null, "plugs-connected")}
-        ${cell("findings", "Open findings", href("vulns", { evidence: "all" }), "text-crit", true, "warning")}</div></div>`;
+      <div class="mt-3 grid sm:grid-cols-2 lg:grid-cols-4 gap-px bg-border/70">
+        ${cell("Total assets", "#qips", "hard-drives", inv.hosts, "hosts", "text-accent", null)}
+        ${cell("Identities", "#identities", "identification-card", inv.identities, null, "text-info", null)}
+        ${cell("Network services", "#qservices", "plugs-connected", inv.services, "ports", "text-info", null)}
+        ${cell("Open findings", href("vulns", { evidence: "all" }), "warning", findings, "findings", "text-crit", true)}</div></div>`;
   }
 
   function insightsPanel(list) {
@@ -196,6 +216,19 @@
       ${extCard("warning", n0(I.vulns), "Open findings", "Unresolved vulnerabilities", href("vulns", { evidence: "all" }))}</div>`;
   }
 
+  /* nothing measured anywhere yet — friendly first-run state with a primary "Run a scan" action */
+  function overviewEmpty(v) {
+    v.innerHTML = `<div class="r7card relative overflow-hidden anim">
+      <div class="absolute inset-0 pointer-events-none" style="background:linear-gradient(105deg,#ffffff 0%,#fdf1ea 60%,rgba(245,198,165,.28) 100%)"></div>
+      <div class="relative p-8 sm:p-12 text-center max-w-2xl mx-auto">
+        <span class="grid place-items-center size-14 rounded-2xl mx-auto mb-4" style="background:rgba(240,78,35,.12)">${icon("hexagon", "text-[28px]")}</span>
+        <div class="text-[20px] font-semibold text-fg">Your attack surface is empty</div>
+        <p class="text-[14px] text-fg2 mt-2 max-w-[54ch] mx-auto">Nothing has been measured yet. Add the domains and IP ranges you own as seeds, then run a scan — live hosts, services, findings and certificates will show up here.</p>
+        <div class="flex flex-wrap justify-center gap-2.5 mt-6">
+          <a href="#dashboard" class="btn btn-accent h-10 px-5 inline-flex items-center gap-2 rounded-lg text-[14px] font-medium">${ph("broadcast", "text-[15px]")}Run a scan</a>
+          <a href="#attacksurface?tab=seeds" class="r7btn h-10 px-4 inline-flex items-center gap-2">${ph("crosshair", "text-[14px]")}Add seeds</a></div></div></div>`;
+  }
+
   /* ---------------------------------------------------------------- view */
   async function overviewView(v) {
     const [ov, ins] = await Promise.all([api("/overview"), api("/overview/insights").catch(() => null)]);
@@ -206,18 +239,28 @@
     const C = X.certs || {};
     const SF = ov.surfaces || { external: {}, internal: {} };
     const EDR = ov.edr || { configured: false };
-    const kev = n0((ov.vulns || {}).kev);
+    const V = ov.vulns || {};
+    const kev = n0(V.kev), crit = n0(V.critical);
+    const certSoon = n0(C.soon);                                  // expiring within 30 days (d7 + d30)
+    const sinceG = (X.since && X.since.groups) || {};
+    const newServices = n0((sinceG.new_ports || {}).n);           // open ports first seen in the latest scan
+    const newSvcHref = X.since ? href("changes", { scan: (X.since.scan_ids || []).join("|") }) : "#changes";
+    // nothing measured anywhere → first-run empty state (independent of any queued/failed scan row)
+    if (!n0(ov.hosts_up) && !n0(ov.open_ports) && !n0(V.total) && !n0(inv.identities)) return overviewEmpty(v);
     v.innerHTML = `<div class="space-y-4 anim ov-page">
       ${hero(ov, inv, X.since)}
-      ${sourceStrip(ov)}
-      ${trendStrip(X.trend)}
+      ${kpiStrip(X.trend, inv, ov)}
       ${secHead("Priority Actions", "#dashboards", "View Dashboards")}
       <div class="grid md:grid-cols-2 xl:grid-cols-4 gap-6">
-        ${prioCard("shield-warning", kev, "Known-exploited vulnerabilities", "CISA KEV findings open on your surface — remediate these first", href("vulns", { kev: 1, evidence: "all" }))}
-        ${prioCard("plugs-connected", n0(ov.risky_ports), "High-risk services exposed", "Open services with a risk score of 80 or more — review and restrict", href("qservices", { risky: 1 }))}
-        ${prioCard("certificate", n0(C.expired), "Certificates expired", `TLS certificates past their expiry date${n0(C.soon) ? ` · <span class="text-fg">${fmt(C.soon)}</span> more expire within 30 days` : ""} — renew them`, href("certificates", { bucket: "expired" }))}
-        ${prioCard("git-diff", n0(ov.changes_7d), "Changes / deviations (7d)", "Ports, hosts and findings that moved in the last 7 days — review the deltas", href("changes", { days: 7 }))}
+        ${prioCard({ i: "shield-warning", num: kev, label: "Known-exploited (KEV) open", desc: "CISA KEV findings open on your surface — remediate these first.", go: href("vulns", { kev: 1, status: "open" }) })}
+        ${prioCard({ i: "warning-octagon", num: crit, label: "Critical findings open", desc: "Open findings rated critical — triage and remediate.", go: href("vulns", { severity: "critical", status: "open" }),
+          secondary: [{ num: n0(ov.risky_ports), label: "high-risk services", go: href("qservices", { risky: 1 }) }] })}
+        ${prioCard({ i: "certificate", num: certSoon, unknown: ins === null, label: "Certificates expiring < 30 days", desc: "Renew before they lapse so clients keep trusting these endpoints.", go: "#certificates",
+          secondary: [ins !== null ? { num: n0(C.expired), label: "already expired", go: href("certificates", { bucket: "expired" }) } : null] })}
+        ${prioCard({ i: "git-diff", num: newServices, unknown: ins === null || !(X.since && X.since.last_scan), label: "Newly-exposed services", desc: "Open ports first seen in the latest scan — confirm they are intended.", go: newSvcHref,
+          secondary: [{ num: n0(ov.changes_7d), label: "changes in 7d", go: href("changes", { days: 7 }) }] })}
       </div>
+      ${sourceStrip(ov)}
       ${secHead("Attack surface insights", "", "", "Top observations by severity — each opens the list filtered to exactly what it counts")}
       <div class="grid xl:grid-cols-3 gap-6 items-start">${insightsPanel(X.insights || [])}<div class="space-y-6 min-w-0">${seedsPanel(X.seeds)}${portsPanel(ov.port_dist, ov.open_ports)}</div></div>
       ${secHead("External Attack Surface", "#attacksurface", "View All")}
