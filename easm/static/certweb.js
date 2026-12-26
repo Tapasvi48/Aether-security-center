@@ -113,6 +113,7 @@
     state.qcertsFilter = scope;
     const F = state.certF = { bucket: rq.bucket || "", issuer: rq.issuer || "", grade: rq.grade || "", serial: rq.serial || "" };
     CERT_FLAGS.forEach(([k]) => { F[k] = rq[k] === "1"; });
+    Object.keys(rq).forEach((k) => { if (k.startsWith("c_")) F[k] = rq[k]; });
     if (rq.q && state.qcerts) state.qcerts.q = rq.q;
     else if (rq.q) state.qcerts = { q: rq.q };
     if (state.qcerts && !state.qcerts.sort) state.qcerts.sort = { i: 5, dir: 1 };   // soonest expiry first
@@ -121,22 +122,24 @@
       ${scope ? `<div class="card px-4 py-2.5 flex items-center gap-2 text-[12.5px]"><span class="text-muted">Certificates on</span><span class="rounded-md bg-accent/12 text-accent px-2 py-0.5 font-medium">${esc(scope.domain || "selected addresses")}</span><span class="text-muted">· ${plural(scope.ips.split(",").length, "address", "addresses")}</span><a href="#certificates" class="ml-auto text-accent font-medium hover:underline">Show all certificates</a></div>` : ""}
       ${Object.keys(dscope).length ? `<div class="card px-4 py-2.5 flex items-center gap-2 text-[12.5px]"><span class="text-muted">Scoped to</span>${Object.entries(dscope).map(([k, x]) => `<span class="rounded-md bg-accent/12 text-accent px-2 py-0.5 font-medium">${esc(webFilterLabel(k, x))}</span>`).join("")}<a href="#certificates" class="ml-auto text-accent font-medium hover:underline">Show all certificates</a></div>` : ""}
       <div id="cw-sum" class="space-y-3"><div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">${Array.from({ length: 6 }, () => `<div class="card h-[88px] animate-pulse bg-surface2/60"></div>`).join("")}</div></div>
-      <div class="card px-4 py-2.5" id="cw-filters"></div>
       <div id="cw-table"></div></div>`;
-    const sumEl = $("#cw-sum", v), filtEl = $("#cw-filters", v), tableEl = $("#cw-table", v);
+    const sumEl = $("#cw-sum", v), tableEl = $("#cw-table", v), filtEl = el(`<div class="w-full"></div>`);
+    const mountBar = () => { const s = tableEl.querySelector("#q-bar"); if (s && filtEl.parentNode !== s) { s.className = "flex-1 min-w-[260px]"; s.replaceChildren(filtEl); } };
     let lastSummary = null;
     const syncHash = () => setHash("certificates", { ...(scope || {}), ...dscope, bucket: F.bucket, issuer: F.issuer, grade: F.grade, serial: F.serial,
-      ...Object.fromEntries(CERT_FLAGS.map(([k]) => [k, F[k] ? "1" : ""])) });
+      ...Object.fromEntries(Object.entries(F).filter(([k]) => k.startsWith("c_"))), ...Object.fromEntries(CERT_FLAGS.map(([k]) => [k, F[k] ? "1" : ""])) });
     const reload = () => { syncHash(); paint(); tableEl.querySelectorAll("[data-qfilter]").forEach((b) => { const h = b.closest("th").textContent.trim(); b.classList.toggle("on", !!F[colKey[h]]); }); const st = state.qcerts; if (st) st.page = 1; tableEl.querySelector("#q-ref")?.click(); };
     const toggle = (k, val) => { F[k] = F[k] === val ? (typeof val === "boolean" ? false : "") : val; reload(); };
-    const clearCerts = () => { Object.assign(F, { bucket: "", issuer: "", grade: "", serial: "" }); CERT_FLAGS.forEach(([k]) => { F[k] = false; }); reload(); };
+    const clearCerts = () => { Object.assign(F, { bucket: "", issuer: "", grade: "", serial: "" }); Object.keys(F).forEach((k) => { if (k.startsWith("c_")) F[k] = ""; }); CERT_FLAGS.forEach(([k]) => { F[k] = false; }); reload(); };
+    const CCOLS = [["name", "Address", "monitor"], ["cn", "Common name", "textbox"], ["asn", "ASN", "tree-structure"], ["ksize", "Key size", "key"], ["sig", "Signature algorithm", "signature"], ["proto", "Protocol", "plug"], ["review", "Testing status", "circle-half"], ["severity", "Severity", "warning"], ["first", "First discovered", "calendar-plus"], ["last", "Last discovered", "calendar-blank"]];
+    let certCols = {};
     const cOpts = () => { const S = lastSummary || {}, B = S.buckets || {}; return {
-      defs: { bucket: { label: "Expiry", icon: "calendar-blank", single: true, options: [...BUCKETS.map((b) => ({ value: b[0], label: b[1], n: B[b[0]] })), { value: "soon", label: "Within 30 days" }] },
+      defs: { ...Object.fromEntries(CCOLS.map(([k, label, icon]) => ["c_" + k, { label, icon, options: certCols[k] || [] }])), bucket: { label: "Expiry", icon: "calendar-blank", single: true, options: [...BUCKETS.map((b) => ({ value: b[0], label: b[1], n: B[b[0]] })), { value: "soon", label: "Within 30 days" }] },
         issuer: { label: "Issuer", icon: "certificate", single: true, options: (S.issuers || []).map((i) => ({ value: i.name, n: i.n })) },
         grade: { label: "TLS grade", icon: "seal-check", single: true, options: ["A", "B", "C", "D", "E", "F"].map((g) => ({ value: g, label: `Grade ${g}` })) }, serial: { label: "Serial", icon: "hash", single: true, options: [] },
         ...Object.fromEntries(CERT_FLAGS.map(([k, l]) => [k, { label: l, icon: "shield-warning", toggle: "1" }])) },
-      keys: ["bucket", "issuer", "grade", ...CERT_FLAGS.map(([k]) => k), ...(F.serial ? ["serial"] : [])], lead: ["bucket", "issuer", "grade"],
-      get: (k) => (F[k] ? [typeof F[k] === "boolean" ? "1" : F[k]] : []), set: (k, vals) => { F[k] = typeof F[k] === "boolean" ? !!vals.length : vals[0] || ""; reload(); }, clearAll: clearCerts }; };
+      keys: ["bucket", "issuer", "grade", ...CCOLS.map(([k]) => "c_" + k), ...CERT_FLAGS.map(([k]) => k), ...(F.serial ? ["serial"] : [])], lead: ["bucket", "issuer", "grade"],
+      get: (k) => (k.startsWith("c_") ? EX.list(F[k]) : F[k] ? [typeof F[k] === "boolean" ? "1" : F[k]] : []), set: (k, vals) => { F[k] = k.startsWith("c_") ? vals.join("|") : typeof F[k] === "boolean" ? !!vals.length : vals[0] || ""; reload(); }, clearAll: clearCerts }; };
     const paint = () => {
       if (!lastSummary) return;
       sumEl.innerHTML = certSummaryHtml(lastSummary, F);
@@ -162,18 +165,22 @@
       if (F.grade) q.set("grade", F.grade);
       if (F.serial) q.set("serial", F.serial);
       CERT_FLAGS.forEach(([k]) => { if (F[k]) q.set(k, "1"); });
+      Object.entries(F).forEach(([k, x]) => { if (k.startsWith("c_") && x) q.set(k, x); });
+      q.set("cols", "all");
       const s = st.sort || { i: 5, dir: 1 };
       q.set("sort", CERT_SORT[s.i] || "days"); q.set("dir", s.dir < 0 ? "desc" : "asc");
       const d = await api(`/certificates?${q.toString()}`);
       if (d.summary && v.isConnected) {
         const first = !lastSummary;
         lastSummary = d.summary;
-        if (first) paint();
+        certCols = d.cols || {};
+        mountBar();
+        if (first) paint(); else EX.facetBar(filtEl, cOpts());
       }
       return d;
     };
     certFetch.ownBar = true;   // the bar above the table
-    const colKey = { "Issuer": "issuer", "Expires": "bucket", "Days Until Expiration": "bucket" };
+    const colKey = { "Issuer": "issuer", "Expires": "bucket", "Days Until Expiration": "bucket", "Name": "c_name", "Common Name": "c_cn", "ASN": "c_asn", "Key Size": "c_ksize", "Signature Algorithm": "c_sig", "Protocol": "c_proto", "Testing Status": "c_review", "Severity": "c_severity", "First Discovered": "c_first", "Last Discovered": "c_last" };
     certFetch.colOpen = Object.fromEntries(Object.entries(colKey).map(([h, k]) => [h, (a, back) => EX.openFacet(a, k, cOpts(), back)]));
     certFetch.colOn = (h) => !!F[colKey[h]];
     const title = scope && scope.domain ? `Certificates · ${scope.domain}` : "All Certificates";
@@ -187,7 +194,7 @@
   /* ------------------------------------------------------------------ Web exposure */
   const STATUS_TONE = { "2xx": "bg-good", "3xx": "bg-info", "4xx": "bg-warn", "5xx": "bg-crit", none: "bg-borderStrong" };
   const STATUS_LABEL = { "2xx": "2xx success", "3xx": "3xx redirect", "4xx": "4xx client error", "5xx": "5xx server error", none: "No status" };
-  const WEB_KEYS = ["status", "header", "grade", "title", "tech", "server", "panel", "cleartext", "scheme", "q", "target", "asn", "country"];
+  const WEB_KEYS = ["status", "header", "grade", "title", "tech", "server", "panel", "cleartext", "scheme", "q", "target", "asn", "country", "c_service", "c_last"];
 
   function webFilterLabel(k, val) {
     return ({ status: `Status ${val}`, header: `Missing ${val}`, grade: val === "none" ? "HTTPS without a grade" : `TLS grade ${val}`, title: `Title “${val}”`,
@@ -263,13 +270,14 @@
         grade: { label: "TLS grade", icon: "seal-check", single: true, options: [...nm(S.tls_grades, (g) => ({ value: g.grade, label: `Grade ${g.grade}`, n: g.n })), ...(S.https_ungraded ? [{ value: "none", label: "No grade", n: S.https_ungraded }] : [])] },
         header: { label: "Missing header", icon: "shield-slash", single: true, options: nm(S.missing_headers, (h) => ({ value: h.key, label: h.header, n: h.n })) }, title: { label: "Page title", icon: "text-t", single: true, options: nm(S.top_titles, (t) => ({ value: t.title, n: t.n })) },
         scheme: { label: "Protocol", icon: "lock-simple", single: true, options: [{ value: "https", label: "HTTPS", n: S.https }, { value: "http", label: "HTTP" }] },
+        c_service: { label: "Address", icon: "monitor", options: (d.cols || {}).service || [] }, c_last: { label: "Last seen", icon: "calendar-blank", options: (d.cols || {}).last || [] },
         panel: { label: "Login / admin panel", icon: "sign-in", toggle: "1" }, cleartext: { label: "Cleartext HTTP", icon: "lock-open", toggle: "1" } },
-      keys: ["status", "tech", "server", "grade", "header", "title", "scheme", "panel", "cleartext"], lead: ["status", "tech", "server"],
-      get: (k) => (F[k] ? [F[k]] : []), set: (k, vals) => { F[k] = vals[0] || ""; apply(); }, total: d.total, totalAll: tot, noun: "web services",
+      keys: ["status", "tech", "server", "grade", "header", "title", "c_service", "c_last", "scheme", "panel", "cleartext"], lead: ["status", "tech", "server"],
+      get: (k) => (k.startsWith("c_") ? EX.list(F[k]) : F[k] ? [F[k]] : []), set: (k, vals) => { F[k] = k.startsWith("c_") ? vals.join("|") : vals[0] || ""; apply(); }, total: d.total, totalAll: tot, noun: "web services",
       extraChips: ["target", "asn", "country"].filter((k) => F[k]).map((k) => ({ label: webFilterLabel(k, F[k]), clear: () => { F[k] = ""; apply(); } })),
       clearAll: () => { WEB_KEYS.forEach((k) => { F[k] = ""; }); apply(); } }; };
     const loadList = async () => {
-      const q = new URLSearchParams({ page, size: 25 });
+      const q = new URLSearchParams({ page, size: 25, cols: "all" });
       WEB_KEYS.forEach((k) => { if (F[k]) q.set(k, F[k]); });
       listEl.innerHTML = `<div class="px-5 py-10 text-center text-muted text-[13px] animate-pulse">Loading…</div>`;
       let d;
@@ -284,7 +292,7 @@
           <a href="${webLink}" class="btn btn-ghost h-8 px-3 text-[12.5px] inline-flex items-center gap-1.5">${ph("arrow-square-out", "text-[13px]")}Web apps</a></div></div>
         <div id="wx-filters" class="px-5 py-2.5 border-b border-border"></div>
         <div class="overflow-x-auto"><table data-native-filters="1" class="text-[13px] w-full min-w-[920px]"><thead><tr class="border-b border-border text-left text-[12px] text-fg2">
-          <th class="pl-5 pr-2 py-2.5 font-medium">Service</th><th class="px-2 py-2.5 whitespace-nowrap">Status · title${TU.funnel(`data-wxf="status"`, !!F.status, "Status · title")}</th><th class="px-2 py-2.5 whitespace-nowrap">Server${TU.funnel(`data-wxf="server"`, !!F.server, "Server")}</th><th class="px-2 py-2.5 whitespace-nowrap">Technologies${TU.funnel(`data-wxf="tech"`, !!F.tech, "Technologies")}</th><th class="px-2 py-2.5 whitespace-nowrap">TLS${TU.funnel(`data-wxf="grade"`, !!F.grade, "TLS")}</th><th class="px-2 py-2.5 whitespace-nowrap">Missing headers${TU.funnel(`data-wxf="header"`, !!F.header, "Missing headers")}</th><th class="pl-2 pr-5 py-2.5 font-medium">Last seen</th></tr></thead>
+          <th class="pl-5 pr-2 py-2.5 whitespace-nowrap">Service${TU.funnel(`data-wxf="c_service"`, !!F.c_service, "Service")}</th><th class="px-2 py-2.5 whitespace-nowrap">Status · title${TU.funnel(`data-wxf="status"`, !!F.status, "Status · title")}</th><th class="px-2 py-2.5 whitespace-nowrap">Server${TU.funnel(`data-wxf="server"`, !!F.server, "Server")}</th><th class="px-2 py-2.5 whitespace-nowrap">Technologies${TU.funnel(`data-wxf="tech"`, !!F.tech, "Technologies")}</th><th class="px-2 py-2.5 whitespace-nowrap">TLS${TU.funnel(`data-wxf="grade"`, !!F.grade, "TLS")}</th><th class="px-2 py-2.5 whitespace-nowrap">Missing headers${TU.funnel(`data-wxf="header"`, !!F.header, "Missing headers")}</th><th class="pl-2 pr-5 py-2.5 whitespace-nowrap">Last seen${TU.funnel(`data-wxf="c_last"`, !!F.c_last, "Last seen")}</th></tr></thead>
           <tbody>${(d.rows || []).map((r) => `<tr class="border-b border-border/50 last:border-0 hover:bg-surface2/40 align-top">
             <td class="pl-5 pr-2 py-2.5 whitespace-nowrap">${ipLink(r.ip)}<span class="text-muted">:${esc(r.port)}</span><div class="text-[11.5px] text-muted max-w-[220px]" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span class="uppercase">${esc(r.scheme || "")}</span>${r.hostname ? ` · ${esc(r.hostname)}` : ""}</div></td>
             <td class="px-2 py-2.5"><span class="tnum font-medium ${r.status >= 500 ? "text-crit" : r.status >= 400 ? "text-warn" : r.status >= 300 ? "text-info" : "text-good"}">${esc(r.status == null ? "—" : r.status)}</span> <span class="text-fg2">${esc(r.title || "")}</span>${r.panel ? ` <span class="inline-flex rounded px-1.5 py-px text-[10.5px] font-semibold bg-crit/10 text-crit">PANEL</span>` : ""}</td>

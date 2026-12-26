@@ -33,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
-from . import db, ui_certweb, vulnview
+from . import colfilter, db, ui_certweb, vulnview
 from .ui_exposure import _ended
 
 router = APIRouter()
@@ -688,6 +688,27 @@ def _cell(v):
     return "'" + s if s[:1] in ("=", "+", "-", "@") else s   # no spreadsheet formulas from scanned text
 
 
+def _sla_label(x):
+    if not x.get("sla_due"):
+        return "No SLA"
+    left = (_dt(x["sla_due"]) - db.now()).total_seconds() / 86400
+    return "Overdue" if left < 0 else "Due within 7 days" if left <= 7 else "Due within 30 days" if left <= 30 else "Later"
+
+
+def _dt(iso):
+    from datetime import datetime, timezone
+    d = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+_RISK_COLS = {
+    "name": lambda x: x["name"], "affected": lambda x: colfilter.num_labels(x["affected"]), "open": lambda x: colfilter.num_labels(x["open"]),
+    "accepted": lambda x: colfilter.num_labels(x["accepted"]), "fixed": lambda x: colfilter.num_labels(x["fixed"]),
+    "epss": lambda x: "No score" if not x.get("epss") else "50% or higher" if x["epss"] >= 0.5 else "10–50%" if x["epss"] >= 0.1 else "Below 10%",
+    "first_seen": lambda x: colfilter.seen_labels(x["first_seen"]), "last_seen": lambda x: colfilter.seen_labels(x["last_seen"]), "sla": _sla_label,
+}
+
+
 @router.get("/api/easm/risks")
 def risks(request: Request):
     """One row per risk type. Filters: evidence (active [default] | passive | all: which findings the finding risks
@@ -702,6 +723,7 @@ def risks(request: Request):
     vk = vulnview.kind(p)
     all_rows, since, thr_ip = build(tid, ips, vk)
     rows = apply_filters(all_rows, p)
+    rows, cols = colfilter.apply(rows, _RISK_COLS, p)
     rows, sort, d = sort_rows(rows, p)
     if p.get("format") == "csv":
         return _csv("risks.csv", _CSV_COLS, rows)
@@ -713,7 +735,7 @@ def risks(request: Request):
     page = _int(p.get("page"), 1, 1, pages)
     targets = db.rows("SELECT id, label, value FROM targets ORDER BY id")
     return {
-        "rows": [_public(x) for x in rows[(page - 1) * size: page * size]], "total": len(rows), "page": page, "size": size,
+        "rows": [_public(x) for x in rows[(page - 1) * size: page * size]], "total": len(rows), "page": page, "size": size, "cols": cols,
         "sort": sort, "dir": d, "status": str(p.get("status") or "open").lower(), "evidence_kind": vk,
         "summary": {"risks": len(rows), "assets": len(assets) + sub, "new": sum(x["new"] for x in rows),
                     "new_risks": sum(1 for x in rows if x["new"]), "kev": sum(1 for x in rows if x["kev"]),

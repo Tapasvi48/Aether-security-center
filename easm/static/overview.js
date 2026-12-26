@@ -87,7 +87,7 @@
         ${ph("caret-right", "text-[13px] text-muted group-hover:text-accent shrink-0")}</a>`; };
     const body = groups.length ? `<div class="divide-y divide-border/50">${list.map(row).join("")}</div>`
       : `<div class="px-5 py-8 text-center text-[13px] text-muted">${ph("seal-check", "text-[22px] text-good block mx-auto mb-2")}No observations — nothing known-exploited, expired or risky is exposed right now.</div>`;
-    return `<div class="r7card overflow-hidden xl:col-span-2 flex flex-col">
+    return `<div class="r7card overflow-hidden xl:col-span-3 flex flex-col">
       <div class="px-4 min-h-11 py-2 border-b border-border/70 flex flex-wrap items-center gap-x-4 gap-y-1.5">
         <div class="flex items-center gap-2">${icon("lightbulb", "text-[18px]")}<span class="text-[14px] font-semibold text-fg">Top observations</span></div>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">${counts}</div>
@@ -104,10 +104,10 @@
       <td class="pl-2 pr-5 py-2.5 text-right whitespace-nowrap"><a href="${href("vulns", { target: s.id, evidence: "all" })}" class="block tnum text-[12.5px] font-medium text-fg hover:text-accent">${fmt(s.findings)}</a>
         ${s.critical ? `<a href="${href("vulns", { target: s.id, severity: "critical", evidence: "all" })}" class="mt-0.5 inline-flex rounded px-1.5 py-0.5 text-[10.5px] font-semibold tnum bg-crit/10 text-crit hover:bg-crit/20" title="Critical findings">${fmt(s.critical)} C</a>` : ""}
         ${s.kev ? `<a href="${href("vulns", { target: s.id, kev: 1, evidence: "all" })}" class="ml-0.5 inline-flex rounded px-1.5 py-0.5 text-[10.5px] font-semibold tnum bg-serious/10 text-serious hover:bg-serious/20" title="Known-exploited (KEV)">${fmt(s.kev)} KEV</a>` : ""}</td></tr>`;
-    return `<div class="r7card overflow-hidden flex flex-col">
+    return `<div class="r7card overflow-hidden flex flex-col xl:col-span-2">
       <div class="px-4 min-h-11 py-2 border-b border-border/70 flex items-center gap-2">${icon("crosshair", "text-[18px]")}<span class="text-[14px] font-semibold text-fg">By seed</span>
         <a href="#attacksurface?tab=seeds" class="ml-auto text-[12px] text-accent font-medium hover:underline">Seeds</a></div>
-      ${rows.length ? `<div class="overflow-x-auto"><table class="w-full text-[12.5px]" data-native-filters="1" data-colkey="ov-seeds"><thead><tr class="text-left text-muted border-b border-border/70"><th class="pl-5 pr-2 py-2 font-medium">Seed</th><th class="px-2 py-2 font-medium text-right">Hosts</th><th class="px-2 py-2 font-medium text-right">Services</th><th class="pl-2 pr-5 py-2 font-medium text-right">Findings</th></tr></thead>
+      ${rows.length ? `<div class="overflow-x-auto"><table class="w-full text-[12.5px]" data-tu-nobar data-colkey="ov-seeds"><thead><tr class="text-left text-muted border-b border-border/70"><th class="pl-5 pr-2 py-2 font-medium">Seed</th><th class="px-2 py-2 font-medium text-right">Hosts</th><th class="px-2 py-2 font-medium text-right">Services</th><th class="pl-2 pr-5 py-2 font-medium text-right">Findings</th></tr></thead>
         <tbody>${rows.map(tr).join("")}</tbody></table></div>`
         : `<div class="px-5 py-8 text-center text-[13px] text-muted">No seeds yet. <a href="#attacksurface?tab=seeds" class="text-accent font-medium hover:underline">Add one</a></div>`}</div>`;
   }
@@ -160,7 +160,7 @@
         { icon: "certificate", n: n0(inv.certificates), label: "Certificates", go: "#certificates" },
         ...(internal ? [{ icon: "buildings", n: n0(I.hosts), label: "Internal hosts", go: "#assets" }] : []),
       ], `sm:grid-cols-3 ${internal ? "lg:grid-cols-6" : "lg:grid-cols-5"}`)}
-      <div class="grid xl:grid-cols-3 gap-3.5 items-start">${insightsPanel(X.insights || [])}${seedsPanel(X.seeds)}</div></div>`;
+      <div class="grid xl:grid-cols-5 gap-3.5 items-start">${insightsPanel(X.insights || [])}${seedsPanel(X.seeds)}</div></div>`;
     const info = v.querySelector("#ov-info");
     if (info) info.onclick = () => toast("How these numbers are counted", false, "Total assets are hosts an active scan proved live. Identities are e-mail addresses found by reconnaissance or imported breach data — claimed, not verified. Active counts were measured by our own engines; passive counts are what third-party databases report; 'no engine recorded' rows need a re-scan to be confirmed.");
   }

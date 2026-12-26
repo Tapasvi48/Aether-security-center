@@ -60,6 +60,8 @@
     proto: { label: "Protocol", icon: "arrows-left-right", fmt: (e) => String(e.value).toUpperCase() },
     category: { label: "Tag", icon: "tag" },
     os: { label: "OS", icon: "desktop" }, netname: { label: "Network", icon: "network" },
+    name: { label: "Finding", icon: "bug-beetle" }, hostname: { label: "Hostname", icon: "textbox" }, response: { label: "Response", icon: "chat-text" }, first_days: { label: "First seen", icon: "calendar-plus", single: true, fmt: (e) => e.label || `Last ${e.value} days` },
+    cloud: { label: "Cloud provider", icon: "cloud" }, vt: { label: "VirusTotal", icon: "shield-check", single: true, fmt: (e) => e.label || cap(e.value) }, nessus: { label: "Nessus scan", icon: "shield-check", fmt: (e) => e.label || cap(String(e.value).replace(/_/g, " ")) }, type: { label: "Type", icon: "tag", fmt: (e) => e.label || "IP address" },
     ips: { label: "Asset", icon: "monitor", fmt: (e) => e.label || e.value, find: async (q) => ((await api(`/explore/hosts?${EX.qs({ q, size: 50, facets: "0" })}`)).rows || []).map((r) => ({ value: r.ip, label: r.hostname ? `${r.ip} · ${r.hostname}` : r.ip })) },
     org: { label: "Owner / Org", icon: "buildings" }, public: { label: "Public?", icon: "globe-simple", fmt: (e) => e.label || (e.value === "1" ? "Public" : "Private") }, ipver: { label: "IP version", icon: "hash", fmt: (e) => e.label || `IPv${e.value}` },
     risk_band: { label: "Risk", icon: "gauge", fmt: (e) => e.label || cap(e.value) }, seen_days: { label: "Last seen", icon: "calendar-blank", single: true, fmt: (e) => e.label || `Last ${e.value} days` },
@@ -126,8 +128,8 @@
     o.facets.forEach((k) => { if (!(k in colOf) && rq[k]) st.ex[k] = EX.list(rq[k]); });
     if (rq.sort) { const i = Object.entries(o.sortMap).find(([, s]) => s === rq.sort); st.sort = i ? { i: +i[0], dir: rq.dir === "desc" ? -1 : 1 } : null; } else st.sort = null;
     const scope = Object.fromEntries((o.scope || []).filter((k) => rq[k]).map((k) => [k, rq[k]]));
-    o.v.innerHTML = `<div class="space-y-3 anim"><div data-exbar class="card px-4 py-3"></div><div data-extable></div></div>`;
-    const bar = o.v.querySelector("[data-exbar]"), table = o.v.querySelector("[data-extable]");
+    o.v.innerHTML = `<div class="anim"><div data-extable></div></div>`;
+    const bar = el(`<div data-exbar class="w-full"></div>`), table = o.v.querySelector("[data-extable]");
     let facets = {}, lastSig = null, last = null;
     const get = (k) => (k in colOf ? st.colFilters[colOf[k]] || [] : st.ex[k] || []);
     const filterParams = () => {
@@ -144,9 +146,10 @@
       st.page = 1; pushNext = true; reload();
     };
     let pushNext = false;
-    const paint = (d) => EX.facetBar(bar, { keys: o.facets, facets, get, set, total: d.total, totalAll: d.total_all, noun: o.noun, took: d.took_ms,
+    const paint = (d) => { const slot = table.querySelector("#q-bar"); if (slot && bar.parentNode !== slot) { slot.className = "flex-1 min-w-[260px]"; slot.replaceChildren(bar); const c = table.querySelector("#q-count"); if (c) c.classList.add("hidden"); }
+      EX.facetBar(bar, { keys: o.facets, facets, get, set, total: d.total, totalAll: d.total_all, noun: o.noun, took: d.took_ms,
       extraChips: Object.keys(scope).map((k) => ({ label: `${k === "target" ? "Seed" : cap(k)}: ${scope[k]}`, clear: () => { delete scope[k]; st.page = 1; pushNext = true; reload(); } })),
-      clearAll: () => { st.colFilters = {}; st.ex = {}; Object.keys(scope).forEach((k) => delete scope[k]); st.q = ""; const qq = table.querySelector("#q-q"); if (qq) qq.value = ""; st.page = 1; pushNext = true; reload(); } });
+      clearAll: () => { st.colFilters = {}; st.ex = {}; Object.keys(scope).forEach((k) => delete scope[k]); st.q = ""; const qq = table.querySelector("#q-q"); if (qq) qq.value = ""; st.page = 1; pushNext = true; reload(); } }); };
     const fetch_ = async (s) => {
       st = s;   // qpage keeps its own copy of state[key]: read the filters from the object it passes in
       const f = filterParams(), sig = EX.qs({ ...f, sort: "", dir: "" });
@@ -178,7 +181,7 @@
   };
 
   /* ---------------------------------------------------------------- Assets tab */
-  const ASSET_FACETS = ["ips", "port", "service", "severity", "risk_band", "kev", "asn", "netname", "org", "country", "target", "os", "ipver", "public", "web", "cert", "attribution", "seen_days"];
+  const ASSET_FACETS = ["ips", "port", "service", "severity", "risk_band", "kev", "asn", "netname", "org", "country", "target", "os", "ipver", "public", "cloud", "type", "nessus", "web", "cert", "attribution", "seen_days"];
   const ASSET_LEAD = ["port", "service", "severity"];
   const ASSET_SORTS = { ip: "ip", network: "netname", asn: "asn", owner: "org", os: "os", ports: "ports", findings: "findings", risk: "risk", last: "last_seen" };
 
@@ -234,7 +237,7 @@
       { id: "ip", facet: "ips", label: "Asset", th: "pl-3 pr-2", td: "pl-3 pr-2 py-2.5", sort: "ip", hideable: false,
         val: (r, d) => `${d.ip} ${d.sub}`,
         cell: (r, d) => `<div class="flex items-start gap-1.5"><button data-watch="${esc(d.ip)}" class="shrink-0 mt-0.5 ${r.watched ? "text-[#d29a00]" : "text-muted hover:text-[#d29a00]"} transition-colors" title="${r.watched ? "Remove from watchlist" : "Add to watchlist"}" aria-label="${r.watched ? "Remove from watchlist" : "Add to watchlist"}">${ph(r.watched ? "star-fill" : "star", "text-[15px]")}</button><div class="min-w-[170px]">${ipLink(d.ip)}${d.sub ? `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(d.sub)}">${esc(d.sub)}</div>` : ""}</div></div>` },
-      { id: "type", label: "Type", th: "px-2", td: "px-2 py-2.5 text-fg2",
+      { id: "type", facet: "type", label: "Type", th: "px-2", td: "px-2 py-2.5 text-fg2",
         val: () => "IP address", cell: () => "IP address" },
       { id: "ipver", facet: "ipver", label: "IP version", th: "px-2", td: "px-2 py-2.5 text-fg2",
         val: (r, d) => d.ip.includes(":") ? "IPv6" : "IPv4", cell: (r, d) => d.ip.includes(":") ? "IPv6" : "IPv4" },
@@ -244,7 +247,7 @@
         val: (r) => r.asn || "", cell: (r) => esc(r.asn || "—") },
       { id: "public", facet: "public", label: "Public?", th: "px-2", td: "px-2 py-2.5",
         val: (r, d) => isPublicIp(d.ip) ? "True" : "False", cell: (r, d) => boolPill(isPublicIp(d.ip)) },
-      { id: "cloud", facet: "org", label: "Cloud provider", th: "px-2", td: "px-2 py-2.5 text-fg2",
+      { id: "cloud", facet: "cloud", label: "Cloud provider", th: "px-2", td: "px-2 py-2.5 text-fg2",
         val: (r, d) => cloudOf(d.org) || "", cell: (r, d) => `<span class="block truncate max-w-[140px]">${esc(cloudOf(d.org) || "—")}</span>` },
       { id: "owner", facet: "org", label: "Owner / Org", th: "px-2", td: "px-2 py-2.5", sort: "org",
         val: (r, d) => d.org === "—" ? "" : d.org,
@@ -254,7 +257,7 @@
       { id: "ports", facet: "port", label: "Open ports", th: "px-2", td: "px-2 py-2.5", sort: "ports",
         val: (r, d) => d.portAll.length || r.open_ports || 0,
         cell: (r, d) => `<span class="tnum text-fg">${fmt(d.portAll.length || r.open_ports || 0)}</span>${d.portShow ? `<div class="text-[11.5px] text-muted font-mono" style="white-space:nowrap" title="${esc(d.portAll.join(", "))}">${esc(d.portShow)}</div>` : ""}` },
-      { id: "nessus", label: "Nessus scan", th: "px-2", td: "px-2 py-2.5",
+      { id: "nessus", facet: "nessus", label: "Nessus scan", th: "px-2", td: "px-2 py-2.5",
         cell: (r) => nessusPill(r.nessus_status) },
       { id: "findings", facet: "severity", label: "Findings", th: "px-2", td: "px-2 py-2.5", sort: "findings",
         val: (r) => r.vulns || 0,
@@ -348,12 +351,8 @@
     };
 
     // show / hide columns
-    function openColsMenu(anchor) {
-      const pop = qsMenu(anchor, `<div class="px-2 pt-1.5 pb-1 flex items-center justify-between"><span class="text-[11px] font-semibold uppercase tracking-wide text-muted">Columns</span><button type="button" data-colreset class="text-[11px] text-accent hover:underline">Show all</button></div><div class="max-h-72 overflow-y-auto px-0.5">${COLDEFS.map((c) => `<label class="flex items-center gap-2.5 px-2 py-1.5 rounded-md ${c.hideable === false ? "opacity-60" : "hover:bg-surface2 cursor-pointer"}"><input type="checkbox" data-colv="${c.id}" ${S.cols[c.id] !== false ? "checked" : ""} ${c.hideable === false ? "disabled" : ""} class="size-4 accent-[#2b4bf2] shrink-0"/><span class="flex-1 text-[12.5px] truncate">${esc(c.label)}</span></label>`).join("")}</div>`);
-      pop.style.width = "230px";
-      pop.querySelectorAll("[data-colv]").forEach((cb) => cb.onchange = () => { S.cols[cb.dataset.colv] = cb.checked; EX.setUrl("assets", urlState(), false); renderHead(); draw(); });
-      pop.querySelector("[data-colreset]").onclick = () => { COLDEFS.forEach((c) => { S.cols[c.id] = true; }); pop.querySelectorAll("[data-colv]").forEach((cb) => { cb.checked = true; }); EX.setUrl("assets", urlState(), false); renderHead(); draw(); };
-    }
+    const openColsMenu = (anchor) => { const redo = () => { EX.setUrl("assets", urlState(), false); renderHead(); draw(); };
+      TU.columns(anchor, { items: COLDEFS.map((c) => ({ id: c.id, label: c.label, on: S.cols[c.id] !== false, locked: c.hideable === false })), onToggle: (id, on) => { S.cols[id] = on; redo(); }, onAll: () => { COLDEFS.forEach((c) => { S.cols[c.id] = true; }); redo(); } }); };
 
     v.querySelectorAll("[data-asset-tab]").forEach((b) => b.onclick = () => { if (b.dataset.assetTab !== "seeds") return; state.r7asTab = "seeds"; location.hash = "#assets?tab=seeds"; });
     let tm; $("#as-q", v).oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => { S.q = e.target.value.trim(); S.page = 1; load(); }, 250); };

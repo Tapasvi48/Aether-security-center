@@ -69,13 +69,14 @@
       target: /^\d+$/.test(rq.target || "") ? rq.target : "", severity: list(rq.severity), category: list(rq.category),
       sort: rq.sort || "", dir: rq.dir === "asc" ? "asc" : rq.dir === "desc" ? "desc" : "",
       kev: rq.kev === "1", new: rq.new === "1", overdue: rq.overdue === "1",
+      c: Object.fromEntries(Object.keys(rq).filter((k) => k.startsWith("c_")).map((k) => [k.slice(2), list(rq[k])])),   // the other columns' filters
     };
     const open = new Set(list(rq.open));
     const AS = {};          // per expanded risk: asset list state
     let D = null, seq = 0, timer = null;
 
     const params = () => ({ q: F.q, status: F.status === "open" ? "" : F.status, kind: F.kind, target: F.target, severity: F.severity,
-      category: F.category, sort: F.sort, dir: F.sort ? F.dir : "", kev: F.kev, new: F.new, overdue: F.overdue });
+      category: F.category, sort: F.sort, dir: F.sort ? F.dir : "", kev: F.kev, new: F.new, overdue: F.overdue, ...Object.fromEntries(Object.entries(F.c).map(([k, x]) => ["c_" + k, x])) });
     const syncUrl = (push) => {
       const o = { ...params(), open: [...open] };
       if (window.EX) EX.setUrl("risks", o, push);
@@ -97,6 +98,7 @@
 
     /* ---------------------------------------------------------------- filters bar */
     const O = (l) => l.map(([value, label]) => ({ value, label }));
+    const RCOLS = { name: ["Risk", "shield-warning"], affected: ["Affected assets", "monitor"], open: ["Open", "circle"], accepted: ["Accepted", "check"], fixed: ["Fixed", "check-circle"], epss: ["EPSS", "chart-line-up"], first_seen: ["First seen", "calendar-plus"], last_seen: ["Last seen", "calendar-blank"], sla: ["SLA", "timer"] };
     const FLAGS = { kev: "Known exploited", new: "New since last scan", overdue: "Past SLA" };
     const defs = () => { const S = (D && D.summary) || {}; return {
       severity: { label: "Severity", icon: "warning", options: SEVS.map((s) => ({ value: s[0], label: s[1], n: n0(((S.severity || {})[s[0]] || {}).risks), tone: s[3] })), tone: (e) => e.tone },
@@ -104,12 +106,13 @@
       status: { label: "Status", icon: "circle-half", single: true, options: O(STATUSES) },
       kind: { label: "Kind", icon: "stack", single: true, options: O(KINDS.filter((k) => k[0])) },
       target: { label: "Seed", icon: "crosshair", single: true, options: ((D && D.targets) || []).map((t) => ({ value: String(t.id), label: t.label || t.value || `Seed ${t.id}` })) },
+      ...Object.fromEntries(Object.entries(RCOLS).map(([k, [label, icon]]) => ["c_" + k, { label, icon, options: ((D && D.cols) || {})[k] || [] }])),
       kev: { label: FLAGS.kev, icon: "warning-octagon", toggle: "1" }, new: { label: FLAGS.new, icon: "sparkle", toggle: "1" }, overdue: { label: FLAGS.overdue, icon: "timer", toggle: "1" } }; };
-    const fOpts = () => ({ defs: defs(), keys: ["severity", "category", "status", "kind", "target", "kev", "new", "overdue"], lead: ["severity", "category", "status"],
-      get: (k) => (Array.isArray(F[k]) ? F[k] : k in FLAGS ? (F[k] ? ["1"] : []) : F[k] ? [F[k]] : []),
-      set: (k, vals) => { if (Array.isArray(F[k])) F[k] = vals; else if (k in FLAGS) F[k] = !!vals.length; else F[k] = vals[0] || (k === "status" ? "open" : ""); Object.keys(AS).forEach((x) => delete AS[x]); refresh(); },
-      any: F.status !== "open" || !!(F.severity.length || F.category.length || F.kind || F.target || F.kev || F.new || F.overdue),
-      clearAll: () => { Object.assign(F, { status: "open", kind: "", target: "", severity: [], category: [], kev: false, new: false, overdue: false }); Object.keys(AS).forEach((x) => delete AS[x]); refresh(); } });
+    const fOpts = () => ({ defs: defs(), keys: ["severity", "category", "status", "kind", "target", ...Object.keys(RCOLS).map((k) => "c_" + k), "kev", "new", "overdue"], lead: ["severity", "category", "status"],
+      get: (k) => (k.startsWith("c_") ? F.c[k.slice(2)] || [] : Array.isArray(F[k]) ? F[k] : k in FLAGS ? (F[k] ? ["1"] : []) : F[k] ? [F[k]] : []),
+      set: (k, vals) => { if (k.startsWith("c_")) F.c[k.slice(2)] = vals; else if (Array.isArray(F[k])) F[k] = vals; else if (k in FLAGS) F[k] = !!vals.length; else F[k] = vals[0] || (k === "status" ? "open" : ""); Object.keys(AS).forEach((x) => delete AS[x]); refresh(); },
+      any: F.status !== "open" || !!(F.severity.length || F.category.length || F.kind || F.target || F.kev || F.new || F.overdue || Object.values(F.c).some((x) => x.length)),
+      clearAll: () => { Object.assign(F, { c: {}, status: "open", kind: "", target: "", severity: [], category: [], kev: false, new: false, overdue: false }); Object.keys(AS).forEach((x) => delete AS[x]); refresh(); } });
     const paintBar = () => EX.facetBar($("#rk-filters", v), fOpts());
 
     /* ---------------------------------------------------------------- summary */
@@ -167,7 +170,7 @@
     const curSort = () => (D && D.sort) || "severity";
     const paintHead = () => {
       const s = curSort(), d = (D && D.dir) || "desc";
-      $("#rk-head", v).innerHTML = `<tr class="border-b border-border bg-surface2/50 text-left">${COLS.map(([k, l, cls]) => `<th scope="col" class="${cls} py-2.5 font-medium text-[12px] text-fg2 whitespace-nowrap">${k ? `<button type="button" data-rksort="${k}" class="inline-flex items-center gap-1 hover:text-fg ${s === k ? "text-fg" : ""}">${l}${s === k ? ph(d === "asc" ? "caret-up" : "caret-down", "text-[11px]") : ""}</button>${["severity", "category"].includes(k) ? TU.funnel(`data-rkfil="${k}"`, F[k].length > 0, l) : ""}` : `<span class="sr-only">Expand</span>`}</th>`).join("")}</tr>`;
+      $("#rk-head", v).innerHTML = `<tr class="border-b border-border bg-surface2/50 text-left">${COLS.map(([k, l, cls]) => `<th scope="col" class="${cls} py-2.5 font-medium text-[12px] text-fg2 whitespace-nowrap">${k ? `<button type="button" data-rksort="${k}" class="inline-flex items-center gap-1 hover:text-fg ${s === k ? "text-fg" : ""}">${l}${s === k ? ph(d === "asc" ? "caret-up" : "caret-down", "text-[11px]") : ""}</button>${k ? (["severity", "category"].includes(k) ? TU.funnel(`data-rkfil="${k}"`, F[k].length > 0, l) : TU.funnel(`data-rkfil="c_${k}"`, (F.c[k] || []).length > 0, l)) : ""}` : `<span class="sr-only">Expand</span>`}</th>`).join("")}</tr>`;
     };
     const slaCell = (r) => {
       if (!r.sla_due) return `<span class="text-muted">—</span>`;
@@ -310,7 +313,7 @@
     async function load(push) {
       const my = ++seq;
       let d;
-      try { d = await api(`/risks?${qs(params())}`); }
+      try { d = await api(`/risks?${qs({ ...params(), cols: "all" })}`); }
       catch (e) { if (!viewStale(v) && $("#rk-body", v)) $("#rk-body", v).innerHTML = emptyRow(COLS.length, `Could not load risks: ${e.message}`); return; }
       if (my !== seq || viewStale(v)) return;
       D = d;

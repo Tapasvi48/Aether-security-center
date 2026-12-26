@@ -68,27 +68,27 @@
 
   async function policiesView(v) {
     let d, sp;
-    try { [d, sp] = await Promise.all([api("/policies"), api("/scan-profiles")]); } catch (e) { v.innerHTML = `<div class="card p-6 text-crit text-[13px]">${esc(e.message)}</div>`; return; }
+    const slow = api("/policies").catch(() => null);
+    try { sp = await api("/scan-profiles"); d = { steps: sp.steps, settings: {}, seeds: [] }; } catch (e) { v.innerHTML = `<div class="card p-6 text-crit text-[13px]">${esc(e.message)}</div>`; return; }
     if (typeof viewStale === "function" && viewStale(v)) return;
     const canEdit = (typeof AUTH === "undefined") || !AUTH.user || AUTH.user.role === "admin";
     /* the page edits saved scan profiles: `d.policies` / `work` hold each profile's steps, keyed by profile */
-    const NEW = "__new__", rq = state.routeQuery || {};
+    const rq = state.routeQuery || {};
     let work = {}, meta = {}, cads = [], cur = "";
     const load = (data, want) => {
-      const keep = cads.filter((k) => k !== cur && k !== NEW && dirtyKey(k)).map((k) => [k, work[k], meta[k]]);   // other profiles' unsaved edits
+      const keep = cads.filter((k) => k !== cur && dirtyKey(k)).map((k) => [k, work[k], meta[k]]);   // other profiles' unsaved edits
       sp = data;
       const P = sp.profiles || [];
       d.cadences = P.map((p) => ({ key: p.key, label: p.name })); d.policies = Object.fromEntries(P.map((p) => [p.key, clone(p.steps)]));
-      d.defaults = Object.fromEntries([...P.map((p) => p.key), NEW].map((k) => [k, clone(sp.default_steps)])); d.weekly_enabled = sp.weekly_enabled;
+      d.defaults = Object.fromEntries(P.map((p) => [p.key, clone(sp.default_steps)])); d.weekly_enabled = sp.weekly_enabled;
       cads = P.map((p) => p.key); work = clone(d.policies); meta = Object.fromEntries(P.map((p) => [p.key, { name: p.name }]));
       keep.forEach(([k, w, m]) => { if (cads.includes(k)) { work[k] = w; meta[k] = m; } });
       cur = cads.includes(want) ? want : cads[0];
     };
     load(sp, rq.profile);
     const nameOf = (k) => (meta[k] || {}).name || "", saved = (k) => (sp.profiles || []).find((p) => p.key === k);
-    const st = d.settings || {};
-    const top = st.warm_top_ports || 1000;
-    const dirtyKey = (k) => k === NEW || JSON.stringify(work[k]) !== JSON.stringify(d.policies[k]) || nameOf(k) !== (saved(k) || {}).name;
+    let st = {}, top = 1000;
+    const dirtyKey = (k) => JSON.stringify(work[k]) !== JSON.stringify(d.policies[k]) || nameOf(k) !== (saved(k) || {}).name;
     const dirty = () => dirtyKey(cur);
     const changed = (cad, key) => JSON.stringify(work[cad][key]) !== JSON.stringify(d.defaults[cad][key]);
     const byKey = Object.fromEntries(d.steps.map((s) => [s.key, s]));
@@ -97,13 +97,16 @@
     const DOC = () => window.TOOLDOC || { tools: {}, parse: () => ({ items: [] }) };
     const pvCache = {};   // steps -> the exact commands a scan with them would run
     const preview = async (steps) => { const key = JSON.stringify(steps); return (pvCache[key] = pvCache[key] || await api("/policies/preview?steps=" + encodeURIComponent(key))); };
-    const SWEEP = { off: "Off", top: `Top ${top}`, auto: `Auto (top ${top}, full when due)`, full: "All 65,535 ports" };
+    let SWEEP = {};
+    const setSweep = () => { SWEEP = { off: "Off", top: `Top ${top}`, auto: `Auto (top ${top}, full when due)`, full: "All 65,535 ports" }; }; setSweep();
     const DEEP = { off: "Off", due: "When due", on: "Every run" };
 
     /* ---- real status of every tool / source (server: _policy_tool_status) ---- */
     let TS = d.tool_status || {};
-    const RUN = TS._runner || {};
-    const SD = d.sources_detail || {}, PL = d.port_lists || {}, DP = d.deep_profile || {};
+    let RUN = {}, PL = {}, DP = {};
+    slow.then((x) => { if (!x || !v.isConnected || (typeof viewStale === "function" && viewStale(v))) return;
+      d.settings = st = x.settings || {}; top = st.warm_top_ports || 1000; setSweep(); d.seeds = x.seeds; d.tool_status = TS = x.tool_status || {};
+      RUN = TS._runner || {}; PL = x.port_lists || {}; DP = x.deep_profile || {}; paint(); });
     // status only — everything else on the page uses the console's neutral palette and its one accent
     const TONE = { ok: ["#0f9d63", "rgba(15,157,99,.10)", "#0f9d63"], warn: ["#b26a00", "rgba(199,119,0,.10)", "#c77700"], fail: ["#dc2626", "rgba(220,38,38,.08)", "#dc2626"] };
     const statusKey = (stepKey, tool) => stepKey === "mirror" ? "chromium" : tool;
@@ -152,9 +155,9 @@
         class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 ${on ? "bg-accent" : "bg-[#d3d9e2]"} ${canEdit ? "cursor-pointer" : "cursor-not-allowed opacity-60"}" title="${on ? "Included — click to leave it out" : "Left out — click to include"}">
         <span class="inline-block size-4 rounded-full bg-white shadow-sm transition-transform duration-200 ${on ? "translate-x-[18px]" : "translate-x-[2px]"}"></span></button>`;
     const runBtn = (name, label = "Run check") => `<button type="button" data-test="${esc(name)}" class="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-border bg-surface text-[12.5px] font-medium text-fg2 hover:border-accent/50 hover:text-accent transition-colors" title="Run a live check now">${ph("play", "text-[13px] text-accent")}${label}</button>`;
-    const cmdBtn = (stepKey, tool) => `<button type="button" data-open="${stepKey}" data-tool="${esc(tool)}" class="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[12.5px] font-medium text-muted hover:bg-surface2 hover:text-fg2 transition-colors" title="Show the exact command this runs">${ph("terminal-window", "text-[14px]")}Command</button>`;
+    const cmdBtn = (stepKey, tool) => `<button type="button" data-open="${stepKey}" data-tool="${esc(tool)}" class="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[12.5px] font-medium text-muted hover:bg-surface2 hover:text-fg2 transition-colors" title="Show the exact command this runs" aria-label="Show the command">${ph("terminal-window", "text-[14px]")}<span class="hidden 2xl:inline">Command</span></button>`;
     const lastCheck = (st) => { const t = st && st.tested;
-      if (!t) return `<span class="min-w-0 truncate inline-flex items-center gap-1.5 text-[11.5px] text-muted">${ph("clock", "text-[13px]")}Not checked yet</span>`;
+      if (!t) return `<span class="min-w-0 truncate inline-flex items-center gap-1.5 text-[11.5px] text-muted">${ph("clock", "text-[13px]")}Not checked</span>`;
       return `<span class="min-w-0 truncate inline-flex items-center gap-1.5 text-[11.5px]" style="color:${t.ok ? TONE.ok[0] : TONE.fail[0]}" title="${esc(t.detail || "")}">${ph(t.ok ? "check-circle" : "x-circle", "text-[13px]")}${t.ok ? "Check passed" : "Check failed"} · ${esc(ago(t.at))}</span>`; };
     /* a tool / source card: logo, what it does, real status with the reason, include switch, last check, actions */
     const toolCard = (cad, stepKey, tool, label, selectable, on, testName, opts = {}) => {
@@ -278,12 +281,30 @@
     const profileTile = (k) => { const p = saved(k) || {}, on = k === cur, steps = work[k];
       const icons = ["masscan", "nmap", ...(steps.nuclei ? ["nuclei"] : []), ...(steps.web || []), ...(steps.katana ? ["katana"] : []), ...(steps.passive || [])].filter((t, i) => (i === 0 ? steps.ports !== "off" : i === 1 ? steps.verify : true));
       return `<button type="button" data-pol="${esc(k)}" aria-pressed="${on}" class="text-left rounded-xl border px-4 py-3 min-w-0 transition-colors ${on ? "border-accent bg-accent/[.05] ring-1 ring-accent/30" : "border-border bg-surface hover:border-borderStrong"}">
-        <span class="flex items-center gap-2"><span class="text-[13.5px] font-semibold truncate ${on ? "text-accent" : "text-fg"}">${esc(nameOf(k) || "New profile")}</span>${dirtyKey(k) ? `<span class="size-2 rounded-full bg-accent shrink-0" title="Unsaved changes"></span>` : ""}</span>
+        <span class="flex items-center gap-2"><span class="text-[13.5px] font-semibold truncate ${on ? "text-accent" : "text-fg"}" data-pname>${esc(nameOf(k) || "Untitled")}</span>${dirtyKey(k) ? `<span data-dot class="size-2 rounded-full bg-accent shrink-0" title="Unsaved changes"></span>` : ""}</span>
         <span class="mt-2 flex items-center gap-1">${icons.slice(0, 7).map((t) => `<span class="size-6 rounded-md grid place-items-center bg-surface2 border border-border/60" title="${esc(t)}">${engIcon(t, "13px")}</span>`).join("")}${icons.length > 7 ? `<span class="text-[11.5px] text-muted pl-1">+${icons.length - 7}</span>` : ""}</span>
-        <span class="block mt-1.5 text-[11.5px] text-muted truncate">${esc(k === NEW ? "Not saved yet" : usedBy(p) || "Not used yet")}</span></button>`; };
-    const useSelect = (c, label) => `<label class="inline-flex items-center gap-2 text-[12.5px] text-fg2">${ph(ICON[c], "text-[15px] text-muted")}${label}<select data-cadsel="${c}" ${canEdit ? "" : "disabled"} class="${sel}" aria-label="${label} profile">${(sp.cadence_profiles || {})[c] ? "" : `<option value="">Own steps</option>`}${cads.filter((k) => k !== NEW).map((k) => `<option value="${esc(k)}" ${(sp.cadence_profiles || {})[c] === k ? "selected" : ""}>${esc((saved(k) || {}).name)}</option>`).join("")}</select></label>`;
+        <span class="block mt-1.5 text-[11.5px] text-muted truncate">${esc(usedBy(p) || "Not used yet")}</span></button>`; };
+    const useSelect = (c, label) => `<label class="inline-flex items-center gap-2 text-[12.5px] text-fg2">${ph(ICON[c], "text-[15px] text-muted")}${label}<select data-cadsel="${c}" ${canEdit ? "" : "disabled"} class="${sel}" aria-label="${label} profile">${(sp.cadence_profiles || {})[c] ? "" : `<option value="">Earlier setup</option>`}${cads.map((k) => `<option value="${esc(k)}" ${(sp.cadence_profiles || {})[c] === k ? "selected" : ""}>${esc((saved(k) || {}).name)}</option>`).join("")}</select></label>`;
 
+    let painted = false;
+    const paintBar = () => { const host = $("#pol-bar", v); if (!host) return; const on = canEdit && dirty();
+      const tile = v.querySelector(`[data-pol="${CSS.escape(cur)}"] [data-pname]`); if (tile) tile.textContent = nameOf(cur) || "Untitled";
+      host.innerHTML = on ? `<div class="pol-savebar card fixed bottom-14 left-1/2 -translate-x-1/2 z-[60] flex items-center gap-3 pl-4 pr-2 py-2 max-w-[94vw] shadow-[0_12px_32px_-10px_rgba(16,24,40,.35)]">
+        <span class="inline-flex items-center gap-2 text-[12.5px] text-fg2 min-w-0"><span class="size-2 rounded-full bg-accent shrink-0"></span><span class="truncate">Unsaved changes to ${esc((saved(cur) || {}).name || "")}</span></span>
+        <button type="button" data-discard class="btn btn-ghost h-8 px-3 text-[12.5px]">Discard</button>
+        <button id="pol-save" type="button" class="btn btn-accent h-8 px-4 text-[12.5px] whitespace-nowrap">Save changes</button></div>` : "";
+      if (!on) return;
+      host.querySelector("[data-discard]").onclick = () => { work[cur] = clone(d.policies[cur]); meta[cur].name = saved(cur).name; paint(); };
+      host.querySelector("#pol-save").onclick = save; };
+    async function save() {
+      const btn = $("#pol-save", v), nm = nameOf(cur).trim(); if (!nm) { toast("Give the profile a name first", true); $("#pol-name", v)?.focus(); return; }
+      btn.disabled = true;
+      try { const r = await api(`/scan-profiles/${encodeURIComponent(cur)}`, { method: "PUT", body: { name: nm, steps: work[cur] } }); toast("Profile saved"); await reload(r.profile.key); }
+      catch (e) { toast(e.message, true); btn.disabled = false; }
+    }
+    const reload = async (want) => { load(await api("/scan-profiles"), want); paint(); };
     function paint() {
+      const y = window.scrollY, schedOpen = !!v.querySelector("#pol-sched[open]");
       const now = Date.now();
       const nextRun = (s) => {
         const mins = s.schedule_minutes || (d.weekly_enabled ? 7 * 1440 : 0);
@@ -298,29 +319,67 @@
       const mainKeys = stepKeys.filter((k) => !byKey[k].sub_of);
       const nOn = mainKeys.filter((k) => isOn(p, k)).length;
       if (state.polStage == null || !STAGES[state.polStage]) state.polStage = 0;
-      v.innerHTML = `<div class="space-y-4 anim pb-20">
+      v.innerHTML = `<div class="space-y-4 ${painted ? "" : "anim"} pb-20">
         <section class="card p-5">
           <div class="flex flex-wrap items-center gap-x-5 gap-y-2.5 mb-4"><h2 class="text-[15px] font-semibold text-fg">Scan profiles</h2>
             <span class="ml-auto flex flex-wrap items-center gap-x-5 gap-y-2">${useSelect("ondemand", "On-demand")}${useSelect("weekly", "Weekly")}${sw(!!d.weekly_enabled, `id="pol-weekly" aria-label="Run the weekly scan" title="Run the weekly scan"`, !canEdit)}</span></div>
           <div class="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">${cads.map(profileTile).join("")}
-            ${canEdit && !cads.includes(NEW) ? `<button type="button" data-newprofile class="rounded-xl border border-dashed border-borderStrong min-h-[104px] grid place-items-center text-[13px] font-medium text-fg2 hover:border-accent hover:text-accent hover:bg-accent/[.03] transition-colors"><span class="inline-flex items-center gap-2">${ph("plus", "text-[15px]")}New profile</span></button>` : ""}</div>
+            ${canEdit ? `<button type="button" data-newprofile class="rounded-xl border border-dashed border-borderStrong min-h-[104px] grid place-items-center text-[13px] font-medium text-fg2 hover:border-accent hover:text-accent hover:bg-accent/[.03] transition-colors"><span class="inline-flex items-center gap-2">${ph("plus", "text-[15px]")}New profile</span></button>` : ""}</div>
         </section>
         <section class="card px-5 py-3 flex flex-wrap items-center gap-3">
           <input id="pol-name" value="${esc(nameOf(cur))}" ${canEdit ? "" : "disabled"} maxlength="80" placeholder="Profile name" aria-label="Profile name" class="h-9 w-[240px] rounded-lg border border-border bg-surface px-3 text-[14px] font-semibold text-fg outline-none focus:border-accent"/>
           <span class="text-[12.5px] text-muted">${nOn} of ${mainKeys.length} stages on · ${esc(SWEEP[p.ports] || p.ports)}</span>
-          <span class="ml-auto flex flex-wrap items-center gap-2">${canEdit ? `${cur === NEW ? "" : `<button type="button" data-dup class="tu-btn">${ph("copy", "text-[14px]")}Duplicate</button>${cads.length > 1 ? `<button type="button" data-del class="tu-btn">${ph("trash", "text-[14px] text-crit")}Delete</button>` : ""}`}<button type="button" data-testall class="tu-btn">${ph("play", "text-[13px] text-accent")}Check tools</button>` : `<span class="text-[12px] text-muted">${ph("lock-simple", "text-[13px]")} Admin only</span>`}</span></section>
+          <span class="ml-auto flex flex-wrap items-center gap-2">${canEdit ? `<button type="button" data-dup class="tu-btn">${ph("copy", "text-[14px]")}Duplicate</button>${cads.length > 1 ? `<button type="button" data-del class="tu-btn">${ph("trash", "text-[14px] text-crit")}Delete</button>` : ""}<button type="button" data-testall class="tu-btn">${ph("play", "text-[13px] text-accent")}Check tools</button>` : `<span class="text-[12px] text-muted">${ph("lock-simple", "text-[13px]")} Admin only</span>`}</span></section>
         <div class="grid lg:grid-cols-[260px_minmax(0,1fr)] gap-4 items-start">
           ${stageNav(cur)}
           ${stagePanel(cur, state.polStage)}
         </div>
-        <details class="card overflow-hidden"><summary class="px-4 py-3 cursor-pointer text-[12.5px] font-semibold flex items-center gap-2 list-none">${ph("calendar-blank", "text-[15px] text-[#6b7280]")}Schedule <span class="ml-auto text-[12px] font-normal text-[#6b7280]">${d.weekly_enabled ? "Weekly on" : "Weekly off"} · ${plural((d.seeds || []).length, "seed")}</span>${ph("caret-down", "text-[13px] text-[#9aa1ab]")}</summary>
-          <table data-native-filters="1" class="w-full text-[12.5px] border-t border-[#eef0f3]"><thead><tr class="text-left text-[11px] text-[#6b7280]"><th class="pl-5 py-2 font-medium">Seed</th><th class="px-2 py-2 font-medium">Repeats</th><th class="px-2 pr-5 py-2 text-right font-medium">Next run</th></tr></thead><tbody>${seeds || `<tr><td colspan="3" class="px-5 py-3 text-[#6b7280]">No enabled seeds.</td></tr>`}</tbody></table></details>
+        <details id="pol-sched" ${schedOpen ? "open" : ""} class="card overflow-hidden"><summary class="px-4 py-3 cursor-pointer text-[12.5px] font-semibold flex items-center gap-2 list-none">${ph("calendar-blank", "text-[15px] text-[#6b7280]")}Schedule <span class="ml-auto text-[12px] font-normal text-[#6b7280]">${d.weekly_enabled ? "Weekly on" : "Weekly off"} · ${plural((d.seeds || []).length, "seed")}</span>${ph("caret-down", "text-[13px] text-[#9aa1ab]")}</summary>
+          <table data-tu-nobar class="w-full text-[12.5px] border-t border-[#eef0f3]"><thead><tr class="text-left text-[11px] text-[#6b7280]"><th class="pl-5 py-2 font-medium">Seed</th><th class="px-2 py-2 font-medium">Repeats</th><th class="px-2 pr-5 py-2 text-right font-medium">Next run</th></tr></thead><tbody>${seeds || `<tr><td colspan="3" class="px-5 py-3 text-[#6b7280]">No enabled seeds.</td></tr>`}</tbody></table></details>
       </div>
-      ${canEdit && dirty() ? `<div class="pol-savebar card fixed bottom-14 left-1/2 -translate-x-1/2 z-[60] flex items-center gap-3 pl-4 pr-2 py-2 shadow-[0_12px_32px_-10px_rgba(16,24,40,.35)]">
-        <span class="inline-flex items-center gap-2 text-[12.5px] text-fg2"><span class="size-2 rounded-full bg-accent"></span>${cur === NEW ? "New profile" : `Unsaved changes to ${esc(nameOf(cur))}`}</span>
-        <button type="button" data-discard class="btn btn-ghost h-8 px-3 text-[12.5px]">Discard</button>
-        <button id="pol-save" type="button" class="btn btn-accent h-8 px-4 text-[12.5px]">${cur === NEW ? "Create profile" : "Save changes"}</button></div>` : ""}`;
-      bind();
+      <div id="pol-bar"></div>`;
+      bind(); paintBar();
+      if (painted && window.scrollY !== y) window.scrollTo(0, y);
+      painted = true;
+    }
+
+    /* New profile: a name, where to start from, and every tool as a tile to tick — created in one step */
+    function newProfile() {
+      const base = () => clone(sp.default_steps);
+      const empty = () => { const p = base(); p.ports = "top"; p.engines = ["masscan"]; p.verify = true; ["passive", "web", "reputation_feeds", "osint_sources"].forEach((k) => { if (k in p) p[k] = []; }); ["udp", "katana", "nuclei", "screenshots", "mirror"].forEach((k) => { p[k] = false; }); p.deep = "off"; return p; };
+      let p = base();
+      const G = [["Ports & services", [["verify", null, "nmap services", "nmap"], ["udp", null, "UDP ports", "nmap"], ["nuclei", null, "nuclei", "nuclei"]]],
+        ["Web & TLS", [...byKey.web.tools.map((t) => ["web", t, toolLabel(byKey.web, t), t]), ["katana", null, "katana crawler", "katana"]]],
+        ["Passive intel", byKey.passive.tools.map((t) => ["passive", t, toolLabel(byKey.passive, t), t])],
+        ["Extras", [["screenshots", null, "Screenshots", "chromium"], ["mirror", null, "Site mirror", "mirror"], ["identity", null, "Ownership", "rdap"]]]];
+      const has = ([k, t]) => (t ? (p[k] || []).includes(t) : isOn(p, k));
+      const dlg = dialogShell({ title: "New scan profile", verb: "Create profile", icon: "sliders-horizontal", body: `
+        <div class="grid sm:grid-cols-[1fr_190px_170px] gap-3">
+          <label class="block text-[12px] font-medium text-fg2">Name<input data-n maxlength="80" placeholder="e.g. Web servers" autocomplete="off" class="mt-1 h-9 w-full rounded-lg border border-border bg-surface px-3 text-[13.5px] text-fg outline-none focus:border-accent"/></label>
+          <label class="block text-[12px] font-medium text-fg2">Start from<select data-from class="mt-1 h-9 w-full rounded-lg border border-border bg-surface px-2.5 text-[13px]"><option value="">Recommended tools</option><option value="-">Ports only</option>${(sp.profiles || []).map((x) => `<option value="${esc(x.key)}">Copy of ${esc(x.name)}</option>`).join("")}</select></label>
+          <label class="block text-[12px] font-medium text-fg2">Port sweep<select data-sweep class="mt-1 h-9 w-full rounded-lg border border-border bg-surface px-2.5 text-[13px]">${Object.entries(SWEEP).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select></label></div>
+        <div data-grid class="max-h-[50vh] overflow-y-auto -mx-1 px-1 space-y-3.5"></div>` });
+      dlg.panel.style.width = "min(760px, 94vw)";
+      const q = (x) => dlg.panel.querySelector(x), grid = q("[data-grid]"), name = q("[data-n]"), err = q("[data-err]");
+      const draw = () => { const y = grid.scrollTop; q("[data-sweep]").value = p.ports;
+        grid.innerHTML = G.map(([title, items], gi) => `<div><div class="flex items-center gap-2 mb-1.5"><span class="text-[12px] font-semibold text-fg">${title}</span><span class="text-[11.5px] text-muted tnum">${items.filter(has).length} of ${items.length}</span></div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${items.map((it, ii) => { const on = has(it); return `<button type="button" role="checkbox" aria-checked="${on}" data-t="${gi}.${ii}" class="flex items-center gap-2.5 h-11 px-2.5 rounded-lg border text-left min-w-0 transition-colors ${on ? "border-accent/60 bg-accent/[.06]" : "border-border bg-surface hover:border-borderStrong"}">
+            <span class="size-7 rounded-md grid place-items-center shrink-0 bg-surface2 ${on ? "" : "grayscale opacity-60"}">${engIcon(it[3], "16px")}</span><span class="flex-1 min-w-0 truncate text-[12.5px] ${on ? "text-fg font-medium" : "text-fg2"}" title="${esc(it[2])}">${esc(it[2])}</span><span class="text-accent ${on ? "" : "invisible"}">${ph("check-circle", "text-[16px]")}</span></button>`; }).join("")}</div></div>`).join(""); grid.scrollTop = y; };
+      grid.onclick = (e) => { const b = e.target.closest("[data-t]"); if (!b) return; const [gi, ii] = b.dataset.t.split(".").map(Number), [k, t] = G[gi][1][ii];
+        if (t) { const set = new Set(p[k] || []); set.has(t) ? set.delete(t) : set.add(t); p[k] = byKey[k].tools.filter((x) => set.has(x));
+          const sub = { reputation: "reputation_feeds", osint: "osint_sources" }[t]; if (sub && set.has(t) && byKey[sub] && !(p[sub] || []).length) p[sub] = clone(byKey[sub].tools); }
+        else p[k] = !p[k];
+        settle(p, k, byKey); draw(); grid.querySelector(`[data-t="${b.dataset.t}"]`)?.focus({ preventScroll: true }); };
+      q("[data-from]").onchange = (e) => { const val = e.target.value; p = val === "-" ? empty() : val ? clone(saved(val).steps) : base(); draw(); };
+      q("[data-sweep]").onchange = (e) => { p.ports = e.target.value; settle(p, "ports", byKey); draw(); };
+      dlg.form.onsubmit = async (e) => { e.preventDefault(); const nm = name.value.trim(), btn = dlg.form.querySelector("[type=submit]");
+        const fail = (m) => { err.textContent = m; err.classList.remove("hidden"); name.focus(); };
+        if (!nm) return fail("Give the profile a name.");
+        if ((sp.profiles || []).some((x) => x.name.trim().toLowerCase() === nm.toLowerCase())) return fail("A profile with this name already exists.");
+        btn.disabled = true;
+        try { const r = await api("/scan-profiles", { method: "POST", body: { name: nm, steps: p, from: "standard" } }); dlg.close(); toast(`${nm} created`); await reload(r.profile.key); }
+        catch (er) { btn.disabled = false; fail(er.message); } };
+      draw(); setTimeout(() => name.focus(), 0);
     }
 
     /* the command drawer: what this tool runs in the chosen policy, every argument explained, and what it feeds */
@@ -352,7 +411,7 @@
       const cols = [cur].map((c) => {
         const all = cmds[key] || [];
         const list = tool ? all.filter((x) => x.tool === tool) : all;
-        return `<section><div class="flex items-center gap-1.5 mb-2 text-[12.5px] font-semibold text-fg">${ph(ICON[c] || "sliders-horizontal", "text-[14px] text-[#2f6bed]")}${esc(nameOf(c) || "New profile")}</div>
+        return `<section><div class="flex items-center gap-1.5 mb-2 text-[12.5px] font-semibold text-fg">${ph(ICON[c] || "sliders-horizontal", "text-[14px] text-[#2f6bed]")}${esc(nameOf(c))}</div>
           ${list.length ? `<div class="space-y-2">${list.map(block).join("")}</div>` : `<div class="rounded-xl border border-dashed border-border px-3 py-4 text-[12px] text-muted">${offWhy(c)}</div>`}</section>`;
       }).join("");
       const what = (D.tools[tool] || {}).what || "";
@@ -448,11 +507,9 @@
 
     function bind() {
       fillCmds();
-      const reload = async (want) => { load(await api("/scan-profiles"), want); paint(); };
       const name = $("#pol-name", v);
-      if (name) name.onchange = () => { meta[cur].name = name.value.trim(); paint(); };
-      v.querySelectorAll("[data-newprofile]").forEach((b) => b.onclick = () => { cads = [...cads, NEW]; work[NEW] = clone(sp.default_steps); meta[NEW] = { name: "" }; cur = NEW; paint(); $("#pol-name", v).focus(); });
-      v.querySelectorAll("[data-discard]").forEach((b) => b.onclick = () => { if (cur === NEW) { cads = cads.filter((k) => k !== NEW); delete work[NEW]; cur = cads[0]; } else { work[cur] = clone(d.policies[cur]); meta[cur].name = saved(cur).name; } paint(); });
+      if (name) name.oninput = () => { meta[cur].name = name.value; paintBar(); };
+      v.querySelectorAll("[data-newprofile]").forEach((b) => b.onclick = () => newProfile());
       v.querySelectorAll("[data-dup]").forEach((b) => b.onclick = async () => { if (dirty()) { toast("Save or discard your changes first", true); return; } try { const r = await api(`/scan-profiles/${encodeURIComponent(cur)}/duplicate`, { method: "POST", body: {} }); toast("Profile duplicated"); await reload(r.profile.key); } catch (e) { toast(e.message, true); } });
       v.querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => {
         const p = saved(cur), used = usedBy(p);
@@ -489,16 +546,6 @@
       if (wk) wk.onchange = async () => {
         try { await api("/policies", { method: "PUT", body: { weekly_enabled: wk.checked } }); d.weekly_enabled = wk.checked; paint(); toast(wk.checked ? "Weekly scan switched on" : "Weekly scan switched off"); }
         catch (e) { toast(e.message, true); wk.checked = !wk.checked; }
-      };
-      const save = $("#pol-save", v);
-      if (save) save.onclick = async () => {
-        if (name) meta[cur].name = name.value.trim();
-        if (!nameOf(cur)) { toast("Give the profile a name first", true); name && name.focus(); return; }
-        save.disabled = true;
-        const body = { name: nameOf(cur), steps: work[cur] };
-        try { const r = cur === NEW ? await api("/scan-profiles", { method: "POST", body: { ...body, from: "standard" } }) : await api(`/scan-profiles/${encodeURIComponent(cur)}`, { method: "PUT", body });
-          toast(cur === NEW ? "Profile created" : "Profile saved"); await reload(r.profile.key); }
-        catch (e) { toast(e.message, true); save.disabled = false; }
       };
     }
     paint();

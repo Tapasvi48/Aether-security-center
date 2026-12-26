@@ -107,9 +107,9 @@
   function hostsTable(d, st) {
     const rows = d.hosts || [];
     const head = `<thead><tr class="text-[11.5px] text-muted border-b border-border">${HOST_COLS.map(([k, l, cls]) => `<th class="px-2 py-2 font-medium ${cls}"><button type="button" data-sl-sort="${k}" class="inline-flex items-center gap-1 hover:text-fg ${st.sort === k ? "text-fg" : ""}">${l}${st.sort === k ? ph(k === "ip" ? "caret-up" : "caret-down", "text-[10px]") : ""}</button></th>`).join("")}</tr></thead>`;
-    if (!rows.length) return `<table data-native-filters="1" class="w-full text-[12.5px]">${head}<tbody><tr><td colspan="7" class="px-4 py-8 text-center text-muted">${st.q ? "No host matches this search." : "No per-host commands recorded."}</td></tr></tbody></table>`;
+    if (!rows.length) return `<table class="w-full text-[12.5px]">${head}<tbody><tr><td colspan="7" class="px-4 py-8 text-center text-muted">${st.q ? "No host matches this search." : "No per-host commands recorded."}</td></tr></tbody></table>`;
     const maxT = Math.max(1, ...rows.map((r) => r.tool_ms || 0));
-    return `<table data-native-filters="1" class="w-full text-[12.5px]">${head}<tbody>${rows.map((r) => `<tr class="border-b border-border/50 last:border-0 hover:bg-surface2/50">
+    return `<table class="w-full text-[12.5px]">${head}<tbody>${rows.map((r) => `<tr class="border-b border-border/50 last:border-0 hover:bg-surface2/50">
         <td class="pl-4 pr-2 py-2"><a href="#" data-host="${esc(r.ip)}" class="font-mono text-[12px] text-fg hover:text-accent">${esc(r.ip)}</a>${r.hostname ? `<span class="block text-[11px] text-muted truncate max-w-[220px]">${esc(r.hostname)}</span>` : ""}</td>
         <td class="px-2 py-2 tnum text-right"><a href="#artifacts?scan=${d.scan_id}&host=${encodeURIComponent(r.ip)}" class="hover:text-accent hover:underline" title="Open this host's commands">${fmt(r.n)}</a> <span class="text-[11px] text-muted">· ${plural(r.n_tools, "tool")}</span></td>
         <td class="px-2 py-2 text-right"><div class="inline-flex items-center gap-2"><div class="h-1.5 w-16 rounded-full bg-surface2 overflow-hidden"><div class="h-full rounded-full bg-accent/80" style="width:${Math.max(2, (100 * (r.tool_ms || 0)) / maxT)}%"></div></div><span class="tnum text-fg2 w-14 text-right">${ms(r.tool_ms)}</span></div></td>
@@ -246,14 +246,15 @@
       const id = runBtn.dataset.scRun, cell = tr.querySelector("td:last-child");
       if (!cell || cell.querySelector("[data-sl-prof]")) return;
       const cur = String(SP.assignments[id] || ""), known = SP.profiles.some((p) => p.key === cur);
-      const opts = `<option value="">On-demand policy</option>`
+      const opts = `<option value="">On-demand</option>`
         + SP.profiles.map((p) => `<option value="${esc(p.key)}" ${p.key === cur ? "selected" : ""}>${esc(p.name)}</option>`).join("")
         + (cur && !known ? `<option value="${esc(cur)}" selected>${esc(cur)}</option>` : "");
       const wrap = el(`<span class="inline-flex items-center gap-1 mr-1.5 align-middle">
-        <select data-sl-prof="${id}" ${admin ? "" : "disabled"} title="Scan profile for this seed — saved as its default" class="h-8 max-w-[150px] rounded-lg border border-border bg-white px-2 text-[12px] text-fg2 outline-none focus:border-borderStrong cursor-pointer">${opts}</select>
-        ${admin ? `<button type="button" data-sl-run="${id}" class="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-accent/40 text-accent text-[12px] font-medium hover:bg-accent/10 transition-colors" title="Scan this seed now with the selected profile">${ph("play", "text-[12px]")}Run</button>` : ""}
+        <select data-sl-prof="${id}" ${admin ? "" : "disabled"} title="Scan profile for this seed — saved as its default" class="h-8 w-[126px] rounded-lg border border-border bg-white px-2 text-[12px] text-fg2 outline-none focus:border-borderStrong cursor-pointer">${opts}</select>
+        ${admin ? `<button type="button" data-sl-run="${id}" class="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-accent text-white text-[12px] font-medium hover:bg-accent/90 transition-colors" title="Scan this seed now with the selected profile">${ph("play", "text-[12px]")}Run</button>` : ""}
         <a href="#policies${cur ? "?profile=" + encodeURIComponent(cur) : ""}" class="inline-grid place-items-center size-8 rounded-lg border border-border text-muted hover:text-accent hover:border-accent/40 transition-colors" title="Edit scan profiles in the builder">${ph("pencil-simple", "text-[13px]")}</a></span>`);
       cell.insertBefore(wrap, cell.firstChild);
+      if (admin) runBtn.classList.add("!hidden");   // one Run button: it uses the profile picked beside it
       const sel = wrap.querySelector("[data-sl-prof]");
       sel.onchange = async () => {
         try { await api("/targets/scan-profile", { method: "POST", body: { ids: [+id], scan_profile: sel.value } }); SP.assignments[id] = sel.value;

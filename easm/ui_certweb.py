@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Request
 
-from . import db
+from . import colfilter, db
 
 router = APIRouter()
 
@@ -215,6 +215,22 @@ _SORTS = {
 }
 
 
+def _cert_severity(c):
+    """The Severity column (certSeverity() in static/certweb.js)."""
+    d = c["days"]
+    if d is not None and d < 30:
+        return "High" if d < 0 else "Medium"
+    return "Medium" if d is not None and str(c["grade"] or "").upper() == "F" else "Unspecified"
+
+
+_CERT_COLS = {
+    "name": lambda c: c["ip"], "cn": lambda c: c["cn"], "issuer": lambda c: c["issuer"], "asn": lambda c: c["asn"],
+    "ksize": lambda c: c["ksize"], "sig": lambda c: c["sig"], "proto": lambda c: c["proto"],
+    "review": lambda c: "Unknown" if c["days"] is None else "Not Reviewed", "severity": _cert_severity,
+    "first": lambda c: colfilter.seen_labels(c["first"]), "last": lambda c: colfilter.seen_labels(c["last"]),
+}
+
+
 def _ip_key(ip):
     try:
         return tuple(int(x) for x in str(ip).split("."))
@@ -261,6 +277,7 @@ def certificates(request: Request):
         rows = [c for c in rows if q in " ".join([c["ip"], f"{c['ip']}:{c['port']}", c["name"], c["cn"], c["hostname"],
                                                   c["issuer"], c["issuer_raw"], c["serial"], c["proto"], c["sig"],
                                                   c["asn"], " ".join(c["sans"])]).lower()]
+    rows, cols = colfilter.apply(rows, _CERT_COLS, p)
     sort = p.get("sort") if p.get("sort") in _SORTS else "days"
     desc = p.get("dir") == "desc"
     rows = sorted(rows, key=lambda c: (_ip_key(c["ip"]), c["port"]))            # stable tie-break
@@ -279,7 +296,7 @@ def certificates(request: Request):
         c = dict(c)
         c.pop("issuer_raw", None)
         out_rows.append(c)
-    return {"total": len(rows), "page": page, "size": size, "rows": out_rows, "summary": summary,
+    return {"total": len(rows), "page": page, "size": size, "rows": out_rows, "summary": summary, "cols": cols,
             "sort": sort, "dir": "desc" if desc else "asc"}
 
 
@@ -380,6 +397,9 @@ def web_summary():
     }
 
 
+_WEB_COLS = {"service": lambda r: r["ip"], "last": lambda r: colfilter.seen_labels(r["last_seen"])}
+
+
 @router.get("/api/easm/web/exposure")
 def web_exposure(request: Request):
     """The web services behind a number on the Web exposure page. Filters (all optional, combined with AND):
@@ -448,6 +468,7 @@ def web_exposure(request: Request):
     if str(p.get("panel") or "") == "1":
         rows = [r for r in rows if PANEL_RE.search(r.get("title") or "")]
     rows.sort(key=lambda r: (_ip_key(r["ip"]), r["port"]))
+    rows, cols = colfilter.apply(rows, _WEB_COLS, p)
     size = _int(p.get("size"), 50, 1, _SIZE_MAX)
     pages = max(1, -(-len(rows) // size))
     page = _int(p.get("page"), 1, 1, pages)
@@ -458,4 +479,4 @@ def web_exposure(request: Request):
         r["missing_headers"] = _jlist(r.get("missing_headers"))
         r["panel"] = bool(PANEL_RE.search(r.get("title") or ""))
         out.append(r)
-    return {"total": len(rows), "page": page, "size": size, "rows": out}
+    return {"total": len(rows), "page": page, "size": size, "rows": out, "cols": cols}

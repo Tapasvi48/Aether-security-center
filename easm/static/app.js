@@ -2012,14 +2012,7 @@ function wfMenu(type, ip, noHost) {
 document.addEventListener("click", () => document.querySelectorAll("[data-qmpop]").forEach((p) => p.classList.add("hidden")));
 /* A row's workflow menu lives inside a scrolling table, which clipped it (the last rows' menus were cut off or hidden).
    Opened, it floats above the page beside its button — and flips upward when there is no room below. */
-function placeQmPop(btn, pop) {
-  pop.style.position = "fixed"; pop.style.zIndex = "90"; pop.style.left = "auto"; pop.style.top = "0px";
-  const r = btn.getBoundingClientRect(), h = pop.offsetHeight || 320, w = pop.offsetWidth || 320;
-  const below = r.bottom + 4 + h <= window.innerHeight - 8;
-  pop.style.top = `${Math.max(8, below ? r.bottom + 4 : r.top - h - 4)}px`;
-  pop.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
-  if (r.right - w < 8) { pop.style.right = "auto"; pop.style.left = "8px"; }
-}
+function placeQmPop(btn, pop) { pop.style.zIndex = "90"; pop.style.overflowY = "auto"; if (pop._stop) pop._stop(); pop._stop = TU.float(btn, pop, "bottom-end"); }
 function toggleQmPop(root, btn) {
   const p = btn.parentElement.querySelector("[data-qmpop]");
   root.querySelectorAll("[data-qmpop]").forEach((x) => { if (x !== p) x.classList.add("hidden"); });
@@ -2368,10 +2361,7 @@ function qsSortVals(trHtml) { const tpl = document.createElement("template"); tp
 function qsCsv(rows) { const q = (x) => { x = String(x == null ? "" : x); return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; }; return rows.map((r) => r.map(q).join(",")).join("\n"); }
 function qsDownload(name, text) { const blob = new Blob(["\ufeff" + text], { type: "text/csv;charset=utf-8" }); const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1500); }
 function qsMenu(anchor, html) { document.querySelectorAll(".qs-menu-pop").forEach((m) => m.remove());
-  const pop = el(`<div class="qs-menu-pop card p-1.5 text-[13px] bg-white z-[95]" style="width:270px">${html}</div>`); pop.style.position = "fixed"; document.body.appendChild(pop); const r = anchor.getBoundingClientRect(); // open below the anchor when there is room; otherwise flip above it, so a menu on a bottom bar is never off-screen
-  const ph_ = pop.offsetHeight || 240, below = r.bottom + 6, above = r.top - ph_ - 6;
-  pop.style.top = (below + ph_ > window.innerHeight - 8 && above >= 8 ? above : Math.min(below, window.innerHeight - ph_ - 8)) + "px";
-  pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 282)) + "px"; const off = (e) => { if (!pop.contains(e.target) && !anchor.contains(e.target)) { pop.remove(); document.removeEventListener("mousedown", off, true); } }; setTimeout(() => document.addEventListener("mousedown", off, true), 0);
+  const pop = el(`<div class="qs-menu-pop card p-1.5 text-[13px] bg-white z-[95]" style="width:270px">${html}</div>`); pop.style.position = "fixed"; pop.style.left = pop.style.top = "0"; document.body.appendChild(pop); TU.float(anchor, pop); const off = (e) => { if (!pop.contains(e.target) && !anchor.contains(e.target)) { pop.remove(); document.removeEventListener("mousedown", off, true); } }; setTimeout(() => document.addEventListener("mousedown", off, true), 0);
   escClose(pop, () => { pop.remove(); document.removeEventListener("mousedown", off, true); if (anchor.isConnected) anchor.focus(); });
   return pop; }
 const qsNum = (s) => { const x = String(s == null ? "" : s).replace(/[,%\s]/g, ""); return /^-?\d+(\.\d+)?$/.test(x) ? parseFloat(x) : NaN; };
@@ -2452,6 +2442,7 @@ if (!window.__colResize) {
   const css = el(`<style id="col-resize-css">
     #view table th{position:relative}
     #view table th::after{content:"";position:absolute;top:0;right:-4px;width:8px;height:100%;cursor:col-resize;z-index:3}
+    #view table th:last-child::after{right:0;width:4px}   /* sticking out of the table gave every one a 4px scrollbar */
     #view table td,#view table th{overflow-wrap:anywhere;word-break:break-word}
     #view table th.whitespace-nowrap,#view table th .whitespace-nowrap{overflow-wrap:normal;word-break:normal}
     #view table td>*{min-width:0}
@@ -2563,7 +2554,7 @@ async function qpage(v, key, title, wfType, heads, sortCol, fetch_, rowHtml, emp
   let seq = 0, allBuilt = [], fullBuilt = null, tableServerPaged = false; const selRids = new Set();
   const canFilter = (i) => !!fetch_.client || !!(fetch_.colParams || {})[plainHeads[i]] || !!(fetch_.colOpen || {})[plainHeads[i]];
   const qh = (label, i) => { const active = st.sort && st.sort.i === i; const g = active ? ph(st.sort.dir > 0 ? "caret-up" : "caret-down", "text-[13px]") : ph("arrows-down-up", "text-[12px]"); const filtered = !!(st.colFilters[i] && st.colFilters[i].length); return `<th data-sort="${i}" title="Sort by ${esc(plainHeads[i])}" class="qth group px-2 py-3 font-medium text-fg2 whitespace-nowrap first:pl-5 last:pr-5 cursor-pointer select-none">${label}<span class="ml-1.5 inline-flex align-middle ${active ? "text-accent" : "text-muted opacity-0 group-hover:opacity-70 transition-opacity"}">${g}</span>${plainHeads[i] && canFilter(i) ? TU.funnel(`data-qfilter="${i}"`, filtered || !!(fetch_.colOn && fetch_.colOn(plainHeads[i])), plainHeads[i]) : ""}</th>`; };
-  const headRow = () => `<tr class="border-b border-border bg-white text-left"><th class="pl-4 pr-1 py-3 w-9"><input id="q-all" type="checkbox" class="size-4 accent-[#2b4bf2]"/></th>${heads.map(qh).join("")}<th class="py-3 pr-4 whitespace-nowrap text-right"><button id="q-cols" class="inline-flex items-center gap-1.5 text-muted hover:text-fg cursor-pointer" title="Show / hide columns">${ph("columns", "text-[14px]")}Columns</button></th></tr>`;
+  const headRow = () => `<tr class="border-b border-border bg-white text-left"><th class="pl-4 pr-1 py-3 w-9"><input id="q-all" type="checkbox" class="size-4 accent-[#2b4bf2]"/></th>${heads.map(qh).join("")}<th class="py-3 pr-4 w-12"><span class="sr-only">Row menu</span></th></tr>`;
   v.innerHTML = `<div class="anim"><div class="card overflow-visible">
     <div class="px-5 py-4 flex items-center gap-3 border-b border-border">
       <button id="q-builder" class="btn btn-ghost size-8 grid place-items-center text-fg2 shrink-0" title="View options">${ph("sliders-horizontal", "text-[16px]")}</button>
@@ -2578,7 +2569,7 @@ async function qpage(v, key, title, wfType, heads, sortCol, fetch_, rowHtml, emp
         <input id="q-q" value="${esc(st.q)}" placeholder="Search ${wfType.toLowerCase()}…" class="h-8 w-[280px] rounded-lg border border-border bg-surface pl-8 pr-8 text-[13px] outline-none focus:border-borderStrong transition-colors"/>
         <button id="q-clear" class="${st.q ? "" : "hidden"} absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-fg grid place-items-center size-5" title="Clear filter">${ph("x", "text-[13px]")}</button></div>
       <span id="q-bar" class="flex flex-wrap items-center gap-1.5"></span>
-      <span id="q-count" class="ml-auto text-[12px] text-muted tnum"></span></div>
+      <span id="q-count" class="ml-auto text-[12px] text-muted tnum"></span><span id="q-colslot"></span></div>
     <style id="${tid}-hide"></style>
     <div class="overflow-x-auto"><table id="${tid}" data-native-filters="1" class="text-[13px] w-full min-w-[980px]"><thead>${headRow()}</thead>
       <tbody id="q-body"><tr><td colspan="${heads.length + 2}" class="px-5 py-10 text-center text-muted text-[13px]"><span class="animate-pulse">Loading…</span></td></tr></tbody></table></div>
@@ -2590,7 +2581,7 @@ async function qpage(v, key, title, wfType, heads, sortCol, fetch_, rowHtml, emp
     <button data-bclear class="btn btn-ghost h-8 px-2.5 text-muted">Clear</button></div>`);
   document.body.append(bulk);
   const visIdx = () => heads.map((_, i) => i).filter((i) => !st.hidden[plainHeads[i]]);
-  const applyHide = () => { const s = $("#" + tid + "-hide", v); if (s) s.textContent = heads.map((_, i) => st.hidden[plainHeads[i]] ? `#${tid} th:nth-child(${i + 2}),#${tid} td:nth-child(${i + 2}){display:none!important}` : "").join(""); };
+  const applyHide = () => { const s = $("#" + tid + "-hide", v); if (s) s.textContent = heads.map((_, i) => st.hidden[plainHeads[i]] ? `#${tid} th:nth-child(${i + 2}),#${tid} td:nth-child(${i + 2}){display:none!important}` : "").join(""); paintCols(); };
   const selBuilt = () => { const ids = new Set([...v.querySelectorAll("#q-body input[type=checkbox]:checked")].map((c) => c.dataset.rid)); return allBuilt.filter((b) => ids.has(b.rid)); };
   const syncBulk = () => { const n = selBuilt().length; if (n) { bulk.classList.remove("hidden"); bulk.querySelector("[data-bsel]").textContent = `${n} selected`; } else bulk.classList.add("hidden"); };
   const exportCsv = (rows) => { const idx = visIdx(); const out = [idx.map((i) => plainHeads[i]), ...rows.map((b) => idx.map((i) => b.cells[i] || ""))]; qsDownload(title.replace(/\s+/g, "_") + ".csv", qsCsv(out)); toast(`Exported ${rows.length} row${rows.length === 1 ? "" : "s"} to CSV`); };
@@ -2621,8 +2612,11 @@ async function qpage(v, key, title, wfType, heads, sortCol, fetch_, rowHtml, emp
     bar.querySelector("[data-qadd]").onclick = (e) => { e.stopPropagation(); TU.addFilter(e.currentTarget, plainHeads.map((h, i) => ({ label: h, icon: TU.icon(h), count: (st.colFilters[i] || []).length, i })).filter((f) => f.label && canFilter(f.i)).map((f) => ({ ...f, open: (a, back) => openColFilter(a, f.i, back) }))); };
     const r = bar.querySelector("[data-qreset]"); if (r) r.onclick = () => { st.colFilters = {}; redo(); };
   };
-  const paintHead = () => { v.querySelector("thead").innerHTML = headRow(); $("#q-all", v).onchange = (e) => { v.querySelectorAll("#q-body input[type=checkbox]").forEach((c) => { c.checked = e.target.checked; }); syncBulk(); }; v.querySelectorAll("[data-sort]").forEach((th) => th.onclick = () => { const i = +th.dataset.sort; st.sort = (st.sort && st.sort.i === i) ? { i, dir: -st.sort.dir } : { i, dir: 1 }; paintHead(); applyHide(); load(); }); v.querySelectorAll("[data-qfilter]").forEach((b) => b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openColFilter(b, +b.dataset.qfilter); }); $("#q-cols", v).onclick = (e) => { e.stopPropagation(); openCols(e.currentTarget); }; };
-  const openCols = (anchor) => { const html = `<div class="px-2 py-1.5 text-[11px] uppercase tracking-wide text-muted font-semibold">Manage columns</div>` + heads.map((h, i) => `<label class="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-surface2 cursor-pointer"><input type="checkbox" data-hc="${i}" ${st.hidden[plainHeads[i]] ? "" : "checked"} class="size-3.5 accent-[#2b4bf2]"/><span class="truncate">${esc(plainHeads[i])}</span></label>`).join("") + `<div class="mt-1 border-t border-border pt-1"><button data-hreset class="w-full text-left px-2 py-1.5 rounded-lg hover:bg-surface2 text-accent">Show all columns</button></div>`; const pop = qsMenu(anchor, html); pop.querySelectorAll("[data-hc]").forEach((cb) => cb.onchange = () => { const i = +cb.dataset.hc; if (cb.checked) delete st.hidden[plainHeads[i]]; else st.hidden[plainHeads[i]] = true; applyHide(); }); pop.querySelector("[data-hreset]").onclick = () => { st.hidden = {}; applyHide(); pop.remove(); }; };
+  const paintHead = () => { v.querySelector("thead").innerHTML = headRow(); $("#q-all", v).onchange = (e) => { v.querySelectorAll("#q-body input[type=checkbox]").forEach((c) => { c.checked = e.target.checked; }); syncBulk(); }; v.querySelectorAll("[data-sort]").forEach((th) => th.onclick = () => { const i = +th.dataset.sort; st.sort = (st.sort && st.sort.i === i) ? { i, dir: -st.sort.dir } : { i, dir: 1 }; paintHead(); applyHide(); load(); }); v.querySelectorAll("[data-qfilter]").forEach((b) => b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openColFilter(b, +b.dataset.qfilter); }); };
+  const nHidden = () => plainHeads.filter((h) => st.hidden[h]).length;
+  const paintCols = () => { const sl = $("#q-colslot", v); if (sl) { sl.innerHTML = TU.colsBtn('id="q-cols"', nHidden()); $("#q-cols", v).onclick = (e) => { e.stopPropagation(); openCols(e.currentTarget); }; } };
+  const openCols = (anchor) => TU.columns(anchor, { items: plainHeads.map((h, i) => ({ id: i, label: h, on: !st.hidden[h] })),
+    onToggle: (i, on) => { if (on) delete st.hidden[plainHeads[i]]; else st.hidden[plainHeads[i]] = true; applyHide(); }, onAll: () => { st.hidden = {}; applyHide(); } });
   const vk = "aether.views." + key; const getSv = () => store.get(vk, []);
   const openSv = (anchor) => { const list = getSv(); const html = `<button data-svnew class="w-full text-left px-2 py-1.5 rounded-lg hover:bg-surface2 flex items-center gap-2 text-accent">${ph("plus", "text-[14px]")}Save current view</button>` + (list.length ? `<div class="mt-1 border-t border-border pt-1 text-[11px] uppercase tracking-wide text-muted font-semibold px-2 py-1">Saved views</div>` + list.map((s, si) => `<div class="flex items-center gap-1 px-2 py-1.5 rounded-lg hover:bg-surface2"><button data-svapply="${si}" class="flex-1 text-left truncate">${esc(s.name)}</button><button data-svdel="${si}" class="text-muted hover:text-crit grid place-items-center size-6">${ph("trash", "text-[13px]")}</button></div>`).join("") : `<div class="px-2 py-2 text-[12px] text-muted">No saved views yet.</div>`); const pop = qsMenu(anchor, html); pop.querySelector("[data-svnew]").onclick = async () => { pop.remove(); const name = await askText({ title: "Save this view", label: "View name", placeholder: "e.g. Public hosts in AWS", verb: "Save view", icon: "bookmark-simple", hint: "Keeps the current search, sort, column filters and hidden columns." }); if (!name) return; const l = getSv(); l.unshift({ name, q: st.q, sort: st.sort, hidden: st.hidden, colFilters: st.colFilters }); store.set(vk, l.slice(0, 20)); pop.remove(); toast("View saved — reapply it from Saved views"); }; pop.querySelectorAll("[data-svapply]").forEach((b) => b.onclick = () => { const s = getSv()[+b.dataset.svapply]; st.q = s.q || ""; st.sort = s.sort || null; st.hidden = s.hidden || {}; st.colFilters = s.colFilters || {}; st.page = 1; $("#q-q", v).value = st.q; $("#q-clear", v).classList.toggle("hidden", !st.q); paintHead(); applyHide(); updateChip(); load(); pop.remove(); }); pop.querySelectorAll("[data-svdel]").forEach((b) => b.onclick = () => { const l = getSv(); l.splice(+b.dataset.svdel, 1); store.set(vk, l); pop.remove(); openSv(anchor); }); };
   const load = async () => {
@@ -2658,7 +2652,7 @@ async function qpage(v, key, title, wfType, heads, sortCol, fetch_, rowHtml, emp
       <button data-pg="1" ${to >= dispTotal ? "disabled" : ""} class="btn btn-ghost size-7 grid place-items-center disabled:opacity-30">${ph("caret-right", "text-[13px]")}</button></span>`;
     $("#q-foot", v).querySelectorAll("[data-pg]").forEach((b) => b.onclick = () => { st.page = Math.min(pages, Math.max(1, st.page + +b.dataset.pg)); load(); });
     $("#q-count", v).textContent = dispTotal ? `${fmt(dispTotal)} matching` : "";
-    wireRows(); applyHide(); syncBulk(); paintBar();
+    wireRows(); applyHide(); syncBulk(); paintBar(); TU.pin($("#" + tid, v));
     if (fetch_.afterRender) fetch_.afterRender();
   };
   paintHead(); updateChip();
@@ -2698,7 +2692,7 @@ const VIEWS = {
     const pill = (m) => `<span class="inline-flex items-center gap-1.5 rounded-[5px] px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap" style="color:${m[1]};background:${m[2]}">${m[3] ? ph(m[3], "text-[11px]") : ""}${m[0]}</span>`;
     const ring = (pct) => { const R = 15, C = 2 * Math.PI * R, off = C * (1 - Math.min(100, Math.max(0, pct || 0)) / 100);
       return `<span class="relative size-9 shrink-0 inline-grid place-items-center"><svg width="36" height="36" viewBox="0 0 36 36" class="-rotate-90"><circle cx="18" cy="18" r="${R}" fill="none" stroke="#e4e6eb" stroke-width="3.4"/><circle cx="18" cy="18" r="${R}" fill="none" stroke="#2f6bed" stroke-width="3.4" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/></svg><span class="absolute text-[9px] font-semibold tnum text-accent">${Math.round(pct || 0)}%</span></span>`; };
-    const CAD = [[0, "Manual (no repeats)"], [360, "Every 6 hours"], [720, "Every 12 hours"], [1440, "Every 24 hours"], [2880, "Every 48 hours"], [10080, "Every 7 days"]];
+    const CAD = [[0, "Manual"], [360, "Every 6 h"], [720, "Every 12 h"], [1440, "Every day"], [2880, "Every 2 days"], [10080, "Every week"]];
     const rowHtml = (r) => {
       const st = STP[r.live] || STP.idle;
       const pct = r.job ? Math.round((r.job.overall || 0) * 100) : null;
@@ -2715,7 +2709,6 @@ const VIEWS = {
         <td class="pl-2 pr-5 py-3 text-right whitespace-nowrap">
           <button data-sc-run="${r.id}" class="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-accent text-white text-[12px] font-medium hover:bg-accent/90 transition-colors">${ph("play", "text-[12px]")}Run now</button>
           ${r.job ? `<button data-sc-cancel="${r.job.job_id}" class="ml-1.5 inline-flex items-center h-8 px-2.5 rounded-lg border border-crit/30 text-crit text-[12px] font-medium hover:bg-crit/10 transition-colors">Cancel</button>` : ""}
-          <a href="#assets?target=${r.id}" class="inline-flex items-center h-8 px-2.5 rounded-lg border border-border text-[12px] text-fg2 hover:border-borderStrong transition-colors ml-1.5">Assets</a>
           ${isAdmin_ ? `<button data-sc-del="${r.id}" class="ml-1.5 inline-grid place-items-center size-8 align-middle rounded-lg border border-border text-muted hover:text-crit hover:border-crit/40 transition-colors" title="Delete this seed and its scan configuration">${ph("trash", "text-[14px]")}</button>` : ""}
           ${r.job ? `<a href="#artifacts?job=${r.job.job_id}" class="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-border text-[12px] text-fg2 hover:border-borderStrong transition-colors ml-1.5" title="Commands this scan ran">${ph("scroll", "text-[12px]")}Artifacts</a>` : ""}</td></tr>`;
     };
@@ -2723,7 +2716,7 @@ const VIEWS = {
     const isAdmin_ = (typeof AUTH === "undefined") || !AUTH.user || AUTH.user.role === "admin";
     /* the scanner every scan of this seed runs on: pinned here, or the default ("this server" on a console with
        tools, the default / least-busy scanner on a remote-only console) */
-    const nodeSel = (r) => `<select data-sc-node="${r.id}" class="h-8 max-w-[170px] rounded-lg border border-border bg-white px-2 text-[12px] text-fg2 outline-none focus:border-borderStrong cursor-pointer" title="Where this seed is scanned">
+    const nodeSel = (r) => `<select data-sc-node="${r.id}" class="h-8 max-w-[120px] rounded-lg border border-border bg-white px-2 text-[12px] text-fg2 outline-none focus:border-borderStrong cursor-pointer" title="Where this seed is scanned">
       <option value="">${remoteOnly_ ? "Default scanner" : "This server"}</option>${(state.nodes || []).map((n) => `<option value="${n.id}" ${String(n.id) === String(r.scanner_id || "") ? "selected" : ""}>${esc(n.name)}${n.online ? "" : " (offline)"}</option>`).join("")}</select>`;
     const TRIG = { "manual": "Manual", "seed-added": "Seed added", "schedule": "Scheduled", "daily-delta": "Scheduled", "weekly-full": "Scheduled", "api": "API" };
     const kpi = (rows, n, label, tone, icon, tab) => `<button data-sc-tab="${tab}" class="card card-hover p-4 text-left block"><div class="flex items-center justify-between"><span class="text-[12px] text-muted">${label}</span>${ph(icon, "text-[16px] " + (tone || "text-muted"))}</div><div class="text-[26px] font-semibold tnum mt-1.5 ${tone || ""}">${fmt(n)}</div></button>`;
@@ -2739,11 +2732,11 @@ const VIEWS = {
             <select id="sc-profile" title="Scan profile for Run now / Scan all seeds (this run only). On-demand policy = the steps saved on Scan Policies." class="h-8 max-w-[190px] rounded-lg border border-border bg-white px-2 text-[12.5px] text-fg2 outline-none focus:border-borderStrong"></select>
             <select id="sc-node" title="Run the selected scan on this server or on a remote scanner" class="h-8 max-w-[190px] rounded-lg border border-border bg-white px-2 text-[12.5px] text-fg2 outline-none focus:border-borderStrong"></select>
             <button id="sc-run-all" class="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-accent text-white text-[12.5px] font-medium hover:bg-accent/90 transition-colors">${ph("crosshair", "text-[13px]")}Scan all seeds</button></div></div>
-        <div class="overflow-x-auto"><table class="text-[12.5px] min-w-[1080px] w-full"><thead><tr class="border-b border-border text-left text-muted">
+        <div class="overflow-x-auto"><table class="text-[12.5px] min-w-[860px] w-full"><thead><tr class="border-b border-border text-left text-muted">
           <th class="pl-5 pr-2 py-2.5 font-medium">Task / seed</th><th class="px-2 py-2.5 font-medium">State</th><th class="px-2 py-2.5 font-medium">Mode</th><th class="px-2 py-2.5 font-medium">Last scan</th><th class="px-2 py-2.5 font-medium">Repeat</th><th class="px-2 py-2.5 font-medium">Scanner</th><th class="pl-2 pr-5 py-2.5 font-medium text-right">Actions</th></tr></thead>
           <tbody id="sc-rows"></tbody></table></div></div>
       <div class="card p-5"><div class="text-[13.5px] font-medium mb-1">Recent runs</div><div class="text-[11.5px] text-muted mb-3">The last scans across every seed — pick a task above to drill into its assets.</div>
-        <div class="overflow-x-auto"><table class="text-[12.5px] min-w-[760px] w-full"><thead><tr class="border-b border-border text-left text-muted"><th class="pl-5 pr-2 py-2.5 font-medium">Scope</th><th class="px-2 py-2.5 font-medium">Type</th><th class="px-2 py-2.5 font-medium">Trigger</th><th class="px-2 py-2.5 font-medium">Started</th><th class="px-2 py-2.5 font-medium">Duration</th><th class="px-2 py-2.5 font-medium">Status</th><th class="pl-2 pr-5 py-2.5 font-medium">Results</th></tr></thead>
+        <div class="overflow-x-auto -mx-5"><table class="text-[12.5px] min-w-[760px] w-full"><thead><tr class="border-b border-border text-left text-muted"><th class="pl-5 pr-2 py-2.5 font-medium">Scope</th><th class="px-2 py-2.5 font-medium">Type</th><th class="px-2 py-2.5 font-medium">Trigger</th><th class="px-2 py-2.5 font-medium">Started</th><th class="px-2 py-2.5 font-medium">Duration</th><th class="px-2 py-2.5 font-medium">Status</th><th class="pl-2 pr-5 py-2.5 font-medium">Results</th></tr></thead>
           <tbody id="sc-hist"></tbody></table></div></div>
     </div>`;
     const paint = () => {
@@ -2927,13 +2920,16 @@ const VIEWS = {
       return `<span class="text-muted">probed ${plural(want.size, "port")}:</span> ${fromDisc.length ? `<b class="text-fg">${fromDisc.join(", ")}</b> from the discovery sweep` : "none from the discovery sweep"}${want.size - fromDisc.length ? ` + ${want.size - fromDisc.length} major / passive / previously-open ports` : ""}`;
     };
 
+    const inTime = (r) => { const [lo, hi] = state.artTime.split("-"), t = (r.duration_ms || 0) / 1000; return t >= +lo && (!hi || t < +hi); };
     const visible = () => cache.rows.filter((r) => (!state.artStage || stageOf(r) === state.artStage)
       && (!state.artHost || hostOf(r) === state.artHost)
       && (!state.artTool || String(r.tool || "") === state.artTool)
+      && (!state.artFound || (state.artFound === "yes") === ((result(r) || {}).n > 0))
+      && (!state.artTime || inTime(r))
       && (!state.artStatus || (state.artStatus === "bad" ? bad(r) : state.artStatus === "slow" ? !!r.timed_out : !bad(r)))
       && (!state.artQ || `${r.tool || ""} ${r.command || ""} ${r.output || ""} ${r.ip || ""}`.toLowerCase().includes(state.artQ.toLowerCase())));
     const keyOf = (r) => String(r.id ?? cache.rows.indexOf(r));
-    const filtersActive = () => !!(state.artQ || state.artStage || state.artStatus || state.artHost || state.artTool);
+    const filtersActive = () => !!(state.artQ || state.artStage || state.artStatus || state.artHost || state.artTool || state.artFound || state.artTime);
 
     const detail = (r) => {
       const p = DOC.parse(r.command);
@@ -3066,10 +3062,12 @@ const VIEWS = {
         <div class="mt-2 flex flex-wrap gap-3 text-[11px] text-muted">${[["#2f6bed", "ok"], ["#d99a1e", "hit its time limit"], ["#d9534f", "failed"], ["#9aa1ab", "cancelled"]].map(([c, l]) => `<span class="inline-flex items-center gap-1.5"><span class="size-2.5 rounded-sm" style="background:${c}"></span>${l}</span>`).join("")}</div></div>`;
     };
     /* tool, target and result: the shared filter bar over the loaded commands */
-    const artOpts = () => { const F = { tool: "artTool", host: "artHost", result: "artStatus" }, n = visible().length;
+    const artOpts = () => { const F = { tool: "artTool", host: "artHost", result: "artStatus", found: "artFound", time: "artTime" }, n = visible().length;
       return { defs: { tool: { label: "Tool", icon: "wrench", single: true, options: TU.count(cache.rows.map((r) => r.tool)) }, host: { label: "Target", icon: "crosshair", single: true, options: TU.count(cache.rows.map(hostOf)) },
+          found: { label: "What it found", icon: "magnifying-glass", single: true, options: [{ value: "yes", label: "Something found" }, { value: "no", label: "Nothing found" }] },
+          time: { label: "Time", icon: "clock", single: true, options: [{ value: "0-5", label: "Under 5 s" }, { value: "5-30", label: "5–30 s" }, { value: "30-120", label: "30 s – 2 min" }, { value: "120-", label: "Over 2 min" }] },
           result: { label: "Result", icon: "circle-half", single: true, options: [{ value: "ok", label: "Succeeded" }, { value: "bad", label: "Failed" }, { value: "slow", label: "Timed out" }] } },
-        keys: ["tool", "host", "result"], get: (k) => (state[F[k]] ? [state[F[k]]] : []), set: (k, vals) => { state[F[k]] = vals[0] || ""; paint(); },
+        keys: ["tool", "host", "result", "found", "time"], lead: ["tool", "host", "result"], get: (k) => (state[F[k]] ? [state[F[k]]] : []), set: (k, vals) => { state[F[k]] = vals[0] || ""; paint(); },
         total: n, totalAll: cache.rows.length, noun: "commands", any: filtersActive(), clearAll: clearFilters }; };
     const paint = () => {
       const tl = $("#art-timeline", v), tw = $("#art-tablewrap", v), sl = $("#art-slow", v);
@@ -3077,16 +3075,17 @@ const VIEWS = {
       if (tl && state.artView === "timeline") tl.innerHTML = timelineHtml();
       if (sl) sl.innerHTML = slowest();
       EX.facetBar($("#art-filters", v), artOpts());
+      const at = $("#art-table", v); if (at) at.onclick = (e) => { const b = e.target.closest("[data-artf]"); if (b) { e.stopPropagation(); EX.openFacet(b, b.dataset.artf, artOpts()); } };
       v.querySelectorAll("[data-agroup]").forEach((x) => { const on = x.dataset.agroup === state.artGroup; x.classList.toggle("bg-white", on); x.classList.toggle("text-fg", on); x.classList.toggle("shadow-sm", on); x.classList.toggle("text-muted", !on); });
       v.querySelectorAll("[data-aview]").forEach((x) => { const on = x.dataset.aview === state.artView; x.classList.toggle("bg-white", on); x.classList.toggle("text-fg", on); x.classList.toggle("shadow-sm", on); x.classList.toggle("text-muted", !on); });
       const t = $("#art-table", v); if (t) t.innerHTML = `<colgroup><col style="width:170px"><col style="width:190px"><col><col style="width:80px"><col style="width:110px"></colgroup>
-        <thead><tr class="border-b border-border text-left text-[11.5px] text-muted bg-[#fafbfc]"><th class="pl-4 py-2.5 font-medium">Tool</th><th class="px-2 py-2.5 font-medium">Target</th><th class="px-2 py-2.5 font-medium">What it found</th><th class="px-2 py-2.5 font-medium text-right">Time</th><th class="pl-2 pr-4 py-2.5 font-medium text-right">Status</th></tr></thead>${tableHtml()}`;
+        <thead><tr class="border-b border-border text-left text-[11.5px] text-muted bg-[#fafbfc]"><th class="pl-4 py-2.5 font-medium">Tool${TU.funnel(`data-artf="tool"`, artOpts().get("tool").length > 0, "Tool")}</th><th class="px-2 py-2.5 font-medium">Target${TU.funnel(`data-artf="host"`, artOpts().get("host").length > 0, "Target")}</th><th class="px-2 py-2.5 font-medium">What it found${TU.funnel(`data-artf="found"`, artOpts().get("found").length > 0, "What it found")}</th><th class="px-2 py-2.5 font-medium text-right">Time${TU.funnel(`data-artf="time"`, artOpts().get("time").length > 0, "Time")}</th><th class="pl-2 pr-4 py-2.5 font-medium text-right">Status${TU.funnel(`data-artf="result"`, artOpts().get("result").length > 0, "Status")}</th></tr></thead>${tableHtml()}`;
       const c = $("#art-stages", v); if (c) c.innerHTML = stageChips();
       const s = $("#art-sum", v); if (s) s.innerHTML = summary();
       bindRows();
     };
     const clearFilters = () => {
-      state.artQ = ""; state.artStage = ""; state.artStatus = ""; state.artHost = ""; state.artTool = "";
+      state.artQ = ""; state.artStage = ""; state.artStatus = ""; state.artHost = ""; state.artTool = ""; state.artFound = ""; state.artTime = "";
       const q = $("#art-q", v); if (q) q.value = "";
       paint();
     };
@@ -3444,7 +3443,7 @@ const VIEWS = {
     const DEF = { q: "", status: ["open"], severity: [], evidence: "active", engines: [], category: [], exploit: [], cve: "", cvss: "", asset: "", first: "", last: "", cveid: "", page: 1 };
     // the URL is the source of truth (explorer.js writes every filter back to #vulns?…), so a shared link, a reload or
     // the back button lands on exactly the same slice
-    const VFACETS = ["port", "service", "asn", "country", "target", "web", "cert"];
+    const VFACETS = ["name", "port", "service", "asn", "country", "target", "web", "cert"];
     const F = state.f_vulns = Object.assign({}, DEF, { ex: {}, sort: "", dir: "" });
     // honour deep-link filters, e.g. #vulns?kev=1 or #vulns?severity=critical|high, so redirects land pre-filtered
     const _rqv = state.routeQuery || {};
@@ -3490,7 +3489,7 @@ const VIEWS = {
         <button id="v-bulk-clear" class="ml-auto h-8 px-2.5 text-[12.5px] text-muted hover:text-fg">Clear selection</button></div>
       <div class="card overflow-hidden"><div class="overflow-x-auto"><table data-colkey="vulns-v4" data-native-filters="1" class="vuln-table w-full min-w-[1240px] table-fixed text-[13px]"><thead><tr class="border-b border-border bg-[#fafbfc] text-left">
         <th style="width:4%" class="pl-4 pr-1 py-3"><input id="v-all" type="checkbox" class="size-4 accent-[#2b4bf2]"/></th>
-        ${th("Severity", "severity", "pl-2 pr-2", "width:8%")}${th("CVE", "cve", "px-2", "width:11.5%")}${th("Finding", "", "px-2")}${th("Asset", "asset", "px-2", "width:13%")}
+        ${th("Severity", "severity", "pl-2 pr-2", "width:8%")}${th("CVE", "cve", "px-2", "width:11.5%")}${th("Finding", "name", "px-2")}${th("Asset", "asset", "px-2", "width:13%")}
         ${th("Exploit", "exploit", "px-2", "width:7.5%")}${th("Tags", "category", "px-2", "width:8%")}${th("First seen", "first", "px-2", "width:8%")}${th("Last seen", "last", "px-2", "width:8%")}
         ${th("Source", "source", "px-2", "width:7.5%")}${th("Status", "status", "pl-2 pr-5", "width:9%")}</tr></thead><tbody id="v-body"></tbody></table></div>
         <div id="v-pager" class="flex items-center justify-between gap-3 px-5 py-3 border-t border-border text-[12.5px] text-muted"></div></div></div>`;
@@ -3528,7 +3527,7 @@ const VIEWS = {
       total: d.total, totalAll: d.total_all, noun: `${F.status.length === 1 ? (F.status[0] === "open" ? "open " : F.status[0] === "fixed" ? "fixed " : "") : ""}findings`,
       clearAll: () => { Object.assign(F, { ...DEF, evidence: F.evidence, status: ["open"], severity: [], engines: [], category: [], exploit: [], ex: {}, q: F.q }); refresh(); } }; };
     $("#v-csv").onclick = () => EX.download(`/explore/findings?${EX.qs({ ...vApi(vParams()), format: "csv" })}`, `${fmt((vLast && vLast.total) || 0)} findings`);
-    const isOn = (key) => ({ severity: F.severity.length, cve: F.cve || F.cvss || F.cveid, finding: false, asset: F.asset, exploit: F.exploit.length, category: F.category.length,
+    const isOn = (key) => ({ severity: F.severity.length, cve: F.cve || F.cvss || F.cveid, name: (F.ex.name || []).length, asset: F.asset, exploit: F.exploit.length, category: F.category.length,
       first: F.first, last: F.last, source: F.engines.length, status: !(F.status.length === 1 && F.status[0] === "open") })[key];
     const paintHeads = () => v.querySelectorAll("[data-vfh]").forEach((sp) => { sp.innerHTML = fbtn(sp.dataset.vfh, !!isOn(sp.dataset.vfh)); });
     let vSeq = 0;
@@ -3806,10 +3805,10 @@ const VIEWS = {
     // Server mode over /explore/hosts: search, column filters, facets, sort, paging and CSV run in SQLite over every
     // host (explorer.js keeps them in the URL). The seed-scope deep links (ips / domain / target / cidr / new30) pass through.
     const ipsFetch = EX.qfetch({ v, route: "qips", key: "qips", path: "/explore/hosts", heads: QIP_HEADS, noun: "IP addresses",
-      colParams: { "IP Address": "ips", "IP Version": "ipver", "Owner / Organization": "org", "Public?": "public", "Tags": "tag", "ASN": "asn", "Operating System": "os", "Network": "netname", "Attribution": "attribution" },
+      colParams: { "IP Address": "ips", "IP Version": "ipver", "Owner / Organization": "org", "Public?": "public", "VirusTotal": "vt", "Cloud Provider": "cloud", "Tags": "tag", "ASN": "asn", "Operating System": "os", "Network": "netname", "Attribution": "attribution" },
       sortMap: { 0: "ip", 2: "netname", 3: "asn", 4: "org", 5: "os_guess", 9: "attribution" },
-      facets: ["port", "service", "severity", "ips", "risk_band", "kev", "asn", "netname", "org", "country", "target", "os", "ipver", "public", "web", "cert", "attribution", "tag", "seen_days"],
-      scope: ["domain", "cidr", "new30", "watched", "vt", "critical"] });
+      facets: ["port", "service", "severity", "ips", "risk_band", "kev", "asn", "netname", "org", "country", "target", "os", "ipver", "public", "cloud", "vt", "web", "cert", "attribution", "tag", "seen_days"],
+      scope: ["domain", "cidr", "new30", "watched", "critical"] });
     v = ipsFetch.host;
     await qpage(v, "qips", "All IP Addresses", "IPADDRESS", QIP_HEADS, "IP Address",
       ipsFetch,
@@ -3837,9 +3836,9 @@ const VIEWS = {
     // exported in SQLite (explorer.js keeps the filters in the URL, so #qservices?port=3389 links straight to RDP).
     const SVC_HEADS = ["IP Address", "ASN", "Port Number", "Protocol", "Hostname", "Service Name", "Product / Version", "Response", "Risk", "First Seen", "Last Seen"];
     const svcFetch = EX.qfetch({ v, route: "qservices", key: "qsvc", path: "/explore/services", heads: SVC_HEADS, noun: "services",
-      colParams: { "Port Number": "port", "Protocol": "proto", "ASN": "asn", "Service Name": "service", "Product / Version": "product" },
+      colParams: { "IP Address": "ips", "Hostname": "hostname", "Response": "response", "Risk": "risk_band", "First Seen": "first_days", "Last Seen": "seen_days", "Port Number": "port", "Protocol": "proto", "ASN": "asn", "Service Name": "service", "Product / Version": "product" },
       sortMap: { 0: "ip", 1: "asn", 2: "port", 3: "proto", 4: "hostname", 5: "service", 6: "product", 8: "risk", 9: "first_seen", 10: "last_seen" },
-      facets: ["severity", "kev", "port", "service", "product", "asn", "country", "target", "web", "cert"], extraFacets: ["proto"],
+      facets: ["port", "service", "severity", "ips", "hostname", "product", "proto", "risk_band", "kev", "asn", "country", "target", "response", "web", "cert", "first_days", "seen_days"],
       scope: ["state", "ip", "risky", "new", "evidence"] });
     const host_ = svcFetch.host;
     await qpage(host_, "qsvc", "All Network Services", "NETWORKSERVICE", SVC_HEADS, "Port Number",
@@ -4672,7 +4671,7 @@ window.addEventListener("hashchange", () => { document.querySelectorAll(".easm-d
 // the first paint waits for every view script below this one: a fast sign-in check used to draw "Page not found" for a
 // page whose script had not loaded yet
 const bootPaint = () => { shell(); parseHash(); render(); };
-const whenLoaded = (fn) => (document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", fn, { once: true }) : fn());
+const whenLoaded = (fn) => new Promise((ok) => { const go = () => { fn(); ok(); }; if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", go, { once: true }); else go(); });
 if (typeof authBoot === "function") authBoot(() => whenLoaded(bootPaint)); else whenLoaded(bootPaint);
 
 /* the running build, beside the product name: makes a stale image obvious */

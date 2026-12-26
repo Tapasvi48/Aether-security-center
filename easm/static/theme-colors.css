@@ -263,7 +263,6 @@ html.dark .hover\:text-crit:hover { color: rgb(var(--c-crit) / 1); }
 html.dark .group:hover .group-hover\:text-fg,
 html.dark .hover\:text-fg:hover { color: rgb(var(--c-fg) / 1); }
 html.dark .hover\:text-fg2:hover { color: rgb(var(--c-fg2) / 1); }
-html.dark .hover\:text-serious:hover { color: rgb(var(--c-serious) / 1); }
 html .text-\[\#7dd3fc\] { color: #10759a; }
 html .text-\[\#1e7f4f\] { color: #197c4c; }
 html .text-\[\#2f6bed\] { color: #2661e3; }
@@ -511,8 +510,6 @@ html.dark [style*=";color: #77828f"],
 html.dark [style*=";color:#77828f"],
 html.dark [style^="color: #77828f"],
 html.dark [style^="color:#77828f"] { color: #8b95a0 !important; }
-html.dark [style*=";color:#1f5bd8"],
-html.dark [style^="color:#1f5bd8"] { color: #8bb1f8 !important; }
 html.dark [style*=";color:#3156b5"],
 html.dark [style^="color:#3156b5"] { color: #8db0fa !important; }
 html.dark [style*=";color: #2563eb"],
@@ -621,8 +618,6 @@ html.dark [style*=";color: #17181c"],
 html.dark [style*=";color:#17181c"],
 html.dark [style^="color: #17181c"],
 html.dark [style^="color:#17181c"] { color: #e1e6ee !important; }
-html.dark [style*=";color:#965800"],
-html.dark [style^="color:#965800"] { color: #e4a15d !important; }
 html.dark [style*=";color:#9a5b00"],
 html.dark [style^="color:#9a5b00"] { color: #e5a15a !important; }
 html.dark [style*=";color:#7aa5ff"],
@@ -633,8 +628,6 @@ html.dark [style*=";color:#0d1017"],
 html.dark [style^="color:#0d1017"] { color: #e9eef8 !important; }
 html.dark [style*=";color:#8c3a1b"],
 html.dark [style^="color:#8c3a1b"] { color: #f29676 !important; }
-html.dark [style*=";color:#b43c0a"],
-html.dark [style^="color:#b43c0a"] { color: #f89271 !important; }
 html.dark [style*=";color:#c2410c"],
 html.dark [style^="color:#c2410c"] { color: #f9987a !important; }
 html.dark [style*=";color:#d9534f"],
@@ -646,9 +639,7 @@ html.dark [style*=";color:#b3261e"],
 html.dark [style^="color: #b3261e"],
 html.dark [style^="color:#b3261e"] { color: #fc8d7e !important; }
 html.dark [style*=";color:#b91c1c"],
-html.dark [style*=";color:#c81e1e"],
-html.dark [style^="color:#b91c1c"],
-html.dark [style^="color:#c81e1e"] { color: #fc8d80 !important; }
+html.dark [style^="color:#b91c1c"] { color: #fc8d80 !important; }
 html.dark [style*=";color: #dc2626"],
 html.dark [style*=";color:#dc2626"],
 html.dark [style^="color: #dc2626"],
