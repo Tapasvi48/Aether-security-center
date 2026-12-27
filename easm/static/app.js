@@ -352,7 +352,7 @@ const riskDot = (r) => `<span class="inline-block size-2 rounded-full ${r >= 80 
 const riskPill = (r) => `<span class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11.5px] font-medium tnum ${r >= 80 ? "bg-crit/12 text-crit" : r >= 40 ? "bg-warn/12 text-warn" : "bg-good/12 text-good"}">${riskDot(r)}${r}</span>`;
 const emptyRow = (cols, msg, cta) => `<tr><td colspan="${cols}" class="px-4 py-14 text-center"><div class="flex flex-col items-center gap-2.5">
   <span class="grid place-items-center size-10 rounded-xl bg-surface2 border border-border text-muted">${ph("tray", "text-[20px]")}</span>
-  <div class="text-fg2 text-[13.5px]">${esc(msg)}</div>${cta ? `<a href="${cta[1]}" class="text-accent text-[12.5px] font-medium hover:underline">${esc(cta[0])}</a>` : ""}</div></td></tr>`;
+  <div class="text-fg2 text-[13.5px] max-w-[520px]">${esc(msg)}</div>${cta ? `<a href="${cta[1]}" class="text-accent text-[12.5px] font-medium hover:underline">${esc(cta[0])}</a>` : ""}</div></td></tr>`;
 const ipLink = (ip, extra = "") => `<a href="#" data-host="${esc(ip)}" class="font-mono text-[12.5px] text-fg hover:text-accent transition-colors">${esc(ip)}</a>${extra}`;
 
 /* routes: id, label, group, icon, subtitle, action?, tag? — sidebar is split into two clearly-labelled sections: Rapid7 Surface Command features (group "__r7__" band) and FireCompass features (group "FireCompass" band). */
@@ -2541,10 +2541,19 @@ if (!window.__colResize) {
   }, true);
 }
 
+// columns a list opens without, so the ones that matter fit the page; all of them are one click away under Columns
+const QP_EXTRA = {
+  qips: ["IP Version", "VirusTotal", "Public?", "Cloud Provider"],
+  qdoms: ["Registrar", "Organization"],
+  qsvc: ["ASN", "Hostname", "Response", "First Seen"],
+  qids: ["Type", "Target", "First Seen"],
+  qcerts: ["Common Name", "Key Size", "Signature Algorithm", "Protocol", "Testing Status", "Severity", "First Discovered"],
+};
 async function qpage(v, key, title, wfType, heads, sortCol, fetch_, rowHtml, emptyMsg) {
   if (viewStale(v)) return;   // the caller awaited data; a newer route may already own #view
   const plainHeads = heads.map((h) => String(h).replace(/<[^>]*>/g, "").trim());
   const st = state[key] = Object.assign({ q: "", page: 1, size: 25, sort: null, hidden: {}, colFilters: {} }, state[key] || {});
+  if (!st.colsSet) { st.colsSet = true; st.hidden = Object.fromEntries((QP_EXTRA[key] || []).map((h) => [h, true])); }
   if (!st.hidden) st.hidden = {};
   if (!st.colFilters) st.colFilters = {};
   document.querySelectorAll("#qs-bulk").forEach((b) => b.remove());
@@ -3487,7 +3496,7 @@ const VIEWS = {
         <button data-bulk="fixed" class="h-8 px-3 rounded-lg border border-good/30 bg-good/10 text-[12.5px] text-good hover:bg-good/20">Fixed</button>
         <button data-bulk="open" class="h-8 px-3 rounded-lg border border-border bg-surface text-[12.5px] text-fg2 hover:border-borderStrong">Reopen</button>
         <button id="v-bulk-clear" class="ml-auto h-8 px-2.5 text-[12.5px] text-muted hover:text-fg">Clear selection</button></div>
-      <div class="card overflow-hidden"><div class="overflow-x-auto"><table data-colkey="vulns-v4" data-native-filters="1" class="vuln-table w-full min-w-[1240px] table-fixed text-[13px]"><thead><tr class="border-b border-border bg-[#fafbfc] text-left">
+      <div class="card overflow-hidden"><div class="overflow-x-auto"><table data-colkey="vulns-v4" data-native-filters="1" class="vuln-table w-full min-w-[960px] table-fixed text-[13px]"><thead><tr class="border-b border-border bg-[#fafbfc] text-left">
         <th style="width:4%" class="pl-4 pr-1 py-3"><input id="v-all" type="checkbox" class="size-4 accent-[#2b4bf2]"/></th>
         ${th("Severity", "severity", "pl-2 pr-2", "width:8%")}${th("CVE", "cve", "px-2", "width:11.5%")}${th("Finding", "name", "px-2")}${th("Asset", "asset", "px-2", "width:13%")}
         ${th("Exploit", "exploit", "px-2", "width:7.5%")}${th("Tags", "category", "px-2", "width:8%")}${th("First seen", "first", "px-2", "width:8%")}${th("Last seen", "last", "px-2", "width:8%")}
@@ -3810,8 +3819,6 @@ const VIEWS = {
       facets: ["port", "service", "severity", "ips", "risk_band", "kev", "asn", "netname", "org", "country", "target", "os", "ipver", "public", "cloud", "vt", "web", "cert", "attribution", "tag", "seen_days"],
       scope: ["domain", "cidr", "new30", "watched", "critical"] });
     v = ipsFetch.host;
-    // open with the columns that fit; the rest are one click away under Columns
-    if (!state.qips.colsSet) { state.qips.colsSet = true; state.qips.hidden = { "IP Version": true, "VirusTotal": true, "Public?": true, "Cloud Provider": true }; }
     await qpage(v, "qips", "All IP Addresses", "IPADDRESS", QIP_HEADS, "IP Address",
       ipsFetch,
       (r) => { const cp = cloudOf(r.org || r.asn_holder); const pub = isPublicIp(r.ip); const attr = r.attribution || "unverified"; const own = r.org || r.asn_holder || "—"; return `<tr class="border-b border-border/50 last:border-0 hover:bg-surface2/40">
@@ -4436,7 +4443,7 @@ const VIEWS = {
             <td class="px-2 py-3 text-fg2 tnum whitespace-nowrap">${n.running ? `<span class="text-accent">${n.running} running</span>` : ""}${n.running && n.queued ? " · " : ""}${n.queued ? `${n.queued} queued` : ""}${!n.running && !n.queued ? `${fmt(n.finished || 0)} finished` : ""}</td>
             <td class="px-2 py-3 text-muted font-mono text-[11.5px]">${esc(n.token_hint || "—")}</td>
             <td class="pl-2 pr-5 py-3 text-right whitespace-nowrap">${isAdmin ? `<button data-default="${n.id}" class="inline-grid place-items-center size-8 rounded-md border border-border mr-1 ${String(n.id) === pinned ? "text-accent border-accent/40" : "text-muted hover:text-accent hover:border-accent/40"}" title="${String(n.id) === pinned ? "Default scanner — click to let scans go to the least busy one" : "Make this the default scanner"}">${ph(String(n.id) === pinned ? "star-fill" : "star", "text-[14px]")}</button><button data-rotate="${n.id}" class="inline-grid place-items-center size-8 rounded-md border border-border text-muted hover:text-accent hover:border-accent/40 mr-1" title="Rotate token (the old token stops working)">${ph("key", "text-[14px]")}</button><button data-del="${n.id}" class="inline-grid place-items-center size-8 rounded-md border border-border text-muted hover:text-crit hover:border-crit/40" title="Delete scanner">${ph("trash", "text-[14px]")}</button>` : `<span class="text-muted">—</span>`}</td></tr>`).join("")
-            : `<tr><td colspan="7" class="px-5 py-14 text-center"><div class="flex flex-col items-center gap-2.5"><span class="grid place-items-center size-10 rounded-xl bg-surface2 border border-border text-muted">${ph("hard-drives", "text-[20px]")}</span><div class="text-fg2 text-[13.5px]">No remote scanners yet.</div><div class="text-[12px] text-muted">Add one to run scans from another machine — the console keeps the inventory and alerts.</div>${isAdmin ? `<button data-add class="mt-1 inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-accent text-white text-[12.5px] font-medium">${ph("plus", "text-[14px]")}Add scanner</button>` : ""}</div></td></tr>`}</tbody></table></div></div>
+            : `<tr><td colspan="7" class="px-5 py-14 text-center"><div class="flex flex-col items-center gap-2.5"><span class="grid place-items-center size-10 rounded-xl bg-surface2 border border-border text-muted">${ph("hard-drives", "text-[20px]")}</span><div class="text-fg2 text-[13.5px] max-w-[520px]">No remote scanners yet.</div><div class="text-[12px] text-muted">Add one to run scans from another machine — the console keeps the inventory and alerts.</div>${isAdmin ? `<button data-add class="mt-1 inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-accent text-white text-[12.5px] font-medium">${ph("plus", "text-[14px]")}Add scanner</button>` : ""}</div></td></tr>`}</tbody></table></div></div>
       <div class="card p-5"><div class="text-[13px] font-medium mb-1">How it works</div>
         <div class="grid md:grid-cols-3 gap-3 mt-3 text-[12px] text-fg2">
           <div class="rounded-xl border border-border bg-surface2/40 p-3"><div class="font-medium mb-1">1 · Deploy</div>Run the Docker command on a host that can reach your seeds. The worker keeps a local DB and never writes to this console's database.</div>
