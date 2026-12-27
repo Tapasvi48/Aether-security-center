@@ -179,6 +179,10 @@ CREATE TABLE IF NOT EXISTS alert_delivery (
 CREATE TABLE IF NOT EXISTS subdomains (
   target_id INTEGER, host TEXT, ips TEXT, source TEXT, first_seen TEXT, last_seen TEXT, PRIMARY KEY (target_id, host));
 
+-- who owns an address a name points at (registry + routing), for addresses that are not scanned hosts (ui_domains.py)
+CREATE TABLE IF NOT EXISTS ip_owner (
+  ip TEXT PRIMARY KEY, asn TEXT, asn_holder TEXT, netname TEXT, org TEXT, country TEXT, whois TEXT, looked_at TEXT, error TEXT);
+
 -- DNS records (A / AAAA / CNAME / MX / TXT / NS) resolved for domain targets and their sub-domains
 CREATE TABLE IF NOT EXISTS dns_records (
   target_id INTEGER, host TEXT, type TEXT, value TEXT, first_seen TEXT, last_seen TEXT,
@@ -698,7 +702,7 @@ def init_db(recover=True):
             c.execute(f"ALTER TABLE hosts ADD COLUMN {col} {decl}")
     if "full_sweep_at" not in hcols:  # last all-port (1-65,535) sweep that covered this host; a newcomer gets one
         c.execute("ALTER TABLE hosts ADD COLUMN full_sweep_at TEXT")
-    if "attribution" not in hcols:  # discovery attribution review: unverified | owned | third-party | out-of-scope
+    if "attribution" not in hcols:  # discovery attribution review: one of OWNERSHIP
         c.execute("ALTER TABLE hosts ADD COLUMN attribution TEXT DEFAULT 'unverified'")
     if "whois" not in hcols:  # full RDAP/whois + BGP record per host, stored as JSON at identity time
         c.execute("ALTER TABLE hosts ADD COLUMN whois TEXT")
@@ -718,6 +722,8 @@ def init_db(recover=True):
     sdcols = {r[1] for r in c.execute("PRAGMA table_info(subdomains)")}
     if "attribution" not in sdcols:
         c.execute("ALTER TABLE subdomains ADD COLUMN attribution TEXT DEFAULT 'unverified'")
+    if "tags" not in sdcols:  # user-assigned tags (comma separated), like hosts.tags; a re-scan never touches them
+        c.execute("ALTER TABLE subdomains ADD COLUMN tags TEXT DEFAULT ''")
     acols = {r[1] for r in c.execute("PRAGMA table_info(alerts)")}
     if "remark" not in acols:
         c.execute("ALTER TABLE alerts ADD COLUMN remark TEXT")
@@ -981,7 +987,7 @@ def parse_scope(value):
                 return None, [], 0
             return "range", (a, b), int(b) - int(a) + 1
         except ValueError:
-            return None, [], 0
+            pass   # not a range: a host name may hold a "-" and an address ("static-003.192.0.2.10.isp.example")
     try:
         ipaddress.ip_address(v)
         return "ip", [v], 1
@@ -992,6 +998,12 @@ def parse_scope(value):
     if re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", v, re.I):
         return "host", [v], 1
     return None, [], 0
+
+
+# ownership values of a host or name (the `attribution` columns). NOT_OURS: kept in the lists, never scanned.
+OWNERSHIP = ("unverified", "owned", "third-party", "customer", "out-of-scope")
+NOT_OURS = ("third-party", "customer", "out-of-scope")
+NOT_OURS_SQL = "('third-party','customer','out-of-scope')"
 
 
 def seed_span(value):

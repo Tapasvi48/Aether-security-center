@@ -571,7 +571,8 @@ def ingest(job, payload, cancelled=False):
                                    h.get("country") or "", h.get("org") or "", _iso(), h["ip"]))
 
     if payload.get("subdomains"):
-        scanner._store_subdomains(tid, [{**s, "ips": [x for x in str(s.get("ips") or "").split(",") if x]}
+        # with DNS records in the result the scanner looked every name up: a name without an address does not resolve
+        scanner._store_subdomains(tid, [{**s, "resolved": bool(payload.get("dns_records")), "ips": [x for x in str(s.get("ips") or "").split(",") if x]}
                                          for s in payload["subdomains"]], sid)
     if payload.get("dns_records"):
         scanner._store_dns(tid, payload["dns_records"])
@@ -637,6 +638,9 @@ def ingest(job, payload, cancelled=False):
         except Exception:  # noqa: BLE001 - an unknown profile must not undo a stored result: no registry lookups then
             ident = False
         attribution.schedule([tid], sid, lookup=ident)
+        if ident:
+            from . import ui_domains
+            ui_domains.schedule_owners()   # who owns the addresses of the names this scan found, in the background
     return {"status": state, "hosts": total_up, "ports": total_ports, "vulns": total_vulns, "vulns_all": vt_scan["all"],
             "changes": total_changes, "ingested": applied, "errors": errors[:10]}
 

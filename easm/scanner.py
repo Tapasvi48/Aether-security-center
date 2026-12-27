@@ -1150,7 +1150,7 @@ def skipped_port_set(targets):
     return out
 
 
-def _run_nuclei(ip, ports, phase, cancel_event=None, extra_urls=None, status=None, s=None):
+def _run_nuclei(ip, ports, phase, cancel_event=None, extra_urls=None, status=None, s=None, names=()):
     """Non-intrusive nuclei templates, in two passes per host. Returns vuln dicts.
 
       web pass      the host's web services (same rule as the web / TLS stage, so HTTPS is https://) + crawled pages
@@ -1159,6 +1159,7 @@ def _run_nuclei(ip, ports, phase, cancel_event=None, extra_urls=None, status=Non
                     templates sent thousands of requests that could never match and got the port marked
                     "unresponsive" — after which the checks that DO apply to it were skipped too.
 
+    `names`: host names (verified to resolve to `ip`) the web services are asked for by name instead of by address.
     `status` (a dict) receives how the run ended: "ok", "partial" (nuclei skipped targets), "skipped" (not installed /
     no templates / nothing to test), "timeout" or "error" — the worse of the two passes."""
     st = status if status is not None else {}
@@ -1178,14 +1179,14 @@ def _run_nuclei(ip, ports, phase, cancel_event=None, extra_urls=None, status=Non
     mine = [p for p in ports if not (p.get("source") and _port_state(p.get("source")) == "claimed")]   # claims: not ours to probe
     web = enrich.web_targets(mine)
     web_ports = {n for n, _ in web}
-    urls = [f"{sch}://{ip}:{n}" for n, sch in web]
+    urls = [f"{sch}://{h}:{n}" for h in (names or [ip]) for n, sch in web]
     if extra_urls and urls and str((s or {}).get("nuclei_crawled_urls", "0")) == "1":
         # scope guard: crawled URLs that point at another host are dropped, never scanned. Each crawled URL is a
         # whole extra nuclei target (every template again), so static assets are dropped and the rest capped.
         # Off by default (`nuclei_crawled_urls`): with 25 crawled pages one host's web pass ran every template 26
         # times and reached its time limit — the "nuclei runs 8 minutes, then times out" case. Nearly every template
         # requests its own path from the site root, so a crawled page adds the same requests again, not new checks.
-        urls += nuclei_crawl_targets(_same_host_urls(ip, [u for u in extra_urls if str(u).lower().startswith("http")]))
+        urls += nuclei_crawl_targets(_same_host_urls(ip, [u for u in extra_urls if str(u).lower().startswith("http")], names))
     urls = list(dict.fromkeys(urls))[:1500]
     net = [f"{ip}:{p['port']}" for p in mine if p.get("proto", "tcp") == "tcp" and p.get("port") and p["port"] not in web_ports]
     net = list(dict.fromkeys(net))
@@ -3364,10 +3365,27 @@ class _PhaseJob(dict):
 # ------------------------------------------------------------------ scope guard: what active engines may touch
 
 
+def addresses_not_ours():
+    """Addresses that only names marked third-party / customer / out-of-scope point at. An address that one of our own
+    names shares, that is marked owned, or that a seed names itself stays in scope."""
+    from .attribution import split_ips as split
+    out = {ip for r in db.rows(f"SELECT ips FROM subdomains WHERE attribution IN {db.NOT_OURS_SQL}") for ip in split(r["ips"])}
+    if not out:
+        return []
+    for r in db.rows(f"SELECT ips FROM subdomains WHERE COALESCE(attribution,'') NOT IN {db.NOT_OURS_SQL} AND COALESCE(ips,'')<>''"):
+        out.difference_update(split(r["ips"]))
+    out.difference_update(r["ip"] for r in db.rows("SELECT ip FROM hosts WHERE attribution='owned'"))
+    out.difference_update(str(r["value"]).strip() for r in db.rows("SELECT value FROM targets"))
+    out.difference_update(r["value"] for r in db.rows(
+        "SELECT d.value FROM dns_records d JOIN targets t ON LOWER(TRIM(t.value))=d.host WHERE d.type IN ('A','AAAA')"))
+    return sorted(out)
+
+
 class Exclusions:
     """Addresses no active engine may send packets to, whatever the seed says:
       * the `scan_exclusions` setting (IPs, CIDRs, a-b ranges — e.g. a partner's block inside your announced range),
-      * hosts an analyst attributed as `out-of-scope` or `third-party` in discovery-attribution review.
+      * hosts an analyst marked third-party, customer or out-of-scope (db.NOT_OURS),
+      * addresses whose names are all marked that way (a customer's reverse-DNS name in a provider's list).
     Passive lookups (internet databases) are unaffected — they never touch the host."""
 
     def __init__(self, settings=None, attributed=None):
@@ -3388,8 +3406,8 @@ class Exclusions:
                 self.raw.append(tok)
         if attributed is None:
             try:
-                attributed = [r["ip"] for r in db.rows(
-                    "SELECT ip FROM hosts WHERE attribution IN ('out-of-scope','third-party')")]
+                attributed = [r["ip"] for r in db.rows(f"SELECT ip FROM hosts WHERE attribution IN {db.NOT_OURS_SQL}")]
+                attributed += addresses_not_ours()
             except Exception:  # noqa: BLE001 - an old DB without the column simply has no attributions
                 attributed = []
         self.hosts = {str(x) for x in attributed if x}
@@ -3430,6 +3448,17 @@ class Exclusions:
 
 
 _RESOLVE_CACHE = {}
+
+
+def _seed_names_at(target_id, ip, names):
+    """Scope guard of a scan of names: True when one of `names` is a sub-domain of this seed, not marked as somebody
+    else's, that points at `ip` (stored by recon, or by a lookup now)."""
+    from .attribution import split_ips
+    for n in names or ():
+        r = db.one("SELECT ips, attribution FROM subdomains WHERE target_id=? AND LOWER(host)=?", (target_id, str(n).lower()))
+        if r and r["attribution"] not in db.NOT_OURS and (ip in split_ips(r["ips"]) or _name_resolves_to(n, ip)):
+            return True
+    return False
 
 
 def _name_resolves_to(name, ip):
@@ -3490,7 +3519,7 @@ def parse_cdncheck(text):
 
 
 def run_scan(target_id=None, profile=None, trigger="manual", mode="full", asset_ips=None, deep=False, policy=None,
-             target_ids=None, scan_profile=None, profile_source=None, seed_profiles=True):
+             target_ids=None, scan_profile=None, profile_source=None, seed_profiles=True, asset_names=None):
     """Start a scan in its own background thread. Several scans can run at once (up to `max_concurrent_scans`).
     mode: full (passive → fast ports → active), fast (passive → fast ports), passive (internet databases only).
     `policy` (an easm/policy.py name: "ondemand" for a scan started by hand or a new seed, "weekly" for the
@@ -3506,7 +3535,9 @@ def run_scan(target_id=None, profile=None, trigger="manual", mode="full", asset_
     that profile; seeds of a batch or of "all seeds" that name different profiles are scanned as one job per
     profile. `seed_profiles=False` ignores the seeds' own profiles (Scan now with profile "policy": the cadence
     policy as saved). `profile_source` (run | seed | cadence) is recorded on the scan row (scans.profile_source);
-    left out it is "run" for a chosen `scan_profile`, else "seed" when a seed's own profile applies, else "cadence"."""
+    left out it is "run" for a chosen `scan_profile`, else "seed" when a seed's own profile applies, else "cadence".
+    `asset_names` ({address: [host name, ...]}, with `asset_ips`) scans those names' own addresses: web, TLS and
+    template checks ask for the site by name."""
     target_ids = sorted({int(x) for x in (target_ids or [])}) if not target_id else []
     if len(target_ids) == 1:
         target_id, target_ids = target_ids[0], []
@@ -3562,6 +3593,7 @@ def run_scan(target_id=None, profile=None, trigger="manual", mode="full", asset_
         if target_ids:
             job["scope_target_ids"] = list(target_ids)
         job["asset_ips"] = list(asset_ips or [])
+        job["asset_names"] = {str(ip): list(n) for ip, n in (asset_names or {}).items()}
         job["policy"] = policy if (policy and mode == "full") else None
         job["scan_profile"] = scan_profile if (scan_profile and mode == "full") else None
         # why these steps: run / seed / cadence (None for a passive / fast run, or a full run without a policy)
@@ -3690,6 +3722,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
     `job` is this scan's own status dict in JOBS; it is aliased to STATUS so the body updates only this job."""
     STATUS = job  # noqa: F841 - every STATUS.update below now writes to this job's own status
     asset_ips = sorted({str(ip).strip() for ip in (asset_ips or []) if str(ip).strip()})
+    asset_names = job.get("asset_names") or {}   # a scan of names: {address: [the names it is asked for by]}
     c = db.get_conn()
     c.execute("PRAGMA busy_timeout=20000")  # several scans may write at once; wait rather than fail on a locked DB
     s = db.get_settings()
@@ -3719,7 +3752,8 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         # a scoped (per-asset) scan touches only the chosen IPs — show those, not the seed's whole CIDR, so the
         # console does not read "Scanning · 10.0.0.0/27" when it is really scanning a single host in that range.
         if asset_ips:
-            scope_label = ", ".join(asset_ips[:3]) + (f" +{len(asset_ips) - 3} more" if len(asset_ips) > 3 else "")
+            what = list(dict.fromkeys(n for ns in (job.get("asset_names") or {}).values() for n in ns)) or asset_ips
+            scope_label = ", ".join(what[:3]) + (f" +{len(what) - 3} more" if len(what) > 3 else "")
     else:
         targets = db.rows("SELECT * FROM targets WHERE enabled=1")
         scope_label = "all enabled targets"
@@ -3817,7 +3851,8 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                 # disabled / deleted) seed.
                 ips = [ip for ip in sorted(allowed)
                        if (lo is not None and db.ip_to_num(ip) is not None and lo <= db.ip_to_num(ip) <= hi)
-                       or db.one("SELECT 1 FROM hosts WHERE ip=? AND target_id=?", (ip, t["id"])) is not None]
+                       or db.one("SELECT 1 FROM hosts WHERE ip=? AND target_id=?", (ip, t["id"])) is not None
+                       or _seed_names_at(t["id"], ip, asset_names.get(ip))]
                 by_target[t["id"]] = (t, ips)
                 small_ips.extend((t, ip) for ip in ips)
             elif (size or 0) <= cap:  # small enough to expand (passive + per-IP mapping)
@@ -3887,9 +3922,23 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         udp_probe_ips = set()  # hosts this scan sent a UDP probe at — the only ones a UDP port may be closed on
         _apply_lock = threading.Lock()  # targets scan in parallel (scan_target_workers); guards the shared `merged`
 
+        def _blank(ip):
+            r = {"ports": [], "vulns": [], "web": [], "hostname": "", "os_guess": ""}
+            if scan_names.get(ip):   # the scan was given this name: web / TLS engines use it, not the bare address
+                r.update(hostname=scan_names[ip][0], hostname_type="user", scan_name=scan_names[ip][0])
+            return r
+
+        scan_names = {}
+        for ip_, ns_ in asset_names.items():
+            ok_ = [n_ for n_ in ns_ if _name_resolves_to(n_, ip_)]
+            if ok_:
+                scan_names[ip_] = ok_
+            elif ns_:
+                notes.append(f"{ns_[0]} does not point at {ip_} from this scanner: its web checks used the address")
+
         def rec_for(ip):
             with _apply_lock:
-                return merged.setdefault(ip, {"ports": [], "vulns": [], "web": [], "hostname": "", "os_guess": ""})
+                return merged.setdefault(ip, _blank(ip))
 
         refuted_by_ip = {}   # ip -> {(port, proto)} nmap's completed verification probed and did not find open
 
@@ -3900,7 +3949,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         def merge_into(ip, rec):
             """Thread-safe accumulate: several targets may be scanning at once."""
             with _apply_lock:
-                _merge_rec(merged.setdefault(ip, {"ports": [], "vulns": [], "web": [], "hostname": "", "os_guess": ""}), rec)
+                _merge_rec(merged.setdefault(ip, _blank(ip)), rec)
 
         # ---- identity (ASN + owner: RDAP / routing) runs in the background from the moment a host is verified, so
         # the lookups overlap the port / web phases instead of queueing at the end of the scan. The end of the scan
@@ -4047,11 +4096,17 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         recon_on = (s.get("subfinder_enabled", "1") == "1"
                     and (sources.tool_exe("subfinder") or sources.tool_exe("assetfinder"))) or "crtsh" in passive_sources
 
+        def _owners_later():
+            """Who owns the addresses the seeds' names point at: looked up in the background, never waited for."""
+            if WARM_PROFILES_IN_BACKGROUND and ident_on:
+                from . import ui_domains
+                ui_domains.schedule_owners()
+
         def _recon_pass(report):
             """Name/DNS/takeover recon of the domain seeds. `report(msg)` names the current phase for the timeline."""
             for tid, (t, _ips) in by_target.items():
                 _checkpoint(job)
-                if t.get("kind") != "host":
+                if t.get("kind") != "host" or asset_names:   # a scan of single names does not list the whole domain again
                     continue
                 th_emails, recs = [], []
                 found = enrich.subdomains(t["value"], s, report, th_emails, recs)
@@ -4072,6 +4127,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                         n_new = _store_takeovers(tid, sid, tk)
                         if tk:
                             notes.append(f"{len(tk)} takeover candidate(s)" + (f", {n_new} new" if n_new else ""))
+                _owners_later()
 
         # ---------------- recon: BBOT (optional engine, off by default; passive unless bbot_active) ------
         bbot_ran = set()   # bbot_wanted is decided above, with the passive phase
@@ -4687,12 +4743,13 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             this host — both at once against the same host made nuclei judge it "unresponsive" and skip it.
             -> (ip, crawled urls | None, nuclei vulns | None, web/TLS record | None, web/TLS exception | None)"""
             ip = plan["ip"]
+            names_ = (scan_names.get(ip) or [])[:10]   # names sharing one address: each is a full nuclei web pass
             urls = vulns = er = err = None
             if plan["crawl"]:
                 try:
-                    bases = [f"{sch}://{ip}:{p}" for p, sch in plan["web"]]
+                    bases = [f"{sch}://{names_[0] if names_ else ip}:{p}" for p, sch in plan["web"]]
                     # scope guard: only this host's own pages go on to nuclei / mirror / screenshots
-                    urls = _same_host_urls(ip, enrich.katana_crawl(bases, s)) or None
+                    urls = _same_host_urls(ip, enrich.katana_crawl(bases, s), names_) or None
                 except ScanCancelled:
                     raise
                 except Exception:  # noqa: BLE001 - one crawl failing never aborts the scan
@@ -4700,7 +4757,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             if plan["nuc"]:
                 try:
                     vulns = _run_nuclei(ip, plan["ports"], lambda m: None, STATUS.get("cancel_event"),
-                                        urls, nuc_status[ip], s)
+                                        urls, nuc_status[ip], s, **({"names": names_} if names_ else {}))
                 except ScanCancelled:
                     raise
                 except Exception:  # noqa: BLE001 - one host failing never aborts the batch
@@ -4896,8 +4953,8 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             for _port, us in by_svc.items():
                 urls.extend(sorted(dict.fromkeys(us), key=_page_rank)[:per_host])
             if not by_svc:
-                pick = [u for u in urls_crawled if re.match(r"https?://\[?" + re.escape(ip) + r"(?:[:/\]]|$)", u)
-                        and not _NOT_PAGE.search(urlparse(u).path or "")]
+                pick = [u for u in _same_host_urls(ip, urls_crawled, scan_names.get(ip) or ())
+                        if not _NOT_PAGE.search(urlparse(u).path or "")]
                 urls = sorted(dict.fromkeys(pick), key=_page_rank)[:per_host]
             # A service's home page was already photographed by the web / TLS stage. Reuse that file for the page
             # row instead of launching Chrome a second time for the same page.
@@ -5510,6 +5567,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         if WARM_PROFILES_IN_BACKGROUND and final_status == "ok" and not job.get("cancel_requested"):
             from . import attribution   # propose related assets for review, in the background; never raises
             attribution.schedule(by_target, sid, lookup=s.get("policy_identity", "1") == "1")
+            _owners_later()   # and the names BBOT added after the recon pass
     except Exception as e:  # noqa: BLE001
         cancelled = isinstance(e, ScanCancelled)
         c.execute("UPDATE scans SET status=?, finished_at=?, message=? WHERE id=?", ("cancelled" if cancelled else "error", db.iso(), str(e)[:300], sid))
@@ -5530,7 +5588,8 @@ def _store_subdomains(target_id, found, scan_id=None):
 
     Locked: the "did this name exist before?" read and its write must not interleave, because the recon pass and BBOT
     now store names for the same seed concurrently — unguarded, both saw a brand-new name as absent and each raised
-    its own change row and alert for it."""
+    its own change row and alert for it. A name's tags and ownership are never touched, and an empty address list
+    replaces the stored one only when the finder looked the name up (`resolved`): BBOT reports names without one."""
     with _store_lock:
         return _store_subdomains_locked(target_id, found, scan_id)
 
@@ -5549,8 +5608,9 @@ def _store_subdomains_locked(target_id, found, scan_id=None):
         f = {**f, "host": host}
         existed = db.one("SELECT 1 FROM subdomains WHERE target_id=? AND host=?", (target_id, f["host"]))
         c.execute("""INSERT INTO subdomains(target_id, host, ips, source, first_seen, last_seen) VALUES (?,?,?,?,?,?)
-                     ON CONFLICT(target_id, host) DO UPDATE SET ips=excluded.ips, last_seen=excluded.last_seen""",
-                  (target_id, f["host"], ",".join(f.get("ips") or []), f.get("source", ""), t, t))
+                     ON CONFLICT(target_id, host) DO UPDATE SET last_seen=excluded.last_seen,
+                       ips=CASE WHEN ? OR excluded.ips<>'' THEN excluded.ips ELSE subdomains.ips END""",
+                  (target_id, f["host"], ",".join(f.get("ips") or []), f.get("source", ""), t, t, 1 if f.get("resolved") else 0))
         if not existed and had and scan_id:   # a genuinely new sub-domain appearing on an already-mapped target
             n_new += 1
             _change(scan_id, f["host"], 0, "new-subdomain", "info", f"New sub-domain discovered: {f['host']}")
