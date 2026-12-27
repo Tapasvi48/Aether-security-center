@@ -105,9 +105,11 @@ jobs:
             done
             python -c "from easm import cdnranges as c; assert len(c.summary()) >= 5" && echo "ok   CDN range lists" || { echo "MISSING CDN range lists"; exit 1; }
             # tools that can call back (or are not used) must not be in the image
-            for t in interactsh-client interactsh-server naabu rustscan bbot amass notify pdtm; do
+            for t in interactsh-client interactsh-server naabu rustscan amass notify pdtm; do
               command -v "$t" >/dev/null && { echo "PRESENT (should be gone) $t"; exit 1; } || echo "gone $t"
             done
+            # BBOT may be in the image only with its callback code deleted (easm/egress.py)
+            if command -v bbot >/dev/null 2>&1; then python -c "import shutil; from easm import egress; p = egress.bbot_problems(egress.bbot_package(shutil.which(\"bbot\"))); print(p); raise SystemExit(bool(p))"; fi
             # the ProjectDiscovery tools answer without an update check (-duc)
             nuclei -version -duc 2>&1 | grep -i "engine version"
             httpx -version -duc 2>&1 | grep -i "current version"

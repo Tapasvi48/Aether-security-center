@@ -338,6 +338,15 @@ class PipelineStepTests(tsp.DBTestCase):
         self.assertIn("crt_db", dropped)
 
 
+class SafeSettingsTests(unittest.TestCase):
+    def test_old_settings_cannot_switch_on_active_or_extra_modules(self):
+        s = bbot_engine.safe_settings({"bbot_active": "1", "bbot_preset": "kitchen-sink", "bbot_modules": "portscan", "bbot_timeout": "60"})
+        self.assertEqual((s["bbot_active"], s["bbot_preset"], s["bbot_modules"], s["bbot_timeout"]), ("0", "aether-free", "", "60"))
+        cmd = bbot_engine.build_cmd("example.com", s, False, "/tmp/x", "n")
+        self.assertNotIn("kitchen-sink", cmd)
+        self.assertIn("passive", cmd[cmd.index("-rf") + 1])
+
+
 class EmptyRunTests(unittest.TestCase):
     def test_a_run_that_never_started_is_an_error_not_an_empty_result(self):
         proc = mock.Mock(returncode=0, stdout="", stderr='\x1b[1m[ERRR]\x1b[0m Could not find module "x"\n')

@@ -162,6 +162,11 @@ def _names(value, default=""):
     return out
 
 
+def safe_settings(s):
+    """The one way BBOT runs: the free passive modules. Older preset / active / extra-module settings are ignored."""
+    return {**(s or {}), "bbot_preset": CURATED_PROFILE, "bbot_active": "0", "bbot_modules": "", "bbot_exclude_modules": ""}
+
+
 def eligible(target):
     """(seed value for BBOT, reason-if-skipped). Domain names only.
 
@@ -662,7 +667,8 @@ def pipeline_step(by_target, settings, excl, scan_id, tgt_of, merge_into, apply_
         return [], ran, ["BBOT is on, but this scanner has no BBOT without callback code — skipped"]
     ensure_schema()
     black = blacklist(excl, attributed_out_hosts())
-    want_active = settings.get("bbot_active", "0") == "1"
+    settings = safe_settings(settings)   # on every path, a scan without a profile included
+    want_active = settings["bbot_active"] == "1"
     totals = {"subdomains": 0, "ports": 0, "vulns": 0, "web": 0, "emails": 0, "events": 0, "skipped": 0}
     dropped = {}
     for tid, (t, _ips) in by_target.items():
