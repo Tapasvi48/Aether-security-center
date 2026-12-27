@@ -255,7 +255,7 @@
       $("#sf-q", v).oninput = (e) => { F.q = e.target.value.trim(); paint(); };
       [["#sf-type", "type"], ["#sf-prefix", "prefix"], ["#sf-status", "status"], ["#sf-src", "src"]].forEach(([id, k]) => { $(id, v).onchange = (e) => { F[k] = e.target.value; paint(); }; });
       $("#sf-clear", v).onclick = () => { Object.assign(F, { q: "", type: "", prefix: "", status: "", src: "" }); r7assets(v); };
-      v.querySelectorAll("[data-asset-tab]").forEach((b) => b.onclick = () => { state.r7asTab = b.dataset.assetTab; r7assets(v); });
+      v.querySelectorAll("[data-asset-tab]").forEach((b) => b.onclick = () => { state.r7asTab = b.dataset.assetTab; if (b.dataset.assetTab === "seeds") { r7assets(v); return; } state.routeQuery = {}; history.replaceState(null, "", "#assets"); VIEWS.assets(v); });
       v.querySelectorAll("[data-seed-scope]").forEach((b) => b.onclick = () => { state.r7seedScope = b.dataset.seedScope; r7assets(v); });
       $("#seed-add", v).onclick = () => openAddSeedsModal(() => { state.r7asTab = "seeds"; r7assets(v); }, scope);
       $("#seed-export", v).onclick = () => { const rows = shown(); qsDownload(`${scope}_seeds.csv`, qsCsv([["Seed", "Type", "Status", "Owner / LOB", "ASN", "Live hosts", "Open ports", "Repeat hours", "Last scan"], ...rows.map((r) => [r.value, typeOf(r), r.enabled ? "enabled" : "disabled", r.owner || "", r.asns || "", r.hosts_up || 0, r.open_ports || 0, r.schedule_minutes ? r.schedule_minutes / 60 : "", r.last_scan_at || ""])])); toast(`Exported ${plural(rows.length, scope + " seed")}`); };
@@ -383,15 +383,9 @@
       const values = [...new Set((st._rows || []).flatMap((r) => { const v = valOf(r); return Array.isArray(v) ? v : [v]; }).map((v) => (v == null ? "" : String(v).trim())).filter(Boolean))]
         .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
       const sel = st.colFilters[key] || [];
-      const opts = values.map((val) => `<label class="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-surface2 cursor-pointer"><input type="checkbox" data-cv value="${esc(val)}" ${sel.includes(val) ? "checked" : ""}/><span class="truncate" title="${esc(val)}">${esc(val)}</span></label>`).join("");
-      const pop = qsMenu(anchor, `<div class="px-2 pt-2 pb-1 text-[11px] text-muted">Filter ${esc(label)}</div><div class="flex gap-3 px-2 py-1 text-[11px]"><button type="button" data-ca class="text-accent">Select all</button><button type="button" data-cn class="text-muted">Clear</button></div><div class="max-h-64 overflow-y-auto">${opts || '<div class="px-2 py-2 text-muted">No values available</div>'}</div><div class="border-t border-border mt-1 pt-1 flex justify-end"><button type="button" data-cd class="btn btn-accent h-8 px-3 text-[12px]">Apply</button></div>`);
-      pop.querySelector("[data-ca]").onclick = () => pop.querySelectorAll("[data-cv]").forEach((x) => { x.checked = true; });
-      pop.querySelector("[data-cn]").onclick = () => pop.querySelectorAll("[data-cv]").forEach((x) => { x.checked = false; });
-      pop.querySelector("[data-cd]").onclick = () => {
-        const checked = [...pop.querySelectorAll("[data-cv]:checked")].map((x) => x.value);
-        if (!checked.length || checked.length === values.length) delete st.colFilters[key]; else st.colFilters[key] = checked;
-        st.page = 1; pop.remove(); r7assets(v);
-      };
+      TU.menu(anchor, { title: label, options: values, selected: sel, onApply: (picked) => {
+        if (!picked.length) delete st.colFilters[key]; else st.colFilters[key] = picked;
+        st.page = 1; r7assets(v); } });
     };
     v.querySelectorAll("[data-afilter]").forEach((b) => b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openAssetFilter(b, b.dataset.afilter); });
     const clearFacets = $("#as-clearf", v); if (clearFacets) clearFacets.onclick = () => { st.colFilters = {}; st.page = 1; r7assets(v); };

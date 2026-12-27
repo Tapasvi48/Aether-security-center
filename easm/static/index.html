@@ -89,15 +89,13 @@
     /* findings table: every column fits the card. Cells clip to an ellipsis by default; the Finding cell opts into
        wrapping via .cell-wrap. No min-width, so the table never forces a horizontal scrollbar on a normal screen. */
     .vuln-table td { overflow: hidden; text-overflow: ellipsis; }
-    /* on a laptop the list drops Exploit (the KEV mark repeats it) and First seen, so Status and Asset keep their room */
+    /* below a very wide screen the list drops Exploit (the KEV mark repeats it), Tags and First seen, so the finding's
+       name shows in full beside CVSS and EPSS; "All columns" brings them back */
     .vuln-cols { display: none; }
-    @media (max-width: 1439px) {
+    @media (max-width: 1679px) {
       .vuln-cols { display: inline-flex; }
-      .vuln-table:not(.all-cols) :is(th, td):nth-child(6), .vuln-table:not(.all-cols) :is(th, td):nth-child(8) { display: none; }
-      .vuln-table.all-cols { min-width: 1240px; }
-      .vuln-table:not(.all-cols) th:nth-child(3) { width: 14.5% !important; } .vuln-table:not(.all-cols) th:nth-child(5) { width: 17% !important; }
-      .vuln-table:not(.all-cols) :is(th:nth-child(7), th:nth-child(9), th:nth-child(10)) { width: 10% !important; }
-      .vuln-table:not(.all-cols) th:nth-child(11) { width: 11.5% !important; }
+      .vuln-table:not(.all-cols) :is(th, td).vx, .vuln-table:not(.all-cols) col:is(:nth-child(7), :nth-child(8), :nth-child(11)) { display: none; }
+      .vuln-table.all-cols { min-width: 1260px; }
     }
     .vuln-table td.cell-wrap { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
     tbody tr { transition: background .12s; } tbody tr:hover { background: #f7f9fc; }
