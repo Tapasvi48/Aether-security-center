@@ -444,11 +444,6 @@ class LiveRunTests(tsp.DBTestCase):
         self.assertEqual(db.one("SELECT COUNT(*) n FROM subdomains")["n"], 5)
         run = db.one("SELECT status, found, limit_s, scan_id FROM bbot_runs")
         self.assertEqual(run, {"status": "limit", "found": 10, "limit_s": 2, "scan_id": 7})
-        # the command log shows a finished command that says why it stopped, not a failure
-        art = db.one("SELECT exit_code, timed_out, output FROM scan_artifacts ORDER BY id DESC LIMIT 1")
-        if art:
-            self.assertEqual((art["exit_code"], art["timed_out"]), (0, 0))
-            self.assertIn("Stopped at its time limit", art["output"])
 
     def test_results_are_stored_while_it_runs_and_cancel_stops_it(self):
         cancel, out = threading.Event(), {}
@@ -477,12 +472,12 @@ class LiveRunTests(tsp.DBTestCase):
         self.assertEqual(db.one("SELECT status FROM bbot_runs")["status"], "stopped")
         self.assertEqual(db.one("SELECT COUNT(*) n FROM bbot_events")["n"], 10)   # what was stored stays
 
-    def _worker(self, during):
+    def _worker(self, during, mode="full"):
         """A whole scan of example.com with BBOT on and no other source; `during(job)` runs inside port discovery."""
         from easm import policy
         pol = dict(policy.PROFILES["standard"], passive=[], bbot=True, nuclei=False, udp=False, katana=False, mirror=False,
                    screenshots=False, web=[], identity=False)
-        job = scanner._new_job("t", "full", self.tid)
+        job = scanner._new_job("t", mode, self.tid)
 
         def disc(value, profile, s, phase, cancel_event=None, **kw):
             during(job)
@@ -505,7 +500,11 @@ class LiveRunTests(tsp.DBTestCase):
              mock.patch("socket.socket.connect", side_effect=OSError("no network in tests")), \
              mock.patch.object(bbot_engine, "TIMEOUT_MIN", 1):
             self.c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('bbot_timeout', '4')")
-            scanner._worker(job, self.tid, None, "manual", "full", [], False, "ondemand")
+            if mode != "full":   # such a run has no profile: it follows the settings themselves
+                for k, val in (("bbot_enabled", "1"), ("passive_sources", ""), ("subfinder_enabled", "0"), ("dnsx_enabled", "0"),
+                               ("takeover_enabled", "0"), ("gau_enabled", "0"), ("findomain_enabled", "0")):
+                    self.c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?,?)", (k, val))
+            scanner._worker(job, self.tid, None, "manual", mode, [], False, "ondemand" if mode == "full" else None)
         return job, db.one("SELECT * FROM scans ORDER BY id DESC LIMIT 1")
 
     def test_the_port_stage_runs_beside_bbot_and_the_scan_waits_for_its_results(self):
@@ -525,6 +524,20 @@ class LiveRunTests(tsp.DBTestCase):
         self.assertEqual(db.one("SELECT COUNT(*) n FROM subdomains WHERE source LIKE '%bbot%'")["n"], 5)
         self.assertEqual(self.changes("new-subdomain"), 0, "the names of a seed's first scan are its baseline")
         self.assertEqual(db.one("SELECT state FROM ports WHERE ip='192.0.2.10' AND port=80")["state"], "open")
+        # the command log shows a finished command that says why it stopped, not a failure
+        arts = [a for a in db.rows("SELECT * FROM scan_artifacts") if "bbot" in str(a["command"]).lower()]
+        self.assertEqual([(a["exit_code"], a["timed_out"]) for a in arts], [(0, 0)])
+        self.assertIn("Stopped at its time limit", arts[0]["output"])
+        self.assertNothingLeft()
+
+    def test_a_passive_scan_waits_for_bbot_and_new_names_are_reported_once(self):
+        self.c.execute("INSERT INTO subdomains(target_id, host, ips, source, first_seen, last_seen) VALUES (?,'old.example.com','','x',?,?)",
+                       (self.tid, db.iso(), db.iso()))
+        _job, scan = self._worker(lambda job: None, mode="passive")
+        self.assertEqual(scan["status"], "ok", scan)
+        self.assertIn("kept 10 results", scan["message"])
+        self.assertEqual(db.one("SELECT status FROM bbot_runs")["status"], "limit")
+        self.assertEqual(self.changes("new-subdomain"), 5, "stored many times, each new name is one change")
         self.assertNothingLeft()
 
     def test_a_scan_that_fails_or_is_cancelled_leaves_no_bbot(self):
@@ -618,6 +631,7 @@ class PageStateTests(tsp.DBTestCase):
         self.assertEqual(self.code(), "only_ip")
         self.add_target("example.com")
         self.assertEqual(self.code(bbot=False), "off")
+        self.assertEqual(bbot_engine.page_state()["profile"], {"key": "", "name": ""}, "no saved profile is in use yet")
         self.assertEqual(self.code(), "not_run")
         with mock.patch.object(bbot_engine, "_installed", return_value=False):
             self.assertEqual(self.code(), "not_installed")

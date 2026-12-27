@@ -5349,12 +5349,11 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         # Any failed discovery lane means part of the scope was never measured; a successful nmap pass on the hosts we
         # did see cannot prove that a port on a host reached only by the failed shard is closed.
         ports_authoritative = net_ran and not disc_errors
-        ran = set(deep_ran)
+        ran = set(deep_ran) | bbot_ran   # only a BBOT run that answered may close the findings it reported
         passive_ips = set()
         if "passive" in phases:
             ran |= {x.strip().lower() for x in (s.get("passive_sources") or "internetdb").split(",") if x.strip()}
             ran.add("passive")
-            ran |= bbot_ran   # only a BBOT run that completed may close the findings it reported
             passive_ips = {ip for _t, ip in small_ips}
         passive_names = {x.strip().lower() for x in (s.get("passive_sources") or "internetdb").split(",") if x.strip()} | {"passive"}
         if can_discover and "fast" in phases:

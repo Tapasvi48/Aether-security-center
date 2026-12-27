@@ -889,7 +889,7 @@ def page_state():
     ensure_schema()
     seeds = db.rows("SELECT id, label, value, scan_profile FROM targets WHERE enabled=1")
     domains = [t for t in seeds if eligible(t)[0]]
-    on, prof = False, {"key": "", "name": ""}
+    on, prof = False, None
     cadences = ["ondemand"] + (["weekly"] if db.get_settings().get("weekly_scan_enabled") == "1" else [])
     steps = {}
     for cad in cadences:
@@ -897,8 +897,10 @@ def page_state():
             key = (cad, p["profile"] if p["profile_source"] == "seed" else None)
             if key not in steps:
                 steps[key] = policy.for_run(*key)
-                if not prof["name"]:
-                    prof = {"key": p["profile"], "name": p["profile_name"]}
+                if prof is None:
+                    # a built-in key only describes steps set before profiles existed: Scan Policies has no such tile
+                    saved = p["profile"] not in policy.PROFILES and bool(policy.get_profile(p["profile"]))
+                    prof = {"key": p["profile"] if saved else "", "name": p["profile_name"] if saved else ""}
             on = on or bool(steps[key].get("bbot"))
     live = db.one("""SELECT r.seed, r.started_at, r.found, r.limit_s FROM bbot_runs r JOIN scans s ON s.id=r.scan_id
                      WHERE r.status='running' AND s.status='running' ORDER BY r.id DESC LIMIT 1""")
@@ -925,4 +927,4 @@ def page_state():
     else:
         code = "found" if last["found"] else "nothing"
     return {"code": code, "seeds": len(seeds), "domains": len(domains), "domain": domains[0]["value"] if domains else "",
-            "bbot_on": on, "profile": prof, "run": live, "last_run": last, "scan": scan, "last_scan": done}
+            "bbot_on": on, "profile": prof or {"key": "", "name": ""}, "run": live, "last_run": last, "scan": scan, "last_scan": done}

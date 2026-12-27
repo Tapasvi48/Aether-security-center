@@ -10,6 +10,7 @@ reaches internal assets — it only scans the external scope you add."""
 import ipaddress
 import json
 import math
+import logging
 import os
 import re
 import shlex
