@@ -67,7 +67,7 @@
   };
 
   /* ------------------------------------------------------------------ Certificates */
-  const CERT_FLAGS = [["mismatch", "Wrong name"], ["self_signed", "Self-signed"], ["weak", "Weak encryption"], ["wildcard", "Wildcard"], ["shared", "On several endpoints"]];
+  const CERT_FLAGS = [["mismatch", "Wrong name"], ["self_signed", "Self-signed"], ["weak_any", "Weak encryption"], ["weak", "Old protocol"], ["wildcard", "Wildcard"], ["shared", "On several endpoints"]];
   const CERT_HEADS = ["Certificate", "Served on", "Issuer", "Expires", "Problems", "Grade", "Key", "Protocol", "Signature", "ASN", "First seen", "Last seen"];
   const CERT_EXTRA = ["Key", "Protocol", "Signature", "ASN", "First seen", "Last seen"];   // one click away under Columns
   const CERT_SORT = ["cn", "ip", "issuer", "days", "problem", "grade", "ksize", "proto", "sig", "asn", "first", "last"];   // by column
@@ -114,7 +114,7 @@
       ${sec("Subject")}${row("Common name", esc(cn))}${c.org ? row("Organization", esc(c.org)) : ""}
       ${row(sans.length ? `Other names (${fmt(sans.length)})` : "Other names", sans.length ? `<span class="flex flex-wrap gap-1 max-h-[150px] overflow-y-auto">${sans.map((x) => `<span class="rounded border border-border bg-surface2 px-1.5 py-0.5 text-[12px] break-all">${esc(x)}</span>`).join("")}</span>` : `<span class="text-muted">None recorded</span>`)}
       ${sec("Issuer and validity")}${row("Issuer", `<span class="flex items-center gap-2">${caMark(c.issuer, 16)}<span class="min-w-0">${esc(caName(c.issuer))}</span></span>`)}
-      ${row("Valid until", `${dform(c.expires)} <span class="${daysTone(c.days)}">${c.days == null ? "" : daysText(c.days)}</span>`)}${row("Serial", `<span class="font-mono text-[12px] break-all">${esc(c.serial)}</span>`)}
+      ${row("Valid until", `${dform(c.expires)} <span class="${daysTone(c.days)}">${c.days == null ? "" : daysText(c.days)}</span>`)}${c.serial === "—" ? "" : row("Serial", `<span class="font-mono text-[12px] break-all">${esc(c.serial)}</span>`)}
       ${sec("Encryption")}${c.grade ? row("TLS grade", gradePill(c.grade)) : ""}${row("Key", esc(c.ksize))}${row("Signature", esc(c.sig))}
       ${row("Protocols", (c.protocols || []).map((x) => `<span class="${(c.weak_protocols || []).includes(x) ? "text-warn font-medium" : ""}">${esc(x)}</span>`).join(", ") || "—")}${c.cipher ? row("Cipher", `<span class="font-mono text-[12px]">${esc(c.cipher)}</span>`) : ""}
       ${sec("Served on")}<div data-cw-places class="space-y-1.5 mt-2">${place(c)}</div>
@@ -122,9 +122,9 @@
     if (!(c.shared_n > 1)) return;
     const box = d.panel.querySelector("[data-cw-places]");
     try {
-      const all = await api(`/certificates?${new URLSearchParams({ serial: c.serial, issuer: c.issuer, sort: "ip", size: 50 })}`);
+      const all = await api(`/certificates?${new URLSearchParams({ serial: c.same, issuer: c.issuer, sort: "ip", size: 50 })}`);
       if (!box.isConnected) return;
-      box.innerHTML = all.rows.map(place).join("") + (all.total > 1 ? `<a href="#certificates?serial=${encodeURIComponent(c.serial)}" data-cw-list class="inline-block pt-1 text-[12.5px] text-accent font-medium hover:underline">Show all ${fmt(all.total)} in the list</a>` : "");
+      box.innerHTML = all.rows.map(place).join("") + (all.total > 1 ? `<a href="#certificates?serial=${encodeURIComponent(c.same)}" data-cw-list class="inline-block pt-1 text-[12.5px] text-accent font-medium hover:underline">Show all ${fmt(all.total)} in the list</a>` : "");
       const l = box.querySelector("[data-cw-list]"); if (l) l.addEventListener("click", d.close);
     } catch (e) { if (box.isConnected) box.insertAdjacentHTML("beforeend", none("The other endpoints could not be loaded.")); }
   }
@@ -139,7 +139,7 @@
           <span class="block mt-2 h-1.5 rounded-full bg-surface2 overflow-hidden"><span class="block h-full rounded-full ${bg}" style="width:${n ? Math.max(3, pct(n, tot)) : 0}%"></span></span></button>`; }).join("")}</div></section>`;
     const flag = (k, icon, tone, label, sub, n) => line({ attrs: `data-cwf="${k}"`, on: F[k], icon: ph(icon, `text-[18px] ${n ? tone : "text-muted"}`), label, sub, n, tone });
     const problems = flag("mismatch", "identification-badge", "text-crit", "Wrong name", "Host is not on the certificate", S.mismatch || 0)
-      + flag("weak", "lock-open", "text-warn", "Weak encryption", "Old protocol, key or signature", S.weak || 0)
+      + flag("weak_any", "lock-open", "text-warn", "Weak encryption", "Old protocol, key or signature", S.weak_any || 0)
       + flag("self_signed", "seal-warning", "text-warn", "Self-signed", "Browsers do not trust it", S.self_signed || 0)
       + flag("shared", "copy", "text-fg", "Shared", S.shared_certs ? `${plural(S.shared_certs, "certificate")} on several endpoints` : "", S.shared_endpoints || 0);
     const grades = Object.entries(S.grades || {});
@@ -180,7 +180,7 @@
     const cOpts = () => { const S = lastSummary || {}, B = S.buckets || {}; return {
       defs: { ...Object.fromEntries(CCOLS.map(([k, label, icon]) => ["c_" + k, { label, icon, options: certCols[k] || [] }])), bucket: { label: "Expiry", icon: "calendar-blank", single: true, options: [...BUCKETS.map((b) => ({ value: b[0], label: b[1], n: B[b[0]] })), { value: "soon", label: "Within 30 days" }] },
         issuer: { label: "Issuer", icon: "certificate", single: true, options: (S.issuers || []).map((i) => ({ value: i.name, label: caName(i.name), n: i.n })) },
-        grade: { label: "TLS grade", icon: "seal-check", single: true, options: Object.entries(S.grades || {}).map(([g, n]) => ({ value: g, label: g === "—" ? "No grade" : `Grade ${g}`, n })) }, serial: { label: "Serial", icon: "hash", single: true, options: [] },
+        grade: { label: "TLS grade", icon: "seal-check", single: true, options: Object.entries(S.grades || {}).map(([g, n]) => ({ value: g, label: g === "—" ? "No grade" : `Grade ${g}`, n })) }, serial: { label: "Certificate", icon: "copy", single: true, options: F.serial ? [{ value: F.serial, label: /^same-/.test(F.serial) ? "Same certificate" : `Serial ${F.serial}` }] : [] },
         ...Object.fromEntries(CERT_FLAGS.map(([k, l]) => [k, { label: l, icon: "shield-warning", toggle: "1" }])) },
       keys: ["bucket", "issuer", "grade", ...CCOLS.map(([k]) => "c_" + k), ...CERT_FLAGS.map(([k]) => k), ...(F.serial ? ["serial"] : [])], lead: ["bucket", "c_problem", "issuer"],
       get: (k) => (k.startsWith("c_") ? EX.list(F[k]) : F[k] ? [typeof F[k] === "boolean" ? "1" : F[k]] : []), set: (k, vals) => { F[k] = k.startsWith("c_") ? vals.join("|") : typeof F[k] === "boolean" ? !!vals.length : vals[0] || ""; reload(); }, clearAll: clearCerts }; };
