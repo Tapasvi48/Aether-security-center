@@ -74,7 +74,7 @@
      Each opens the same searchable pick-list with counts (table-ui.js). */
   const defOf = (o, key) => (o.defs || {})[key] || EX.FACETS[key] || { label: key };
   const openFacet = (anchor, key, o, back) => { const d = defOf(o, key), fmtV = (e) => (d.fmt ? d.fmt(e) : e.label != null ? e.label : str_(e.value));
-    return TU.menu(anchor, { title: d.label, single: d.single, search: d.find, back, selected: o.get(key), width: ["ips", "asn", "org", "asset"].includes(key) ? 320 : 256,
+    return TU.menu(anchor, { title: d.label, single: d.single, search: d.find, back, selected: o.get(key), width: ["ips", "asn", "org", "asset", "name", "product", "response"].includes(key) ? 300 : 240,
       options: (d.options || (o.facets || {})[key] || []).map((e) => ({ value: e.value, label: fmtV(e), n: e.n, tone: d.tone ? d.tone(e) : "" })),
       onApply: (vals) => o.set(key, vals) }); };
   EX.openFacet = openFacet;
@@ -89,7 +89,8 @@
       return d.toggle ? `<span class="tu-btn on">${ph(d.icon, "text-[14px] text-crit")}${esc(d.label)}<button type="button" class="rm" data-exx="${k}" aria-label="Remove ${esc(d.label)} filter">${ph("x", "text-[11px]")}</button></span>`
         : TU.pill({ attrs: `data-exp="${k}"`, removeAttrs: `data-exx="${k}"`, label: d.label, icon: d.icon, values: o.get(k).map((x) => lab(k, x)) }); }).join("")}
       ${extra.map((c, i) => `<span class="tu-btn on">${esc(c.label)}<button type="button" class="rm" data-exe="${i}" aria-label="Remove ${esc(c.label)}">${ph("x", "text-[11px]")}</button></span>`).join("")}
-      ${o.after || ""}${TU.addBtn("data-exadd")}${any ? TU.resetBtn("data-exreset") : ""}<span class="ml-auto pl-2">${shown}</span></div>`;
+      ${o.after || ""}${TU.addBtn("data-exadd")}${any ? TU.resetBtn("data-exreset") : ""}${o.countSlot ? "" : `<span class="ml-auto pl-2">${shown}</span>`}</div>`;
+    if (o.countSlot) { o.countSlot.className = "h-8 inline-flex items-center"; o.countSlot.innerHTML = shown; }
     host.querySelectorAll("[data-exx]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); o.set(b.dataset.exx, []); });
     host.querySelectorAll("[data-exe]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); extra[+b.dataset.exe].clear(); });
     host.querySelectorAll("[data-exp]").forEach((b) => b.onclick = () => openFacet(b, b.dataset.exp, o));
@@ -146,8 +147,9 @@
       st.page = 1; pushNext = true; reload();
     };
     let pushNext = false;
-    const paint = (d) => { const slot = table.querySelector("#q-bar"); if (slot && bar.parentNode !== slot) { slot.className = "flex-1 min-w-[260px] [&>div]:w-full"; slot.replaceChildren(bar); const c = table.querySelector("#q-count"); if (c) c.classList.add("hidden"); }
-      EX.facetBar(bar, { keys: o.facets, facets, get, set, total: d.total, totalAll: d.total_all, noun: o.noun, took: d.took_ms,
+    const paint = (d) => { const slot = table.querySelector("#q-bar"); if (slot && bar.parentNode !== slot) { slot.replaceChildren(bar); }
+      if (slot) slot.classList.toggle("own-row", o.facets.some((k) => get(k).length) || Object.keys(scope).length > 0);
+      EX.facetBar(bar, { countSlot: table.querySelector("#q-count"), keys: o.facets, facets, get, set, total: d.total, totalAll: d.total_all, noun: o.noun, took: d.took_ms,
       extraChips: Object.keys(scope).map((k) => ({ label: `${k === "target" ? "Seed" : cap(k)}: ${scope[k]}`, clear: () => { delete scope[k]; st.page = 1; pushNext = true; reload(); } })),
       clearAll: () => { st.colFilters = {}; st.ex = {}; Object.keys(scope).forEach((k) => delete scope[k]); st.q = ""; const qq = table.querySelector("#q-q"); if (qq) qq.value = ""; st.page = 1; pushNext = true; reload(); } }); };
     const fetch_ = async (s) => {
@@ -168,7 +170,7 @@
     fetch_.csv = () => EX.download(`${o.path}?${EX.qs({ ...filterParams(), format: "csv" })}`, `${fmt((last && last.total) || 0)} ${o.noun}`);
     fetch_.afterRender = () => {
       const qq = table.querySelector("#q-q");
-      if (qq) { qq.setAttribute("data-ex-search", ""); qq.placeholder = "Search IP, CIDR, hostname, port, service, CVE…"; qq.title = SEARCH_HELP; qq.style.width = "min(360px, 72vw)"; }
+      if (qq) { qq.setAttribute("data-ex-search", ""); qq.placeholder = "Search IP, host, port, CVE…"; qq.title = SEARCH_HELP; }
       // a page-size choice next to the pager, kept in the URL
       const foot = table.querySelector("#q-foot");
       if (foot && !foot.querySelector("[data-exsize]")) {
@@ -211,7 +213,7 @@
           <div class="relative flex-1 min-w-[240px] max-w-[520px]">${ph("magnifying-glass", "text-[15px] text-muted absolute left-3 top-1/2 -translate-y-1/2")}<input id="as-q" data-ex-search type="search" value="${esc(S.q)}" placeholder="Search IP, CIDR, hostname, port, service, CVE…" title="${esc(SEARCH_HELP)}" autocomplete="off" class="h-8 w-full rounded-lg border border-border bg-surface pl-9 pr-9 text-[13px] outline-none placeholder:text-muted focus:border-borderStrong transition-colors"/>${EX.searchHint}</div>
           <button id="as-watch" aria-pressed="${!!S.watched}" class="tu-btn ${S.watched ? "!bg-[#fff4d6] !border-[#e6c15a] !text-[#7a5a00]" : ""}">${ph(S.watched ? "star-fill" : "star", "text-[13px]")}Watchlist</button>
           <button id="as-crit" aria-pressed="${!!S.critical}" class="tu-btn ${S.critical ? "!bg-crit/10 !border-crit/40 !text-crit" : ""}">${ph("warning-octagon", "text-[13px]")}Critical only</button>
-          <button id="as-newp" aria-pressed="${!!S.new_ports}" class="tu-btn ${S.new_ports ? "!bg-accent/10 !border-accent/40 !text-accent" : ""}">${ph("clock-counter-clockwise", "text-[13px]")}New ports · 7d</button>
+          <button id="as-newp" title="Assets with a port that appeared in the last 7 days, after their first scan" aria-pressed="${!!S.new_ports}" class="tu-btn ${S.new_ports ? "!bg-accent/10 !border-accent/40 !text-accent" : ""}">${ph("clock-counter-clockwise", "text-[13px]")}New ports · 7d</button>
           <span id="as-tokens" class="flex flex-wrap items-center gap-1"></span>
           <button id="as-cols" class="tu-btn ml-auto" title="Show or hide columns">${ph("columns", "text-[14px]")}Columns${ph("caret-down", "text-[11px] opacity-70")}</button></div>
         <div id="as-facets"></div></div>

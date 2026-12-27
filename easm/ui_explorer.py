@@ -32,7 +32,7 @@ from datetime import timedelta
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
-from . import db, evidence, vulnview
+from . import db, evidence, firstscan, vulnview
 
 router = APIRouter()
 
@@ -402,7 +402,8 @@ def _hosts_compat(w, p):
                                      AND {vulnview.sql(_vkind(p, 'host'), 'v')})
                              OR EXISTS (SELECT 1 FROM ports p WHERE p.ip=h.ip AND p.state='open' AND p.risk>=80))""")
     if p.get("new_ports") == "1":
-        w.add("new_ports", "EXISTS (SELECT 1 FROM ports p WHERE p.ip=h.ip AND p.state='open' AND p.first_seen>=?)",
+        w.add("new_ports", f"""EXISTS (SELECT 1 FROM ports np WHERE np.ip=h.ip AND np.state='open' AND np.first_seen>=?
+                                     AND {firstscan.after_sql('np.first_seen')})""",
               [db.iso(db.now() - timedelta(days=7))])
     if p.get("new30") == "1":
         w.add("new30", "h.first_seen>=?", [db.iso(db.now() - timedelta(days=30))])
@@ -646,7 +647,7 @@ def _host_rows(ips, kind="active"):
         return []
     qs = ",".join("?" * len(ips))
     week_ago = db.iso(db.now() - timedelta(days=7))
-    hosts = {r["ip"]: r for r in db.rows(f"SELECT h.* FROM hosts h WHERE h.ip IN ({qs})", ips)}
+    hosts = {r["ip"]: r for r in db.rows(f"SELECT h.*, {firstscan.end_sql()} first_scan_end FROM hosts h WHERE h.ip IN ({qs})", ips)}
     vc = {r["ip"]: r for r in db.rows(_vuln_counts_sql(qs, kind), ips)}
     ports = {}
     for r in db.rows(f"""SELECT ip, port, proto, service, risk, first_seen FROM ports WHERE ip IN ({qs}) AND state='open'
@@ -665,12 +666,13 @@ def _host_rows(ips, kind="active"):
         if not h:
             continue
         h.pop("whois", None)
+        base = h.pop("first_scan_end", None)   # ports from the host's first scan are not "new" (easm/firstscan.py)
         c = vc.get(ip) or {}
         pl = ports.get(ip, [])
         h.update(vulns=c.get("vulns") or 0, vulns_critical=c.get("vulns_critical") or 0, vulns_high=c.get("vulns_high") or 0,
                  vulns_active=c.get("vulns_active") or 0, vulns_all=c.get("vulns_all") or 0,
                  kev=c.get("kev") or 0, critical_ports=sum(1 for x in pl if (x["risk"] or 0) >= 80),
-                 new_ports_7d=sum(1 for x in pl if (x["first_seen"] or "") >= week_ago), last_change_at=chg.get(ip),
+                 new_ports_7d=sum(1 for x in pl if base and (x["first_seen"] or "") >= week_ago and x["first_seen"] > base), last_change_at=chg.get(ip),
                  web_services=web.get(ip, 0), seed=labels.get(h.get("target_id")),
                  ports=[{k: x[k] for k in ("port", "proto", "service", "risk")} for x in pl])
         h["asset"] = ctx.get(ip)
@@ -767,7 +769,7 @@ def service_where(p):
     if p.get("risky") == "1":
         w.add("risky", "p.risk>=80")
     if p.get("new") == "1":
-        w.add("new", "p.baselined=0")
+        w.add("new", firstscan.new_sql("p"))
     ips = [x.strip() for x in str(p.get("ips") or "").replace("|", ",").split(",") if x.strip()]
     if ips:
         s, prm = _in("p.ip", ips)
@@ -888,7 +890,7 @@ def _svc_rows(keys, with_ctx=True, kind="active"):
         ch = keys[i:i + 900]
         qs = ",".join("?" * len(ch))
         rows = {r["_rid"]: r for r in db.rows(f"""SELECT p.rowid _rid, p.ip, p.port, p.proto, p.service, p.product, p.version, p.http,
-                     p.risk, p.baselined, p.tls, p.source, p.state, p.first_seen, p.last_seen, p.last_scan_id,
+                     p.risk, p.baselined, {firstscan.new_sql('p')} is_new, p.tls, p.source, p.state, p.first_seen, p.last_seen, p.last_scan_id,
                      h.hostname, h.os_guess, h.asn, h.asn_holder, h.country, h.org, h.target_id,
                      {_cert_days('p.tls')} cert_days,
                      EXISTS (SELECT 1 FROM web w2 WHERE w2.ip=p.ip AND w2.port=p.port) has_web
@@ -1001,13 +1003,18 @@ def finding_where(p):
             w.add("cvss", "COALESCE(v.cvss,0)>=?", [float(p["cvss_min"])])
         except ValueError:
             pass
+    if p.get("epss_min"):
+        try:
+            w.add("epss", "COALESCE(v.epss,0)>=?", [float(p["epss_min"])])
+        except ValueError:
+            pass
     if p.get("ip"):
         w.add("ip", "v.ip=?", [p["ip"]])
     if _multi(p, "name"):
         s, prm = _in("v.name", _multi(p, "name"))
         w.add("name", s, prm)
     if p.get("new") == "1":
-        w.add("new", "v.baselined=0")
+        w.add("new", firstscan.new_sql("v"))
     if p.get("source"):
         names = [x.strip().lower() for x in p["source"].split("|") if x.strip()]
         if names:

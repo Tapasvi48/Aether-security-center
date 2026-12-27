@@ -726,7 +726,7 @@ class ApiValidationTests(DBTestCase):
         r = self.client.get("/api/easm/hosts", params={"ip": "10.1.2.3"})
         self.assertEqual(r.status_code, 200, r.text)
         row = r.json()["rows"][0]
-        self.assertEqual((row["vulns"], row["vulns_critical"], row["critical_ports"], row["new_ports_7d"]), (1, 1, 1, 1))
+        self.assertEqual((row["vulns"], row["vulns_critical"], row["critical_ports"], row["new_ports_7d"]), (1, 1, 1, 0))   # never scanned to the end: nothing is new yet
         self.assertEqual(self.client.get("/api/easm/hosts", params={"watched": "1"}).json()["total"], 0)
         r = self.client.put("/api/easm/hosts/10.1.2.3/watch", json={"watched": True})
         self.assertEqual((r.status_code, r.json()["watched"]), (200, True))

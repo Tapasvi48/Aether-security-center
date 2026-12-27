@@ -3,7 +3,7 @@
    Pop-ups: Floating UI (window.FloatingUIDOM, what shadcn/ui's menus use) keeps them on screen and beside their button.
    Both are bundled in /static/vendor. The look follows the shadcn/ui data table; the console itself has no React.
      TU.float(anchor, pop)  keep a pop-up beside its button, flipped and sized to fit the window
-     TU.menu(anchor, o)     a searchable pick-list with counts; choices apply as they are ticked
+     TU.menu(anchor, o)     the pick-list of every column filter: search box, tick boxes, counts; choices apply as they are ticked
      TU.addFilter(anchor, fields)   "+ Add filter": choose a field, then its values
      TU.columns(anchor, o)  show / hide columns
      TU.pill(o) / TU.addBtn / TU.resetBtn / TU.funnel   the matching buttons, as HTML strings
@@ -46,23 +46,31 @@
     .qs-menu-pop { overflow-y:auto; overscroll-behavior:contain; }
     .tu-pop { display:flex; flex-direction:column; padding:0 !important; overflow:hidden !important; border-radius:10px !important; box-shadow:0 10px 30px -8px rgba(16,24,40,.22) !important; }
     .tu-head, .tu-foot { flex:none; }
-    .tu-head { display:flex; align-items:center; gap:8px; height:40px; padding:0 12px; border-bottom:1px solid rgb(var(--c-border)); color:rgb(var(--c-muted)); }
-    .tu-head input { flex:1; min-width:0; height:100%; border:0; outline:0; background:transparent; font-size:13px; color:rgb(var(--c-fg)); }
-    .tu-head b { font-weight:500; font-size:13px; color:rgb(var(--c-fg)); }
-    .tu-back { display:grid; place-items:center; width:22px; height:22px; margin-left:-4px; border-radius:6px; }
+    .tu-head { display:flex; align-items:center; gap:6px; padding:8px; border-bottom:1px solid rgb(var(--c-border)); }
+    .tu-head b { font-weight:600; font-size:12.5px; color:rgb(var(--c-fg)); padding-left:4px; }
+    .tu-search { display:flex; flex:1; min-width:0; align-items:center; gap:7px; height:32px; padding:0 9px; border:1px solid rgb(var(--c-border)); border-radius:7px; background:rgb(var(--c-surface)); color:rgb(var(--c-muted)); transition:border-color .12s,box-shadow .12s; }
+    .tu-search:focus-within { border-color:rgb(var(--c-accent) / .6); box-shadow:0 0 0 2px rgb(var(--c-accent) / .12); }
+    .tu-search input { flex:1; min-width:0; width:100%; height:100%; padding:0; border:0; outline:0 !important; box-shadow:none !important; background:transparent; font-size:12.5px; color:rgb(var(--c-fg)); }
+    .tu-pop .tu-search input:focus-visible { outline:none !important; }
+    .tu-search input::placeholder { color:rgb(var(--c-muted)); }
+    .tu-back { display:grid; place-items:center; flex:none; width:26px; height:32px; border-radius:7px; color:rgb(var(--c-muted)); }
     .tu-back:hover { background:rgb(var(--c-surface2)); color:rgb(var(--c-fg)); }
-    .tu-list { flex:1 1 auto; min-height:0; max-height:300px; overflow-y:auto; overscroll-behavior:contain; padding:4px; }
-    .tu-opt { display:flex; width:100%; align-items:center; gap:9px; min-height:32px; padding:5px 8px; border-radius:6px; text-align:left; font-size:13px; color:rgb(var(--c-fg)); cursor:pointer; }
-    .tu-opt:hover, .tu-opt.act { background:rgb(var(--c-surface2)); }
-    .tu-box { display:grid; place-items:center; flex:none; width:16px; height:16px; border:1px solid rgb(var(--c-borderStrong)); border-radius:4px; color:transparent; font-size:11px; }
+    .tu-list { flex:1 1 auto; min-height:0; max-height:296px; overflow-y:auto; overscroll-behavior:contain; padding:4px; }
+    .tu-opt { display:flex; width:100%; align-items:center; gap:8px; min-height:30px; padding:4px 8px; border-radius:6px; text-align:left; font-size:12.5px; color:rgb(var(--c-fg2)); cursor:pointer; }
+    .tu-opt:hover, .tu-opt.act { background:rgb(var(--c-surface2)); color:rgb(var(--c-fg)); }
+    .tu-opt[aria-selected=true] { color:rgb(var(--c-fg)); font-weight:500; }
+    .tu-box { display:grid; place-items:center; flex:none; width:15px; height:15px; border:1px solid rgb(var(--c-borderStrong)); border-radius:4px; background:rgb(var(--c-surface)); color:transparent; font-size:10px; }
     .tu-box.r { border-radius:50%; }
+    .tu-opt:hover .tu-box, .tu-opt.act .tu-box { border-color:rgb(var(--c-accent) / .7); }
     .tu-opt[aria-selected=true] .tu-box { background:rgb(var(--c-accent-solid)); border-color:rgb(var(--c-accent-solid)); color:#fff; }
     .tu-opt .l { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .tu-opt .n { font-size:12px; color:rgb(var(--c-muted)); font-variant-numeric:tabular-nums; }
-    .tu-foot { border-top:1px solid rgb(var(--c-border)); padding:4px; }
-    .tu-foot button { width:100%; height:32px; border-radius:6px; font-size:12.5px; font-weight:500; color:rgb(var(--c-fg2)); }
-    .tu-foot button:hover { background:rgb(var(--c-surface2)); }
-    .tu-empty { padding:18px 10px; text-align:center; font-size:12.5px; color:rgb(var(--c-muted)); }
+    .tu-opt .n { flex:none; margin-left:8px; font-size:11.5px; font-weight:400; color:rgb(var(--c-muted)); font-variant-numeric:tabular-nums; }
+    .tu-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; border-top:1px solid rgb(var(--c-border)); padding:4px 6px 4px 12px; font-size:12px; color:rgb(var(--c-muted)); }
+    .tu-foot.hidden { display:none; }
+    .tu-foot button { height:26px; padding:0 8px; border-radius:6px; font-size:12px; font-weight:500; color:rgb(var(--c-fg2)); }
+    .tu-foot button:hover { background:rgb(var(--c-surface2)); color:rgb(var(--c-fg)); }
+    .tu-empty { padding:16px 10px; text-align:center; font-size:12.5px; color:rgb(var(--c-muted)); }
+    #q-bar.own-row { order:9; flex-basis:100%; }   /* once a filter is set the pills take a row of their own under the search box */
     .tu-bar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px 12px; border-bottom:1px solid rgb(var(--c-border)); }
     .tu-bar .cnt { margin-left:auto; font-size:12px; color:rgb(var(--c-muted)); }
     th[data-tu-sort] { cursor:pointer; user-select:none; }
@@ -105,54 +113,62 @@
   TU.addBtn = (attrs) => `<button type="button" ${attrs} class="tu-btn dashed">${ph("plus", "text-[13px]")}Add filter</button>`;
   TU.resetBtn = (attrs) => `<button type="button" ${attrs} class="tu-btn tu-ghost">Reset${ph("x", "text-[12px]")}</button>`;
 
+  /* the head every menu shares: one compact search box, with a way back when it was opened from "Add filter" */
+  const searchHead = (hint, back) => `<div class="tu-head">${back ? `<button type="button" class="tu-back" data-back title="Back to all fields" aria-label="Back to all fields">${ph("arrow-left", "text-[14px]")}</button>` : ""}<label class="tu-search">${ph("magnifying-glass", "text-[13px]")}<input type="text" autocomplete="off" spellcheck="false" placeholder="${esc(hint)}" aria-label="${esc(hint)}"/></label></div>`;
+  /* typing searches, the arrows walk the list, Enter picks; Space picks too once the arrows were used (until then it is
+     a letter of the search). The box keeps the focus when a row is clicked, so the keys go on working. Esc: qsMenu */
+  const keys = (pop, k) => {
+    const list = pop.querySelector(".tu-list"), input = pop.querySelector("input"); let act = -1, walked = false;
+    const mark = () => { list.querySelectorAll(".tu-opt").forEach((b, i) => b.classList.toggle("act", i === act)); const a = list.querySelector(".act"); if (a) a.scrollIntoView({ block: "nearest" }); };
+    list.addEventListener("mousedown", (e) => { if (e.target.closest(".tu-opt")) e.preventDefault(); });
+    list.addEventListener("click", (e) => { const b = e.target.closest("[data-i]"); if (b && !b.disabled) { act = +b.dataset.i; k.pick(act); mark(); } });
+    pop.addEventListener("keydown", (e) => {
+      if (e.target.closest("[data-clear],[data-back],[data-all]")) return;
+      const n = k.count();
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); walked = true; act = n ? Math.max(0, Math.min(n - 1, act + (e.key === "ArrowDown" ? 1 : -1))) : -1; mark(); }
+      else if ((e.key === "Enter" || (e.key === " " && walked)) && act >= 0 && act < n) { e.preventDefault(); k.pick(act); mark(); }
+    });
+    input.addEventListener("input", () => { walked = false; act = input.value.trim() ? 0 : -1; k.paint(); mark(); });
+    k.paint(); setTimeout(() => input.focus(), 0);
+    return mark;
+  };
+
   /* o = { title, options, selected, onApply(values), single, search(q) -> options (server lookup), back() } */
   TU.menu = (anchor, o) => {
-    let sel = new Set((o.selected || []).map(str)), all = (o.options || []).map(norm), shown = [], act = -1, timer = null, seq = 0;
+    let sel = new Set((o.selected || []).map(str)), all = (o.options || []).map(norm), shown = [], timer = null, seq = 0, tm;
     sel.forEach((v) => { if (!all.some((x) => x.value === v)) all.unshift({ value: v, label: v }); });
     all = [...all.filter((x) => sel.has(x.value)), ...all.filter((x) => !sel.has(x.value))];
-    const searchable = o.search || all.length > 6;
-    const pop = qsMenu(anchor, `<div class="tu-head">${o.back ? `<button type="button" class="tu-back" data-back aria-label="Back to all fields">${ph("arrow-left", "text-[14px]")}</button>` : searchable ? ph("magnifying-glass", "text-[14px]") : ""}${searchable ? `<input placeholder="${esc(o.title)}" aria-label="Search ${esc(o.title)}"/>` : `<b>${esc(o.title)}</b>`}</div><div class="tu-list" role="listbox" aria-multiselectable="${!o.single}"></div><div class="tu-foot ${sel.size ? "" : "hidden"}"><button type="button" data-clear>Clear filter</button></div>`);
-    pop.classList.add("tu-pop"); pop.style.width = (o.width || 256) + "px";
+    const pop = qsMenu(anchor, `${searchHead(`Search ${o.title.replace(/\b[A-Z][a-z]+\b/g, (w) => w.toLowerCase())}`, o.back)}<div class="tu-list" role="listbox" aria-label="${esc(o.title)}" aria-multiselectable="${!o.single}"></div><div class="tu-foot"><span></span><button type="button" data-clear>Clear</button></div>`);
+    pop.classList.add("tu-pop"); pop.style.width = (o.width || 240) + "px";
     const list = pop.querySelector(".tu-list"), input = pop.querySelector("input"), foot = pop.querySelector(".tu-foot");
     const commit = (now) => { clearTimeout(timer); const run = () => o.onApply([...sel]); if (now) run(); else timer = setTimeout(run, 220); };
     const paint = () => {
-      const q = input ? input.value.trim().toLowerCase() : "";
+      const q = input.value.trim().toLowerCase(), top = list.scrollTop;
       shown = (q ? all.filter((x) => x.label.toLowerCase().includes(q) || x.value.toLowerCase().includes(q)) : all).slice(0, 250);
-      if (act >= shown.length) act = shown.length - 1;
-      list.innerHTML = shown.map((x, i) => `<button type="button" role="option" tabindex="-1" aria-selected="${sel.has(x.value)}" data-i="${i}" class="tu-opt ${i === act ? "act" : ""}"><span class="tu-box ${o.single ? "r" : ""}">${ph("check", "")}</span>${x.icon ? ph(x.icon, "text-[14px] text-muted") : ""}<span class="l ${x.tone || ""}" title="${esc(x.label)}">${esc(x.label)}</span>${x.n != null ? `<span class="n">${fmt(x.n)}</span>` : ""}</button>`).join("") || `<div class="tu-empty">${q ? "No match" : "Nothing to filter on yet"}</div>`;
-      foot.classList.toggle("hidden", !sel.size);
+      list.innerHTML = shown.map((x, i) => `<button type="button" role="option" tabindex="-1" aria-selected="${sel.has(x.value)}" data-i="${i}" class="tu-opt"><span class="tu-box ${o.single ? "r" : ""}">${ph("check", "")}</span>${x.icon ? ph(x.icon, "text-[14px] text-muted") : ""}<span class="l ${x.tone || ""}" title="${esc(x.label)}">${esc(x.label)}</span>${x.n != null ? `<span class="n">${fmt(x.n)}</span>` : ""}</button>`).join("") || `<div class="tu-empty">${q ? "No match" : "Nothing to filter on yet"}</div>`;
+      list.scrollTop = top;
+      foot.classList.toggle("hidden", !sel.size); foot.firstElementChild.textContent = `${fmt(sel.size)} selected`;
     };
-    const toggle = (i) => { const x = shown[i]; if (!x) return;
+    const pick = (i) => { const x = shown[i]; if (!x) return;
       if (o.single) { sel = sel.has(x.value) ? new Set() : new Set([x.value]); commit(true); pop.remove(); return; }
-      sel.has(x.value) ? sel.delete(x.value) : sel.add(x.value); act = i; const top = list.scrollTop; paint(); list.scrollTop = top; commit(); };
-    list.onclick = (e) => { const b = e.target.closest("[data-i]"); if (b) toggle(+b.dataset.i); };
-    foot.firstElementChild.onclick = () => { sel = new Set(); commit(true); pop.remove(); };
+      sel.has(x.value) ? sel.delete(x.value) : sel.add(x.value); paint(); commit(); };
+    foot.lastElementChild.onclick = () => { sel = new Set(); commit(true); pop.remove(); };
     const back = pop.querySelector("[data-back]"); if (back) back.onclick = () => { pop.remove(); o.back(); };
-    pop.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); act = Math.max(0, Math.min(shown.length - 1, act + (e.key === "ArrowDown" ? 1 : -1))); paint(); const a = list.querySelector(".act"); if (a) a.scrollIntoView({ block: "nearest" }); }
-      else if (e.key === "Enter" && act >= 0 && !e.target.closest("[data-clear],[data-back]")) { e.preventDefault(); toggle(act); } });
-    if (input) {
-      let tm; setTimeout(() => input.focus(), 0);
-      input.oninput = () => { act = input.value ? 0 : -1; paint();
-        if (!o.search) return; clearTimeout(tm); const my = ++seq;
-        tm = setTimeout(async () => { try { const more = (await o.search(input.value.trim())).map(norm); if (my !== seq || !pop.isConnected) return; more.forEach((x) => { if (!all.some((y) => y.value === x.value)) all.push(x); }); paint(); } catch (_e) { /* keep what is listed */ } }, 220); };
-    }
-    paint();
+    const mark = keys(pop, { pick, paint, count: () => shown.length });
+    if (o.search) input.addEventListener("input", () => { clearTimeout(tm); const my = ++seq;
+      tm = setTimeout(async () => { try { const more = (await o.search(input.value.trim())).map(norm); if (my !== seq || !pop.isConnected) return; more.forEach((x) => { if (!all.some((y) => y.value === x.value)) all.push(x); }); paint(); mark(); } catch (_e) { /* keep what is listed */ } }, 220); });
     return pop;
   };
 
   /* fields = [{ label, icon, count, open(anchor, back) }] */
   TU.addFilter = (anchor, fields) => {
-    const pop = qsMenu(anchor, `<div class="tu-head">${ph("magnifying-glass", "text-[14px]")}<input placeholder="Filter by…" aria-label="Find a field"/></div><div class="tu-list" role="menu"></div>`);
-    pop.classList.add("tu-pop"); pop.style.width = "232px";
-    const list = pop.querySelector(".tu-list"), input = pop.querySelector("input"); let act = -1, shown = [];
+    const pop = qsMenu(anchor, `${searchHead("Search fields")}<div class="tu-list" role="menu" aria-label="Filter by"></div>`);
+    pop.classList.add("tu-pop"); pop.style.width = "240px";
+    const list = pop.querySelector(".tu-list"), input = pop.querySelector("input"); let shown = [];
     const paint = () => { const q = input.value.trim().toLowerCase(); shown = fields.filter((f) => !q || f.label.toLowerCase().includes(q));
-      list.innerHTML = shown.map((f, i) => `<button type="button" role="menuitem" tabindex="-1" data-i="${i}" class="tu-opt ${i === act ? "act" : ""}">${ph(f.icon || "columns", "text-[15px] text-muted")}<span class="l">${esc(f.label)}</span>${f.count ? `<span class="tu-tag">${f.count}</span>` : ph("caret-right", "text-[11px] text-muted")}</button>`).join("") || `<div class="tu-empty">No such field</div>`; };
-    const go = (i) => { const f = shown[i]; if (!f) return; pop.remove(); f.open(anchor, () => TU.addFilter(anchor, fields)); };
-    list.onclick = (e) => { const b = e.target.closest("[data-i]"); if (b) go(+b.dataset.i); };
-    input.oninput = () => { act = input.value ? 0 : -1; paint(); };
-    pop.addEventListener("keydown", (e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); act = Math.max(0, Math.min(shown.length - 1, act + (e.key === "ArrowDown" ? 1 : -1))); paint(); } else if (e.key === "Enter") { e.preventDefault(); go(Math.max(0, act)); } });
-    paint(); setTimeout(() => input.focus(), 0);
+      list.innerHTML = shown.map((f, i) => `<button type="button" role="menuitem" tabindex="-1" data-i="${i}" class="tu-opt">${ph(f.icon || "columns", "text-[14px] text-muted")}<span class="l">${esc(f.label)}</span>${f.count ? `<span class="tu-tag">${f.count}</span>` : ph("caret-right", "text-[11px] text-muted")}</button>`).join("") || `<div class="tu-empty">No match</div>`; };
+    const pick = (i) => { const f = shown[i]; if (!f) return; pop.remove(); f.open(anchor, () => TU.addFilter(anchor, fields)); };
+    keys(pop, { pick, paint, count: () => shown.length });
     return pop;
   };
 
@@ -162,7 +178,7 @@
 
   /* show / hide columns: o = { items: [{ id, label, on, locked }], onToggle(id, on), onAll() } */
   TU.columns = (anchor, o) => {
-    const pop = qsMenu(anchor, `<div class="tu-head"><b class="flex-1">Columns</b><button type="button" data-all class="text-[12px] text-accent hover:underline">Show all</button></div><div class="tu-list"></div>`);
+    const pop = qsMenu(anchor, `<div class="tu-head"><b class="flex-1">Columns</b><button type="button" data-all class="text-[12px] text-accent hover:underline pr-1">Show all</button></div><div class="tu-list"></div>`);
     pop.classList.add("tu-pop"); pop.style.width = "232px";
     const list = pop.querySelector(".tu-list"), items = o.items.map((x) => ({ ...x }));
     const paint = () => { const top = list.scrollTop; list.innerHTML = items.map((x, i) => `<button type="button" role="option" aria-selected="${x.on}" data-i="${i}" ${x.locked ? "disabled" : ""} class="tu-opt ${x.locked ? "opacity-50" : ""}"><span class="tu-box">${ph("check", "")}</span><span class="l">${esc(x.label)}</span></button>`).join(""); list.scrollTop = top; };

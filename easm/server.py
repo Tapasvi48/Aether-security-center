@@ -24,7 +24,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import attribution, auth, confidence, db, evidence, integrations, intel, ml, notify, policy, priority, remote, scanner, sources, sso, vulnview
+from . import attribution, auth, confidence, db, evidence, firstscan, integrations, intel, ml, notify, policy, priority, remote, scanner, sources, sso, vulnview
 
 # findings counted as confirmed: measured by an active engine. Passive-only claims stay visible but out of counts/scores.
 CONF = evidence.counted_sql("source", with_likely=True)
@@ -2005,7 +2005,7 @@ def ports(request: Request):
     if p.get("risky") == "1":
         w.append("p.risk>=80")
     if p.get("new") == "1":
-        w.append("p.baselined=0")
+        w.append(firstscan.new_sql("p"))
     if p.get("port"):   # one port, or "22|80" = any of them (the column filter)
         ports_ = [int(x) for x in str(p["port"]).split("|") if x.strip().isdigit()]
         if ports_:
@@ -2025,7 +2025,7 @@ def ports(request: Request):
     # (active by default, easm/vulnview.py): findings = that kind, findings_active / findings_all always given
     vk = vulnview.kind(p, key="vuln_evidence")
     vc = vulnview.correlated_counts("v.ip=p.ip AND v.port=p.port", alias="v", prefix="findings")
-    out = _paged(f"""SELECT p.ip, p.port, p.proto, p.service, p.product, p.version, p.http, p.risk, p.baselined, p.tls, p.source, p.state, p.first_seen, p.last_seen, p.last_scan_id,
+    out = _paged(f"""SELECT p.ip, p.port, p.proto, p.service, p.product, p.version, p.http, p.risk, p.baselined, {firstscan.new_sql('p')} is_new, p.tls, p.source, p.state, p.first_seen, p.last_seen, p.last_scan_id,
                      h.hostname, h.os_guess, h.asn, h.asn_holder, h.country, h.org, {vc},
                      (SELECT GROUP_CONCAT(DISTINCT v.source) FROM vulns v WHERE v.ip=p.ip AND v.port=p.port AND {vulnview.sql(vk, 'v')}) finding_sources
                      FROM ports p LEFT JOIN hosts h ON h.ip=p.ip WHERE {' AND '.join(w)}""", prm, p, f"{sort} {d}, p.port",
@@ -2083,7 +2083,7 @@ def vulns(request: Request):
         w.append("v.port=?")
         prm.append(int(p["port"]))
     if p.get("new") == "1":
-        w.append("v.baselined=0")
+        w.append(firstscan.new_sql("v"))
     if p.get("source"):
         eq, ep = evidence.source_clause("v.source", [x.strip().lower() for x in p["source"].split("|") if x.strip()])
         w.append(eq)
@@ -2137,7 +2137,7 @@ def vulns(request: Request):
     _annotate_confidence(out["rows"])
     # the chips count what each filter shows: `active` = measured, or confirmed / likely by the confidence model;
     # `passive` = every other finding of the slice (its `unverified` part also counted on its own); `all` = both
-    ev_rows = db.rows(f"SELECT v.source, v.confidence FROM vulns v WHERE {' AND '.join(base_where)}", base_prm)
+    ev_rows = db.rows(f"SELECT v.source, v.confidence FROM vulns v LEFT JOIN hosts h ON h.ip=v.ip WHERE {' AND '.join(base_where)}", base_prm)
     out["evidence"] = {"active": 0, "passive": 0, "unverified": 0, "all": len(ev_rows)}
     out["confidence"] = {k: 0 for k in confidence.LEVELS}
     for r in ev_rows:
@@ -2151,7 +2151,7 @@ def vulns(request: Request):
     out["totals"] = {k: out["evidence"][k] for k in ("active", "passive", "all")}
     out["counts"] = db.one(f"""SELECT COUNT(*) total, SUM(v.severity='critical') critical, SUM(v.severity='high') high,
                               SUM(v.severity='medium') medium, SUM(v.severity='low') low,
-                              SUM(v.severity IN ('info','unknown')) info, SUM(v.kev=1) kev FROM vulns v
+                              SUM(v.severity IN ('info','unknown')) info, SUM(v.kev=1) kev FROM vulns v LEFT JOIN hosts h ON h.ip=v.ip
                               WHERE {' AND '.join(cnt_where)}""", cnt_prm)
     out["status"] = st
     # one token per engine, never a transport variant or a repeat — the UI offers these as filter choices
@@ -2304,8 +2304,9 @@ def hosts(request: Request):
     if p.get("critical") == "1":  # assets with an open critical finding or a critical-risk open port
         w.append(f"""(EXISTS (SELECT 1 FROM vulns v WHERE v.ip=h.ip AND v.severity='critical' AND {vulnview.sql(vk, 'v')})
                     OR EXISTS (SELECT 1 FROM ports p WHERE p.ip=h.ip AND p.state='open' AND p.risk>=80))""")
-    if p.get("new_ports") == "1":  # a port first observed in the last 7 days
-        w.append("EXISTS (SELECT 1 FROM ports p WHERE p.ip=h.ip AND p.state='open' AND p.first_seen>=?)")
+    if p.get("new_ports") == "1":  # a port that appeared in the last 7 days, after the host's first scan
+        w.append(f"""EXISTS (SELECT 1 FROM ports p WHERE p.ip=h.ip AND p.state='open' AND p.first_seen>=?
+                             AND {firstscan.after_sql('p.first_seen')})""")
         prm.append(db.iso(db.now() - timedelta(days=7)))
     if p.get("new30") == "1":  # asset first seen in the last 30 days (the "New" surface filter)
         w.append("h.first_seen>=?")
@@ -2338,7 +2339,7 @@ def hosts(request: Request):
                         (SELECT COUNT(*) FROM vulns v WHERE v.ip=h.ip AND v.severity='critical' AND {vw}) vulns_critical,
                         (SELECT COUNT(*) FROM vulns v WHERE v.ip=h.ip AND v.severity='high' AND {vw}) vulns_high,
                         (SELECT COUNT(*) FROM ports p WHERE p.ip=h.ip AND p.state='open' AND p.risk>=80) critical_ports,
-                        (SELECT COUNT(*) FROM ports p WHERE p.ip=h.ip AND p.state='open' AND p.first_seen>=?) new_ports_7d,
+                        (SELECT COUNT(*) FROM ports p WHERE p.ip=h.ip AND p.state='open' AND p.first_seen>=? AND {firstscan.after_sql('p.first_seen')}) new_ports_7d,
                         (SELECT MAX(c.at) FROM changes c WHERE c.ip=h.ip) last_change_at,
                         (SELECT MAX(COALESCE(v.priority,0)) FROM vulns v WHERE v.ip=h.ip AND {vw}) priority_max
                      FROM hosts h WHERE {' AND '.join(w)}""",
@@ -2488,6 +2489,10 @@ def _host_identity(h, ports=None):
     return facts
 
 
+# a change logged while the host was scanned for the first time: the pages say "found", not "new" (easm/firstscan.py)
+_FIRST_SCAN_CHANGE = f"(h.ip IS NOT NULL AND NOT {firstscan.after_sql('c.at')})"
+
+
 @app.get("/api/easm/host/{ip}")
 def host_detail(ip: str, request: Request):
     """One asset. `vulns` lists the findings of ?evidence=active (default) | passive | all (all also lists retired
@@ -2496,7 +2501,7 @@ def host_detail(ip: str, request: Request):
     h = db.one("SELECT * FROM hosts WHERE ip=?", (ip,))
     if not h:
         raise HTTPException(404, "Unknown host")
-    h["ports"] = db.rows("SELECT * FROM ports WHERE ip=? ORDER BY state, port", (ip,))
+    h["ports"] = db.rows(f"SELECT p.*, {firstscan.new_sql('p')} is_new FROM ports p LEFT JOIN hosts h ON h.ip=p.ip WHERE p.ip=? ORDER BY p.state, p.port", (ip,))
     # every port carries its state; claimed (third-party database only) and unverified ports are listed but never
     # counted as open
     h["port_counts"] = {k: sum(1 for p in h["ports"] if p.get("state") == k) for k in ("open", "claimed", "unverified", "closed")}
@@ -2508,7 +2513,8 @@ def host_detail(ip: str, request: Request):
     h["vuln_totals"] = vulnview.totals("v.ip=?", (ip,))
     h["evidence_kind"] = kind
     h["web"] = db.rows("SELECT * FROM web WHERE ip=? ORDER BY port", (ip,))
-    h["changes"] = db.rows("SELECT * FROM changes WHERE ip=? ORDER BY id DESC LIMIT 50", (ip,))
+    h["changes"] = db.rows(f"""SELECT c.*, {_FIRST_SCAN_CHANGE} first_scan FROM changes c LEFT JOIN hosts h ON h.ip=c.ip
+                               WHERE c.ip=? ORDER BY c.id DESC LIMIT 50""", (ip,))
     lookup = _source_lookup(h["changes"])
     for ch in h["changes"]:
         ch["evidence"], ch["engines"] = _event_evidence(ch, lookup)
@@ -3615,7 +3621,7 @@ def changes(request: Request):
     if p.get("q"):
         w.append("(c.ip LIKE ? OR c.detail LIKE ?)")   # qualified: hosts (joined below) has an ip column too
         prm += [f"%{p['q']}%"] * 2
-    out = _paged(f"SELECT c.*, h.asn, h.asn_holder FROM changes c LEFT JOIN hosts h ON h.ip=c.ip WHERE {' AND '.join(w)}", prm, p, "c.id DESC")
+    out = _paged(f"SELECT c.*, h.asn, h.asn_holder, {_FIRST_SCAN_CHANGE} first_scan FROM changes c LEFT JOIN hosts h ON h.ip=c.ip WHERE {' AND '.join(w)}", prm, p, "c.id DESC")
     lookup = _source_lookup(out["rows"])
     for r in out["rows"]:
         r["evidence"], r["engines"] = _event_evidence(r, lookup)
