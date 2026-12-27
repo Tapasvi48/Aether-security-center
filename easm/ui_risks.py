@@ -1,6 +1,8 @@
 """Risks view (read-only): every finding and exposure grouped by risk type instead of one row per host.
 
 GET /api/easm/risks                    one row per risk type, with how many assets it touches
+GET /api/easm/risks/{key}/detail       one risk by its key, whatever its status or evidence: what it is, why it
+                                       matters, how to fix it, who reported it and a few pieces of evidence
 GET /api/easm/risks/{key}/assets       the affected assets of one risk type (paged; `ids=1` for finding ids; csv)
 
 Risk types come from two kinds of data the console already holds:
@@ -16,7 +18,7 @@ Finding risks count the findings of ?evidence= (easm/vulnview.py): active by def
 risk also carries endpoints_active / endpoints_all (its open findings of each kind). Retired version-only CVEs never
 show.
 
-Keys: f:<vuln_id> · svc:<slug> · cert:<check> · tls:<check> · web:<check> (web:hdr:<header>) · dns:<check>.
+Keys: f:<vuln_id> (f:noid:<name> for a finding an engine reported without an id) · svc:<slug> · cert:<check> · tls:<check> · web:<check> (web:hdr:<header>) · dns:<check>.
 
 Status per risk: open / in progress / accepted / fixed counts of its affected items. Exposures from ports count a
 closed port as fixed; certificate and web checks have no history, so only open counts there. "New" counts open items
@@ -26,6 +28,7 @@ pass, so the list answers in tens of milliseconds on thousands of hosts."""
 import csv
 import hashlib
 import io
+import json
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -33,7 +36,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
-from . import colfilter, db, ui_certweb, vulnview
+from . import colfilter, db, evidence, ui_certweb, vulnview
 from .ui_exposure import _ended
 
 router = APIRouter()
@@ -45,7 +48,12 @@ CATEGORIES = [("vulnerability", "Vulnerability"), ("misconfiguration", "Misconfi
               ("web", "Web"), ("dns", "DNS")]
 CAT_LABEL = dict(CATEGORIES)
 SLA_DAYS = {"critical": 7, "high": 14, "medium": 30, "low": 90, "info": 90}   # same targets as the remediation hub
-_NOT_TELCO = "v.vuln_id NOT LIKE 'telco-exposure-%'"
+_NOT_TELCO = "COALESCE(v.vuln_id,'') NOT LIKE 'telco-exposure-%'"
+_NOID = "noid:"
+# what a finding is grouped by: its id, or its name when the engine gave no id (such a finding still has to be listed)
+_VID = (f"CASE WHEN TRIM(COALESCE(v.vuln_id,''))<>'' THEN v.vuln_id "
+        f"ELSE '{_NOID}'||COALESCE(NULLIF(TRIM(v.name),''),'Unnamed finding') END")
+_OPEN = f"(v.status IN ('open','in-progress') AND {_NOT_TELCO})"
 _SIZE_MAX = 500
 
 # ------------------------------------------------------------------ exposure catalogue (risky services on open ports)
@@ -228,10 +236,78 @@ def finding_category(vid, name):
     return "misconfiguration"
 
 
-def _generic_fix(vid):
+def _generic_fix(vid, name=""):
+    if _is_mismatch(vid, name):
+        return ("Check that the names on the certificate are yours and that users connect by one of them. If they use another name, "
+                "reissue the certificate with that name included. If they only ever use a listed name, accept the risk.")
     if str(vid or "").upper().startswith("CVE-"):
         return f"Apply the vendor fix for {vid} (upgrade to a patched release) or the mitigation in the vendor advisory."
     return "Review the finding on each affected asset and fix the configuration that triggers it."
+
+
+# what a finding of each category is and why it matters, when no engine sent a description
+_ABOUT = {
+    "vulnerability": ("A published software weakness was reported on this service.",
+                      "Anyone who can reach the service may be able to use it. The more reachable assets, the sooner it should be patched."),
+    "misconfiguration": ("The service answers in a way its settings should not allow.",
+                         "Unsafe settings give outsiders information or access without needing a software flaw."),
+    "certificate": ("The TLS certificate this service presents has a problem.",
+                    "Clients cannot fully trust the connection: users see warnings and learn to click through them."),
+    "tls": ("The service accepts weak or outdated encryption settings.",
+            "Weak protocols and ciphers can be attacked to read or change traffic on the path."),
+    "web": ("The web service is missing a protection or shows more than it should.",
+            "On its own this is rarely a way in, but it makes other attacks on the site and its users easier."),
+}
+_MISMATCH_RE = re.compile(r"(?i)hostname\s+'[^']*'\s+does not match|certificate does not match")
+
+
+def _is_mismatch(vid, name):
+    return str(vid or "") == "tls-hostname-mismatch" or bool(_MISMATCH_RE.search(str(name or "")))
+
+
+def about_finding(vid, name, category):
+    """(what it is, why it matters) of a finding, in plain words."""
+    if _is_mismatch(vid, name):
+        m = re.search(r"(?i)hostname\s+'([^']*)'", str(name or ""))
+        host = m.group(1) if m else ""
+        if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F:]*:[0-9a-fA-F:]+", host):
+            return (f"The check connected to the address {host}, and the certificate served there lists host names but not that address.",
+                    "This is normal when people reach the service by its name: certificates are issued for names. It only matters if "
+                    "clients connect by address, or if the names on the certificate are not yours.")
+        return ("The certificate served here does not list the host name that was used to reach it.",
+                "Browsers and clients show a warning, and users cannot tell this server from an impostor.")
+    what, why = _ABOUT.get(category, _ABOUT["misconfiguration"])
+    if str(vid or "").upper().startswith("CVE-"):
+        what = f"{vid.upper()}: a published software weakness was reported on this service."
+    return what, why
+
+
+def _evidence_text(info):
+    """One short plain-text line of what the engine saw, from vulns.info (JSON or text). '' when it kept nothing."""
+    if not info:
+        return ""
+    try:
+        d = json.loads(info) if isinstance(info, str) else info
+    except ValueError:
+        d = info
+    if isinstance(d, dict):
+        parts = []
+        for k in ("matched", "url", "evidence", "output", "extracted", "note"):
+            v = d.get(k)
+            if isinstance(v, (list, tuple)):
+                v = " · ".join(str(x.get("title") or x.get("output") or "") if isinstance(x, dict) else str(x) for x in v[:3])
+            elif isinstance(v, dict):
+                v = ""
+            v = str(v or "").strip()
+            if v and v not in parts:
+                parts.append(v)
+        d = " · ".join(parts)
+    elif isinstance(d, (list, tuple)):
+        d = " · ".join(str(x) for x in d[:3])
+    elif not isinstance(d, str):
+        d = ""
+    d = re.sub(r"\s+", " ", d).strip()
+    return d if len(d) <= 400 else d[:399] + "…"
 
 
 def _thresholds(c):
@@ -285,7 +361,7 @@ def _seed_scope(tid, col=None):
 
 
 def _risk(key, name, severity, category, kind, source, why="", fix="", generic=False):
-    return {"key": key, "name": name, "severity": severity, "category": category, "category_label": CAT_LABEL[category],
+    return {"key": key, "name": name, "what": "", "severity": severity, "category": category, "category_label": CAT_LABEL[category],
             "kind": kind, "source": source, "vuln_id": "", "affected": 0, "endpoints": 0, "open": 0, "in_progress": 0,
             "accepted": 0, "fixed": 0, "new": 0, "kev": 0, "epss": None, "cvss": None, "first_seen": None, "last_seen": None,
             "description": why, "remediation": fix, "remediation_generic": generic, "triage": kind == "finding",
@@ -305,15 +381,18 @@ def _kind_sql(kind):
     return f"v.status<>'{vulnview.RETIRED}' AND {vulnview.evidence_sql(kind, 'v')}"
 
 
-def _finding_risks(c, thr, tid, kind="active"):
+def _finding_risks(c, thr, tid, kind="active", only=None):
+    """One row per finding id; `only` keeps a single id (the detail panel)."""
     cte, cprm = _thr_cte(thr)
     scope, sprm = ("", [])
     if tid is not None:
         scope, sprm = _seed_scope(tid)
+    if only is not None:
+        scope, sprm = scope + f" AND {_VID}=?", list(sprm) + [only]
     act = "v.status IN ('open','in-progress')"
     actv = vulnview.active_evidence_sql("v")
     rows = c.execute(f"""WITH {cte}
-        SELECT v.vuln_id, MAX(v.name) name, MAX(CASE LOWER(v.severity) WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3
+        SELECT {_VID} vid, MAX(v.name) name, MAX(CASE LOWER(v.severity) WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3
                  WHEN 'low' THEN 2 ELSE 1 END) sev, MAX(COALESCE(v.kev,0)) kev, MAX(v.epss) epss, MAX(v.cvss) cvss,
                COUNT(DISTINCT CASE WHEN {act} THEN v.ip END) affected, SUM({act}) endpoints,
                SUM(v.status='open') open_n, SUM(v.status='in-progress') prog, SUM(v.status='accepted') acc, SUM(v.status='fixed') fixed,
@@ -321,17 +400,23 @@ def _finding_risks(c, thr, tid, kind="active"):
                MIN(v.first_seen) first_seen, MAX(v.last_seen) last_seen, MIN(CASE WHEN {act} THEN v.first_seen END) active_first,
                MAX(NULLIF(TRIM(v.remediation),'')) remediation, MAX(v.category) vcat
         FROM vulns v LEFT JOIN hosts h ON h.ip=v.ip LEFT JOIN thr ON thr.tid=h.target_id
-        WHERE COALESCE(v.vuln_id,'')<>'' AND {_NOT_TELCO} AND {_kind_sql(kind)}{scope} GROUP BY v.vuln_id""", cprm + sprm).fetchall()
-    both = {r[0]: (r[1] or 0, r[2] or 0) for r in c.execute(f"""SELECT v.vuln_id, SUM(CASE WHEN {actv} THEN 1 ELSE 0 END), COUNT(*)
-        FROM vulns v LEFT JOIN hosts h ON h.ip=v.ip WHERE {vulnview.open_sql('v')}{scope} GROUP BY v.vuln_id""", sprm)}
+        WHERE {_NOT_TELCO} AND {_kind_sql(kind)}{scope} GROUP BY vid""", cprm + sprm).fetchall()
+    both = {r[0]: (r[1] or 0, r[2] or 0) for r in c.execute(f"""SELECT {_VID} vid, SUM(CASE WHEN {actv} THEN 1 ELSE 0 END), COUNT(*)
+        FROM vulns v LEFT JOIN hosts h ON h.ip=v.ip WHERE {_OPEN}{scope} GROUP BY vid""", sprm)}
     hub = {r[0]: r for r in c.execute("SELECT sig, owner, status FROM remediation")}
     out = []
     for r in rows:
         sev = SEV_ORDER[5 - (r["sev"] or 1)]
-        vid, name = r["vuln_id"], r["name"] or r["vuln_id"]
-        x = _risk("f:" + vid, name, sev, finding_category(vid, name), "finding", "finding",
-                  fix=r["remediation"] or _generic_fix(vid), generic=not r["remediation"])
-        x.update({"vuln_id": vid, "affected": r["affected"] or 0, "endpoints": r["endpoints"] or 0, "open": r["open_n"] or 0,
+        vid = r["vid"]
+        noid = vid.startswith(_NOID)
+        shown = "" if noid else vid
+        name = r["name"] or (vid[len(_NOID):] if noid else vid)
+        cat = finding_category(shown, name)
+        what, why = about_finding(shown, name, cat)
+        x = _risk("f:" + vid, name, sev, cat, "finding", "finding", why,
+                  fix=r["remediation"] or _generic_fix(shown, name), generic=not r["remediation"])
+        x["what"] = what
+        x.update({"vuln_id": shown, "affected": r["affected"] or 0, "endpoints": r["endpoints"] or 0, "open": r["open_n"] or 0,
                   "in_progress": r["prog"] or 0, "accepted": r["acc"] or 0, "fixed": r["fixed"] or 0, "new": r["new_n"] or 0,
                   "kev": int(r["kev"] or 0), "epss": r["epss"], "cvss": r["cvss"], "first_seen": r["first_seen"],
                   "last_seen": r["last_seen"], "engine_category": r["vcat"] or "",
@@ -572,7 +657,7 @@ def _lst(v):
 
 
 def _match_q(x, q):
-    hay = " ".join([x["key"], x["name"], x["vuln_id"], x["category_label"], x["description"], x["remediation"],
+    hay = " ".join([x["key"], x["name"], x["vuln_id"], x["category_label"], "" if x["kind"] == "finding" else x["description"], x["remediation"],
                     " ".join(str(p) for p in x["ports"])]).lower()
     return all(t in hay for t in q.split())
 
@@ -634,7 +719,7 @@ def _assets_at_risk(rows, tid, kind="active"):
         scope, sprm = _seed_scope(tid, "ip")
     for i in range(0, len(fids), 500):
         part = fids[i:i + 500]
-        seen |= {r[0] for r in c.execute(f"SELECT DISTINCT ip FROM vulns v WHERE {vulnview.sql(kind, 'v')} AND vuln_id IN "
+        seen |= {r[0] for r in c.execute(f"SELECT DISTINCT ip FROM vulns v WHERE {_OPEN} AND {vulnview.evidence_sql(kind, 'v')} AND {_VID} IN "
                                          f"({','.join('?' * len(part))}){scope}", part + sprm)}
     slugs = {k[4:] for k in keys if k.startswith("svc:")}
     if slugs:
@@ -653,6 +738,24 @@ def _extra_assets(rows, ips, thr_ip):
     if any(k.startswith("web:") for k in keys):
         seen |= {r["ip"] for r in _web_rows(ips) if keys.intersection(_web_keys(r))}
     return seen
+
+
+def _evidence_counts(p, tid):
+    """Finding risks behind this page's filters, active and passive apart: {kind: {risks, findings}}. A risk whose
+    findings are only passive is not in the default list, so the page has to say that it exists."""
+    c = db.get_conn()
+    thr, now = _thresholds(c), datetime.now(timezone.utc)
+    n = {"in-progress": lambda x: x["in_progress"], "accepted": lambda x: x["accepted"], "fixed": lambda x: x["fixed"],
+         "all": lambda x: x["open"] + x["in_progress"] + x["accepted"] + x["fixed"]}.get(
+             str(p.get("status") or "open").strip().lower(), lambda x: x["open"] + x["in_progress"])
+    out = {}
+    for k in ("active", "passive"):
+        rows = _finding_risks(c, thr, tid, k)
+        for x in rows:
+            _sla(x, now)
+        rows, _c = colfilter.apply(apply_filters(rows, p), _RISK_COLS, {a: b for a, b in p.items() if a != "cols"})
+        out[k] = {"risks": len(rows), "findings": sum(n(x) for x in rows)}
+    return out
 
 
 def _public(x):
@@ -722,6 +825,8 @@ def risks(request: Request):
     tid, ips = _scope(p)
     vk = vulnview.kind(p)
     all_rows, since, thr_ip = build(tid, ips, vk)
+    if vk == "passive":   # exposures come from what our own scans saw, so they are never passive
+        all_rows = [x for x in all_rows if x["kind"] == "finding"]
     rows = apply_filters(all_rows, p)
     rows, cols = colfilter.apply(rows, _RISK_COLS, p)
     rows, sort, d = sort_rows(rows, p)
@@ -744,10 +849,61 @@ def risks(request: Request):
                     "finding_endpoints_active": sum(x.get("endpoints_active", 0) for x in rows if x["kind"] == "finding"),
                     "finding_endpoints_all": sum(x.get("endpoints_all", 0) for x in rows if x["kind"] == "finding"),
                     "exposures": sum(1 for x in rows if x["kind"] == "exposure"),
-                    "severity": by_sev, "category": by_cat},
+                    "severity": by_sev, "category": by_cat, "evidence": _evidence_counts(p, tid)},
         "categories": [{"key": k, "label": l} for k, l in CATEGORIES],
         "targets": targets, "since": since, "took_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
+
+
+# ------------------------------------------------------------------ one risk
+def _one(key, tid, ips, kind):
+    """The risk row of `key`, or None. Only the source the key belongs to is read."""
+    c = db.get_conn()
+    thr = _thresholds(c)
+    if key.startswith("f:"):
+        rows = _finding_risks(c, thr, tid, kind, only=key[2:])
+    elif key.startswith("svc:"):
+        rows = _service_risks(c, thr, tid)
+    elif key.startswith(("cert:", "tls:")):
+        rows = _cert_risks(ips, _thr_ip(c, thr))
+    elif key.startswith("web:"):
+        rows = _web_risks(ips, _thr_ip(c, thr))
+    elif key.startswith("dns:"):
+        rows = _dns_risks(tid, thr)
+    else:
+        rows = []
+    x = next((r for r in rows if r["key"] == key), None)
+    if x:
+        _sla(x, datetime.now(timezone.utc))
+    return x
+
+
+@router.get("/api/easm/risks/{key:path}/detail")
+def risk_detail(key: str, request: Request):
+    """One risk by its key: the list row (open, accepted or fixed alike) plus who reported it and up to five pieces of
+    evidence. evidence=active|passive|all as in the list; a risk with no finding of that kind falls back to all."""
+    p = dict(request.query_params)
+    tid, ips = _scope(p)
+    vk = vulnview.kind(p)
+    x = _one(key, tid, ips, vk)
+    if x is None and vk != "all" and key.startswith("f:"):
+        vk = "all"
+        x = _one(key, tid, ips, vk)
+    if x is None:
+        raise HTTPException(404, "No such risk")
+    sources, seen = {}, []
+    if key.startswith("f:"):
+        scope, sprm = _seed_scope(tid) if tid is not None else ("", [])
+        for r in db.get_conn().execute(f"""SELECT v.ip, v.port, v.source, v.confidence, v.info FROM vulns v LEFT JOIN hosts h ON h.ip=v.ip
+                WHERE {_VID}=? AND {_kind_sql(vk)}{scope} ORDER BY v.last_seen DESC LIMIT 5000""", [key[2:]] + sprm):
+            r = dict(r)
+            for t in evidence.tokens(r["source"]) or [""]:
+                sources[t] = sources.get(t, 0) + 1
+            txt = _evidence_text(r["info"])
+            if txt and len(seen) < 5 and all(txt != e["text"] for e in seen):
+                seen.append({"ip": r["ip"], "port": r["port"], "text": txt})
+    return {"risk": _public(x), "evidence_kind": vk, "evidence": seen,
+            "sources": [{"source": k, "n": n} for k, n in sorted(sources.items(), key=lambda a: -a[1]) if k]}
 
 
 # ------------------------------------------------------------------ affected assets of one risk
@@ -776,7 +932,7 @@ def _finding_assets(vid, p, tid):
     st = str(p.get("status") or "open").lower()
     w, prm = _status_where("v.status", st, {"open": ("open", "in-progress"), "in-progress": ("in-progress",),
                                              "accepted": ("accepted",), "fixed": ("fixed",)})
-    where = [f"v.vuln_id=?", w, _kind_sql(vulnview.kind(p))]
+    where = [f"{_VID}=?", w, _kind_sql(vulnview.kind(p))]
     prm = [vid] + prm
     if tid is not None:
         ssql, sprm_ = _seed_scope(tid)
@@ -788,7 +944,7 @@ def _finding_assets(vid, p, tid):
         prm += [f"%{q}%", f"%{q}%", f"%{q}%", q]
     base = f"FROM vulns v LEFT JOIN hosts h ON h.ip=v.ip LEFT JOIN targets t ON t.id=h.target_id WHERE {' AND '.join(where)}"
     c = db.get_conn()
-    if not c.execute("SELECT 1 FROM vulns WHERE vuln_id=? LIMIT 1", (vid,)).fetchone():
+    if not c.execute(f"SELECT 1 FROM vulns v WHERE {_VID}=? AND {_NOT_TELCO} LIMIT 1", (vid,)).fetchone():
         raise HTTPException(404, "No such risk")
     if str(p.get("ids") or "") == "1":
         return {"ids": [r[0] for r in c.execute(f"SELECT v.id {base} LIMIT 10000", prm)]}
@@ -796,11 +952,11 @@ def _finding_assets(vid, p, tid):
     order = _FINDING_SORT.get(p.get("sort"), _FINDING_SORT["asset"])
     d = "DESC" if p.get("dir") == "desc" else "ASC"
     order = ", ".join(f"{o.strip()} {d}" for o in order.split(","))
-    sql = f"""SELECT v.id, v.ip, v.port, v.name, v.severity, v.status, v.cvss, v.epss, COALESCE(v.kev,0) kev, v.source,
+    sql = f"""SELECT v.id, v.ip, v.port, v.name, v.severity, v.status, v.cvss, v.epss, COALESCE(v.kev,0) kev, v.source, v.confidence, v.info,
                      v.first_seen, v.last_seen, v.remark, h.hostname, h.asn, h.target_id, t.label target {base} ORDER BY {order}"""
     return _rows_out(c, sql, prm, p, total, lambda r: {
-        **r, "asset": r["ip"],
-        "detail": " · ".join(x for x in ((f"reported by {r['source']}" if r.get("source") else ""), (r.get("remark") or "")) if x),
+        **{k: v for k, v in r.items() if k != "info"}, "asset": r["ip"], "evidence": vulnview.row_kind(r),
+        "detail": " · ".join(x for x in (_evidence_text(r.get("info")), (r.get("remark") or "")) if x),
         "status": "in_progress" if r["status"] == "in-progress" else (r["status"] or "open")})
 
 
