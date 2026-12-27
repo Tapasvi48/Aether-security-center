@@ -392,6 +392,7 @@ DEFAULT_SETTINGS = {
     "osint_wayback": "1",                  # Wayback Machine CDX host extraction (keyless)
     "osint_certspotter": "1",              # Cert Spotter certificate transparency (keyless free tier)
     "osint_anubis": "1",                   # Anubis sub-domain DB (anubisdb.com, keyless)
+    "urlscan_enabled": "1",                # urlscan.io search (works without a key; a free key raises its limit)
     "osint_rapiddns": "1",                 # RapidDNS.io sub-domain list (keyless HTML table)
     "gau_enabled": "1",                    # gau: hostnames from Wayback/CommonCrawl/OTX/urlscan URL archives (slow, ~100 s)
     "osint_alienvault": "1",               # AlienVault OTX passive DNS — only runs when otx_key is set (anonymous calls get HTTP 429)

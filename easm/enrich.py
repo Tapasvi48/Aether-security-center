@@ -2004,7 +2004,7 @@ def subdomains(domain, s, phase=lambda m: None, emails=None, records=None):
         parts = []
     for part in parts:
         for n, src in part.items():
-            found.setdefault(n, src)
+            found[n] = "+".join(dict.fromkeys([*found[n].split("+"), *str(src).split("+")])) if n in found else str(src)
     names = sorted(found)[:2000]
     ips = {}
     if s.get("dnsx_enabled", "1") == "1":

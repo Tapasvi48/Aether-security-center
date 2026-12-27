@@ -116,14 +116,6 @@ def alienvault(domain, key=""):
 
 
 # ------------------------------------------------------------------ free-tier keyed sources
-def securitytrails(domain, key):
-    if not key:
-        return set()
-    data, _ = sources._get(f"https://api.securitytrails.com/v1/domain/{domain}/subdomains?children_only=false",
-                           timeout=10, retries=1, headers={"APIKEY": key})
-    return _names_from([f"{sub}.{domain}" for sub in (data or {}).get("subdomains", [])], domain)
-
-
 def chaos(domain, key):
     if not key:
         return set()
@@ -144,7 +136,7 @@ def urlscan(domain, key=""):
 
 # ------------------------------------------------------------------ aggregator
 def gather_subdomains(domain, s, phase=lambda m: None):
-    """Run every enabled free passive source concurrently; return {host: 'source'}. Cached per domain for a day."""
+    """Run every enabled free passive source concurrently; return {host: 'source+source'}. Cached per domain for a day."""
     from concurrent.futures import as_completed
     from .jobctx import JobPool as ThreadPoolExecutor
     jobs = []
@@ -160,11 +152,9 @@ def gather_subdomains(domain, s, phase=lambda m: None):
         jobs.append(("anubis", lambda: anubis(domain)))
     if s.get("osint_alienvault", "1") == "1" and s.get("otx_key"):
         jobs.append(("alienvault", lambda: alienvault(domain, s.get("otx_key", ""))))
-    if s.get("securitytrails_key"):
-        jobs.append(("securitytrails", lambda: securitytrails(domain, s["securitytrails_key"])))
     # Chaos (ProjectDiscovery's dataset) is not used: no ProjectDiscovery tools or services (owner's rule, Dec 23)
-    if s.get("urlscan_key"):
-        jobs.append(("urlscan", lambda: urlscan(domain, s["urlscan_key"])))
+    if s.get("urlscan_enabled", "1") == "1":
+        jobs.append(("urlscan", lambda: urlscan(domain, s.get("urlscan_key") or "")))
     # gau is a separate switch because one call walks the URL archives (bounded at 60 s below)
     if s.get("gau_enabled", "1") == "1" and sources.tool_exe("gau"):
         jobs.append(("gau", lambda: gau(domain)))
@@ -187,8 +177,8 @@ def gather_subdomains(domain, s, phase=lambda m: None):
             if not isinstance(names, (set, list, tuple, frozenset)):   # a bad/stale cache entry must not iterate as chars
                 names = set()
             for h in names:
-                found.setdefault(h, name)
-    return found
+                found.setdefault(h, set()).add(name)
+    return {h: "+".join(sorted(srcs)) for h, srcs in found.items()}   # every source that knew the name
 
 
 # ------------------------------------------------------------------ CLI OSINT tools

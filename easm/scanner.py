@@ -601,7 +601,7 @@ def _run_cancellable(cmd, timeout, cancel_event=None, **kw):
                 want, least = ratebudget.wanted(cmd, s_now)
                 own = ratebudget.asked(cmd) or want
                 try:
-                    granted = ratebudget.BUDGET.acquire(want, least, lambda: ratebudget.total(db.get_settings()),
+                    granted = ratebudget.BUDGET.acquire(want, least, lambda: ratebudget.ceiling(db.get_settings()),
                                                         cancel_event)
                 except ratebudget.Cancelled:
                     raise ScanCancelled("Cancelled by user while waiting for packet-rate budget") from None
@@ -1688,6 +1688,8 @@ def full_sweep_one_stage_ok(n_addr, s):
     except (TypeError, ValueError):
         limit = 0
     secs = n_addr * full_sweep_secs_per_addr(s)
+    if n_addr <= 1:
+        return True, secs   # one address: a first top-port pass would only be a second masscan, however low the rate
     return (limit <= 0 or secs <= limit), secs
 
 
@@ -2212,6 +2214,9 @@ def _nmap_xml_complete(xml_text):
     return bool(xml_text) and "</nmaprun>" in xml_text[-4096:]
 
 
+UDP_ALL_MAX_SECS = 7200   # one host's all-port UDP pass is given up after two hours
+
+
 def _nmap_udp_cmd(value, s):
     """(nmap UDP command, port list) — shared by the scan and the Scan Policies preview."""
     extra = {int(x) for x in re.findall(r"\d+", s.get("udp_ports") or "")}
@@ -2219,11 +2224,19 @@ def _nmap_udp_cmd(value, s):
     plist = ",".join(str(p) for p in ports)
     # its own, shorter limit: on a filtered host every UDP port answers nothing and -sV then probes each one
     host_to = int(s.get("udp_host_timeout") or s.get("host_timeout") or 180)
+    rate_flags = _probe_rate_flags(s)
+    if s.get("udp_all_ports") == "1":
+        # every UDP port: half the packet ceiling instead of a verify's small share, and time for one retry of every
+        # port at the least rate the shared budget may grant (a quarter of what is asked)
+        ports, plist = list(range(1, 65536)), "1-65535"
+        rate = max(1, ratebudget.total(s) // 2)
+        rate_flags = ["--min-rate", str(rate), "--max-rate", str(rate)]
+        host_to = max(host_to, min(UDP_ALL_MAX_SECS, int(65535 * 2 / max(1, rate // 4) * 1.3) + 120))
     # UDP is inherently slow (ICMP-rate-limited silence on closed ports). --max-retries 1, a floor min-rate and
     # --version-light keep it bounded; nmap sends each port's own protocol payload (DNS, SNMP, NTP, IKE, SIP OPTIONS,
     # GTP echo ...) and version-probes the handful of ports that answer, so a UDP service is named by what answered.
     cmd = ["nmap", "-sU", "-sV", "--version-light", "-Pn", "-T4", "--open", "-oX", "-",
-           "--host-timeout", f"{host_to}s", "--max-retries", "1", *_probe_rate_flags(s), "--defeat-icmp-ratelimit",
+           "--host-timeout", f"{host_to}s", "--max-retries", "1", *rate_flags, "--defeat-icmp-ratelimit",
            "-p", plist] + value.split()
     return cmd, ports
 
@@ -2234,7 +2247,7 @@ def _nmap_udp(value, s, phase, cancel_event=None, errors=None):
     cmd, ports = _nmap_udp_cmd(value, s)
     phase(f"udp scan · {len(ports)} ports · {value}")
     try:
-        proc = _run_cancellable(cmd, 1800, cancel_event)
+        proc = _run_cancellable(cmd, UDP_ALL_MAX_SECS + 600 if s.get("udp_all_ports") == "1" else 1800, cancel_event)
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as e:
         phase(f"nmap udp error: {e}")
         if errors is not None:
@@ -3610,6 +3623,7 @@ def _worker(job, *args, **kwargs):
     try:
         return _worker_body(job, *args, **kwargs)
     finally:
+        ratebudget.drop_ceiling(id(job))
         jobctx.set_job(prev[0])
         jobctx.set_cancel(prev[1])
         if job.get("scan_id") and WARM_PROFILES_IN_BACKGROUND:
@@ -3656,7 +3670,10 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         # engines ran and may close their findings, sweep stamps, deep fingerprints) follows the policy. A profile
         # chosen for this run (Scan now / re-run) replaces the stored policy's steps for this run only.
         from . import policy as _policy
+        ceiling = ratebudget.total(s)
         s = _policy.run_settings(s, policy or "ondemand", scan_profile)
+        if ratebudget.total(s) > ceiling:
+            ratebudget.raise_ceiling(id(job), s)   # dropped when the run ends (_worker)
     profile = "standard"   # one full scan every time — there is no profile choice
     # a batch scan (the scheduler packs small due seeds into one run, see scheduler_tick) carries its seeds here
     target_ids = sorted({int(x) for x in (job.get("scope_target_ids") or [])}) if not target_id else []
@@ -4477,7 +4494,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         udp_errs = []
         silent_pending = []   # small seeds' addresses the sweep found nothing on (nmap-checked in batches)
         udp_on = active_on and s.get("udp_enabled", "1") == "1"
-        udp_batch = max(1, _int("udp_batch_hosts", 32))
+        udp_batch = max(1, _int("udp_batch_hosts", 32)) if s.get("udp_all_ports") != "1" else 1   # all ports: a host at a time
         udp_workers = max(1, _int("udp_workers", 2))
         silent_batch = max(1, _int("silent_verify_batch", 64))
 
@@ -5831,9 +5848,8 @@ def command_preview(pol, s=None, profile=None):
     if "crtsh" in passive:
         add("passive", "crtsh", "GET https://crt.sh/?q=%25.example.com&output=json", "certificate-transparency names", "http")
     if "reputation" in passive:
-        feeds = [_policy.REPUTATION_LABEL[t] for t in _policy.REPUTATION_TOKENS if t in (pol.get("reputation_feeds") or [])]
-        add("passive", "reputation", f"GET {' / '.join(feeds) or 'no feed chosen'} for {host}",
-            "only the chosen feeds that have a key or keyless access", "http")
+        for t in pol.get("reputation_feeds") or []:
+            add("passive", t, f"ask {_policy.REPUTATION_LABEL[t]} about {host}", "needs its free API key", "http")
     if "subfinder" in passive:
         add("passive", "subfinder", enrich.subfinder_cmd("subfinder", "example.com", s), "domain seeds only; passive sources")
         add("passive", "assetfinder", ["assetfinder", "--subs-only", "example.com"], "beside subfinder, at the same time")
@@ -5842,8 +5858,9 @@ def command_preview(pol, s=None, profile=None):
     if "takeover" in passive:
         add("passive", "takeover", "resolve each sub-domain's CNAME and match it against known takeover fingerprints", "", "http")
     if "osint" in passive:
-        srcs = [_policy.OSINT_LABEL[t] for t in _policy.OSINT_SOURCES if t in (pol.get("osint_sources") or [])]
-        add("passive", "osint", f"GET {' · '.join(srcs) or 'no source chosen'} for example.com", "domain seeds only; keyed sources need their key", "http")
+        for t in pol.get("osint_sources") or []:
+            add("passive", t, f"ask {_policy.OSINT_LABEL[t]} for sub-domains of example.com",
+                "domain seeds only" + ("; needs its free API key" if t == "alienvault" else ""), "http")
     if pol.get("ports") != "off" and engines:
         full = pol["ports"] == "full"
         if full:
@@ -5879,7 +5896,8 @@ def command_preview(pol, s=None, profile=None):
                 "second look, only at ports the first pass could not identify (example: 5060, 7000): every version "
                 "probe + the port's own banner; a port nothing identifies stays 'unknown', never named from its number")
     if pol.get("udp"):
-        add("udp", "nmap", _nmap_udp_cmd(host, s)[0], "major UDP services")
+        add("udp", "nmap", _nmap_udp_cmd(host, s)[0],
+            "every UDP port; one host at a time" if s.get("udp_all_ports") == "1" else "common UDP services")
     if pol.get("katana"):
         add("katana", "katana", enrich.katana_cmd("katana", "<web-urls.txt>", int(s.get("katana_timeout") or 90)),
             "same host only (hakrawler when katana is missing)")

@@ -66,7 +66,7 @@ class ProfileTests(unittest.TestCase):
     def test_fast_is_the_lightest_active_scan(self):
         f = policy.PROFILES["fast"]
         self.assertEqual(f["passive"], ["internetdb"])          # InternetDB ports go to nmap with the sweep's
-        self.assertEqual((f["ports"], f["engines"], f["nmap_mode"]), ("top", ["masscan"], "fast"))
+        self.assertEqual((f["ports"], f["engines"], f["nmap_mode"]), ("full", ["masscan"], "fast"))
         self.assertTrue(f["verify"] and f["identity"])
         self.assertEqual(f["web"], ["httpx", "tlsx"])            # web title / tech / headers + certificate
         for k in ("udp", "katana", "nuclei", "screenshots", "mirror", "bbot"):
@@ -79,7 +79,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_medium_sits_between_fast_and_standard(self):
         m, f, s = policy.PROFILES["medium"], policy.PROFILES["fast"], policy.PROFILES["standard"]
-        self.assertEqual((m["ports"], m["nmap_mode"]), ("top", "standard"))   # no full sweep (Standard: auto)
+        self.assertEqual((m["ports"], m["nmap_mode"]), ("full", "standard"))
         self.assertTrue(m["udp"] and m["screenshots"])
         self.assertFalse(m["katana"] or m["mirror"])
         self.assertIn("sslscan", m["web"])
@@ -178,11 +178,11 @@ class StoredPolicyTests(DBCase):
         fast = d["profiles"][0]
         self.assertEqual(fast["steps"], policy.PROFILES["fast"])
         self.assertEqual(fast["tuning"]["warm_top_ports"], 100)
-        self.assertIn("<top-100+major", fast["commands"]["ports"][0]["cmd"])
+        self.assertIn("-p 1-65535", fast["commands"]["ports"][0]["cmd"])
         policy.save({"ondemand": policy.PROFILES["fast"]}, who="t")
         d = policy.overview()   # a policy saved as Fast previews Fast's tuned commands
         self.assertEqual(d["profile_of"]["ondemand"], "fast")
-        self.assertIn("<top-100+major", d["commands"]["ondemand"]["ports"][0]["cmd"])
+        self.assertIn("-p 1-65535", d["commands"]["ondemand"]["ports"][0]["cmd"])
 
     def test_old_databases_gain_the_columns(self):
         cols = {r[1] for r in self.c.execute("PRAGMA table_info(scans)")}

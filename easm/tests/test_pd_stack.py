@@ -277,7 +277,7 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(ok["nuclei"])
         self.assertEqual(policy.effective_settings({}, ok)["nuclei_enabled"], "1")
         self.assertEqual(policy.WEB_LABEL["httpx"], "httpx")
-        self.assertEqual({"naabu", "chaos"}, policy.REMOVED_TOKENS)
+        self.assertEqual({"naabu", "chaos", "securitytrails"}, policy.REMOVED_TOKENS)
 
     def test_a_standard_policy_saved_while_nuclei_was_removed_reads_as_standard(self):
         from easm import db

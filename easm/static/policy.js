@@ -54,15 +54,20 @@
   // section headings, by the index of the stage they open
   const GROUP_AT = { 0: "Discovery", 4: "Web & vulnerabilities", 7: "Enrichment" };
 
+  /* the two lists of single sources behind the passive stage; the server's "reputation" / "osint" switches follow them */
+  const GROUPS = { reputation: "reputation_feeds", osint: "osint_sources" };
+  const syncGroups = (p) => { p.passive = p.passive.filter((t) => !GROUPS[t]).concat(Object.keys(GROUPS).filter((t) => (p[GROUPS[t]] || []).length)); };
+  const RATE = { min: 10, max: 100000 };
+  const sweepTime = (rate) => { const n = Math.round(65535 / rate); return n < 100 ? `${n} s` : `${Math.round(n / 60)} min`; };
+
   /* keep a policy runnable while it is edited: the server refuses the same combinations (policy.validate) */
   function settle(p, key, byKey) {
     if (NEEDS_VERIFY.includes(key) && isOn(p, key) && !p.verify) p.verify = true;
-    if (key === "engines" && !p.engines.length) p.ports = "off";
-    if (key === "ports" && p.ports === "off") p.verify = false;
-    if (p.verify && p.ports === "off") p.ports = "top";
+    if (key === "engines" || p.verify) p.ports = "full";
     if (p.ports !== "off" && !p.engines.length) p.engines = ["masscan"];
     if (!p.verify) NEEDS_VERIFY.forEach((k) => { p[k] = k === "web" ? [] : false; });
     // a policy that runs neither a sweep nor a passive source is refused by the server, so keep one
+    syncGroups(p);
     if (p.ports === "off" && !p.passive.length && byKey) p.passive = (byKey.passive || { tools: [] }).tools.slice(0, 2);
   }
 
@@ -97,15 +102,14 @@
     const DOC = () => window.TOOLDOC || { tools: {}, parse: () => ({ items: [] }) };
     const pvCache = {};   // steps -> the exact commands a scan with them would run
     const preview = async (steps) => { const key = JSON.stringify(steps); return (pvCache[key] = pvCache[key] || await api("/policies/preview?steps=" + encodeURIComponent(key))); };
-    let SWEEP = {};
-    const setSweep = () => { SWEEP = { off: "Off", top: `Top ${top}`, auto: `Auto (top ${top}, full when due)`, full: "All 65,535 ports" }; }; setSweep();
+    const rateOf = (p) => p.masscan_rate || Number(st.fast_rate) || 1000;
     const DEEP = { off: "Off", due: "When due", on: "Every run" };
 
     /* ---- real status of every tool / source (server: _policy_tool_status) ---- */
     let TS = d.tool_status || {};
     let RUN = {}, PL = {}, DP = {};
     slow.then((x) => { if (!x || !v.isConnected || (typeof viewStale === "function" && viewStale(v))) return;
-      d.settings = st = x.settings || {}; top = st.warm_top_ports || 1000; setSweep(); d.seeds = x.seeds; d.tool_status = TS = x.tool_status || {};
+      d.settings = st = x.settings || {}; d.seeds = x.seeds; d.tool_status = TS = x.tool_status || {};
       RUN = TS._runner || {}; PL = x.port_lists || {}; DP = x.deep_profile || {}; paint(); });
     // status only — everything else on the page uses the console's neutral palette and its one accent
     const TONE = { ok: ["#0f9d63", "rgba(15,157,99,.10)", "#0f9d63"], warn: ["#b26a00", "rgba(199,119,0,.10)", "#c77700"], fail: ["#dc2626", "rgba(220,38,38,.08)", "#dc2626"] };
@@ -119,7 +123,10 @@
       const out = [];
       for (const k of sg.keys) {
         const step = byKey[k]; if (!step) continue;
-        if (step.type === "tools") step.tools.forEach((t) => out.push([k, t, toolLabel(step, t), true]));
+        if (k === "passive") {
+          step.tools.filter((t) => !GROUPS[t]).forEach((t) => out.push([k, t, toolLabel(step, t), true]));
+          Object.values(GROUPS).forEach((g) => byKey[g] && byKey[g].tools.forEach((t) => out.push([g, t, toolLabel(byKey[g], t), true, g === "osint_sources" && t === "alienvault" ? "Host names that pointed at the domain" : ""])));
+        } else if (step.type === "tools") step.tools.forEach((t) => out.push([k, t, toolLabel(step, t), true]));
         else if (k === "verify") out.push([k, "nmap", "nmap", false]);
         else if (k === "udp") out.push([k, "nmap", "nmap (UDP)", false]);
         else if (k === "katana") out.push([k, "katana", "katana crawler (hakrawler fallback)", false]);
@@ -133,8 +140,11 @@
       return out;
     };
     const TOOL_WHAT = { internetdb: "Ports, CVEs and names Shodan already recorded", crtsh: "Certificate-transparency names",
-      reputation: "Malware / abuse / exposure reputation of each address", subfinder: "subfinder + assetfinder: passive sub-domain enumeration", dnsx: "dnsx (dig as fallback): resolves the names found",
-      takeover: "Dangling CNAMEs a third party could claim", osint: "More sub-domains from public databases", masscan: "Fast raw SYN port sweep",
+      alienvault: "Threat reports and past host names of each address", virustotal: "Which security vendors flag the address", abuseipdb: "Abuse reports about the address",
+      leakix: "Exposed services and leaks already seen", urlhaus: "Malware links hosted on the address",
+      hackertarget: "Sub-domains from host search", wayback: "Host names in the web archive", certspotter: "Names in certificate logs", anubis: "Sub-domain database",
+      rapiddns: "Names in a public DNS index", gau: "Host names in archived links", findomain: "Names from several certificate logs", urlscan: "Host names in public page scans", subfinder: "subfinder + assetfinder: passive sub-domain enumeration", dnsx: "dnsx (dig as fallback): resolves the names found",
+      takeover: "Dangling CNAMEs a third party could claim", masscan: "Fast raw SYN port sweep",
       rdap: "Owner, ASN and country of each host", bbot: "Removed: has an interactsh (OAST) module", nuclei: "Vulnerability templates; interactsh off, callback templates removed",
       nessus: "Plugin-based deep vulnerability scan", openvas: "Greenbone deep vulnerability scan" };
     const stageState = (cad, sg) => {
@@ -146,10 +156,10 @@
       return { on, worst: states.includes("fail") ? "fail" : states.includes("warn") ? "warn" : states.length ? "ok" : null, n: tools.length,
                bad: states.filter((x) => x !== "ok").length };
     };
-    const TEST_OF = { reputation: "reputation", osint: "osint", masscan: "masscan", naabu: "naabu", rdap: "rdap" };
+    const TEST_OF = { masscan: "masscan", naabu: "naabu", rdap: "rdap" };
     const SRC_TEST = { virustotal: "virustotal", alienvault: "alienvault", abuseipdb: "abuseipdb", leakix: "leakix", urlhaus: "urlhaus",
       hackertarget: "osint_hackertarget", wayback: "osint_wayback", certspotter: "osint_certspotter", anubis: "osint_anubis", rapiddns: "osint_rapiddns",
-      urlscan: "urlscan_key", securitytrails: "securitytrails_key", chaos: "chaos_key", gau: "gau", findomain: "findomain" };
+      urlscan: "urlscan_key", gau: "gau", findomain: "findomain" };
     /* a switch for including a tool / source in this policy (the button keeps the data-tstep contract) */
     const pill = (cad, stepKey, tool, on, label) => `<button type="button" role="switch" aria-checked="${on}" aria-label="Include ${esc(label)}" data-cad="${cad}" data-tstep="${stepKey}" data-tool="${esc(tool)}" ${canEdit ? "" : "disabled"}
         class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 ${on ? "bg-accent" : "bg-[#d3d9e2]"} ${canEdit ? "cursor-pointer" : "cursor-not-allowed opacity-60"}" title="${on ? "Included — click to leave it out" : "Left out — click to include"}">
@@ -171,7 +181,7 @@
               ${selectable ? "" : `<span class="shrink-0 inline-flex items-center gap-1 rounded-md bg-surface2 px-1.5 py-0.5 text-[10.5px] font-medium text-muted" title="Runs whenever this stage is on">${ph("lock-simple", "text-[10px]")}Always on</span>`}</div>
             ${what ? `<p class="text-[12px] text-muted leading-snug mt-0.5 line-clamp-2">${esc(what)}</p>` : ""}
             <div class="mt-2">${on ? badge(st) : `<span class="inline-flex h-[22px] items-center rounded-full bg-surface2 px-2 text-[11.5px] font-medium text-muted">Not included</span>`}</div>
-            ${on && st && st.note ? `<p class="text-[11.5px] text-muted leading-snug mt-1.5 line-clamp-2" title="${esc(st.note)}">${esc(st.note)}</p>` : ""}
+            ${on && st && st.label === "Needs API key" ? `<a href="#connectors" class="inline-block mt-1.5 text-[12px] font-medium text-accent hover:underline">Add its free key</a>` : on && st && st.note ? `<p class="text-[11.5px] text-muted leading-snug mt-1.5 line-clamp-2" title="${esc(st.note)}">${esc(st.note)}</p>` : ""}
           </div>
           ${selectable ? pill(cad, stepKey, opts.toolKey || tool, on, label) : ""}
         </div>
@@ -182,33 +192,24 @@
     const cardGrid = (cards, cols = "md:grid-cols-2") => `<div class="grid ${cols} gap-3">${cards}</div>`;
     const count = (n) => `<span class="ml-1.5 rounded-full bg-surface2 px-2 py-0.5 text-[11.5px] font-medium text-fg2 align-middle">${n}</span>`;
     const sectionHead = (title, sub, right = "") => `<div class="flex flex-wrap items-end gap-3 mb-3"><div><h3 class="text-[13.5px] font-semibold text-fg">${title}</h3>${sub ? `<p class="text-[12.5px] text-muted mt-0.5">${sub}</p>` : ""}</div><div class="ml-auto flex items-center gap-2">${right}</div></div>`;
-    const sourceTable = (cad, stepKey, title, hint) => {
-      const step = byKey[stepKey]; if (!step) return "";
-      const chosen = new Set(work[cad][stepKey] || []);
-      const cards = step.tools.map((t) => toolCard(cad, stepKey, t, toolLabel(step, t), true, chosen.has(t), SRC_TEST[t] || t,
-        { compact: true, noCmd: true, toolKey: t, what: "" })).join("");
-      const right = `${canEdit ? `<div class="inline-flex rounded-lg border border-border bg-surface p-0.5"><button type="button" data-srcall="${stepKey}" data-cad="${cad}" class="h-7 px-2.5 rounded-md text-[12px] font-medium text-fg2 hover:bg-surface2">Include all</button><button type="button" data-srcnone="${stepKey}" data-cad="${cad}" class="h-7 px-2.5 rounded-md text-[12px] font-medium text-fg2 hover:bg-surface2">None</button></div>` : ""}${runBtn(stepKey === "reputation_feeds" ? "reputation" : "osint", "Check all")}`;
-      return `<div class="mt-7 pt-6 border-t border-border/70">${sectionHead(`${title}${count(`${chosen.size} / ${step.tools.length}`)}`, hint, right)}${cardGrid(cards, "sm:grid-cols-2 xl:grid-cols-3")}</div>`;
-    };
     /* the right-hand panel: one stage in full */
     const stagePanel = (cad, idx) => {
       const sg = STAGES[idx], p = work[cad];
       const keys = sg.keys.filter((k) => byKey[k]);
       const ss = stageState(cad, sg);
       const edited = keys.some((k) => changed(cad, k)) || (keys.includes("passive") && ["reputation_feeds", "osint_sources"].some((k) => changed(cad, k)));
+      const box = "inline-flex items-center gap-2.5 h-9 pl-3 pr-2 rounded-lg border border-border text-[12.5px] font-medium text-fg2";
       const controls = keys.includes("ports")
-        ? `<label class="inline-flex items-center gap-2.5 h-9 pl-3 pr-2 rounded-lg border border-border text-[12.5px] font-medium text-fg2">Sweep${control(cad, "ports")}</label>`
-        : keys.map((k) => `<label class="inline-flex items-center gap-2.5 h-9 pl-3 pr-2 rounded-lg border border-border text-[12.5px] font-medium text-fg2">${keys.length > 1 ? esc({ web: "Web / TLS", katana: "Crawl", screenshots: "Home pages", mirror: "Site mirror", verify: "Enabled", nmap_mode: "Nmap mode" }[k] || byKey[k].label) : (isOn(p, k) ? "Enabled" : "Disabled")}${control(cad, k)}</label>`).join("");
+        ? `<span class="${box} pr-3">All 65,535 TCP ports</span>${p.engines.includes("masscan") ? `<label class="${box}" title="masscan --rate: about ${sweepTime(rateOf(p))} per address">Rate<input type="number" data-rate data-cad="${cad}" min="${RATE.min}" max="${RATE.max}" step="100" value="${rateOf(p)}" ${canEdit ? "" : "disabled"} aria-label="masscan packets per second" class="h-7 w-[84px] rounded-md border border-border bg-surface px-2 text-[12.5px] tnum text-fg outline-none focus:border-accent"/>packets/s</label>` : ""}`
+        : (keys.includes("udp") && p.udp ? `<label class="${box}">Ports${control(cad, "udp_scope")}</label>` : "") + keys.map((k) => `<label class="inline-flex items-center gap-2.5 h-9 pl-3 pr-2 rounded-lg border border-border text-[12.5px] font-medium text-fg2">${keys.length > 1 ? esc({ web: "Web / TLS", katana: "Crawl", screenshots: "Home pages", mirror: "Site mirror", verify: "Enabled", nmap_mode: "Nmap mode" }[k] || byKey[k].label) : (isOn(p, k) ? "Enabled" : "Disabled")}${control(cad, k)}</label>`).join("");
+      const testOf = (k, t) => TEST_OF[t] || (k === "mirror" || k === "screenshots" ? "screenshot" : Object.values(GROUPS).includes(k) ? SRC_TEST[t] || t : t);
       const tools = stageTools(sg);
-      const cards = tools.map(([k, t, label, selectable]) => toolCard(cad, k, t, label, selectable, selectable ? (p[k] || []).includes(t) : isOn(p, k), TEST_OF[t] || (k === "mirror" || k === "screenshots" ? "screenshot" : t))).join("");
-      const stageTests = tools.filter(([k, t, , sel_]) => !sel_ || (p[k] || []).includes(t)).map(([k, t]) => TEST_OF[t] || (k === "mirror" || k === "screenshots" ? "screenshot" : t));
+      const cards = tools.map(([k, t, label, selectable, what]) => toolCard(cad, k, t, label, selectable, selectable ? (p[k] || []).includes(t) : isOn(p, k), testOf(k, t), { what, noCmd: Object.values(GROUPS).includes(k) })).join("");
+      const stageTests = tools.filter(([k, t, , sel_]) => !sel_ || (p[k] || []).includes(t)).map(([k, t]) => testOf(k, t));
       let extra = "";
-      if (keys.includes("passive") && ss.on) {
-        const ps = new Set(p.passive || []);
-        if (ps.has("reputation")) extra += sourceTable(cad, "reputation_feeds", "Reputation feeds", "Asked about every address: is it known for malware, abuse or exposure?");
-        if (ps.has("osint")) extra += sourceTable(cad, "osint_sources", "OSINT sources", "Queried for domain seeds to find more sub-domains.");
-      }
-      if (keys.includes("verify") || keys.includes("udp")) {
+      if (keys.includes("ports") && p.engines.includes("masscan") && rateOf(p) > 1000) extra += `<p class="mt-4 text-[12.5px] text-warn">Above 1,000 packets/s a home router can drop connections and masscan can miss ports.</p>`;
+      if (keys.includes("udp") && p.udp && p.udp_scope === "all") extra += `<p class="mt-4 text-[12.5px] text-muted">Every UDP port on every live host: several minutes or more per host.</p>`;
+      if (keys.includes("verify") || (keys.includes("udp") && p.udp_scope !== "all")) {
         const proto = keys.includes("udp") ? "udp" : "tcp", list = PL[proto] || [];
         extra += `<div class="mt-7 pt-6 border-t border-border/70">${sectionHead(`${proto.toUpperCase()} ports nmap always checks${count(`${list.length} · ${PL[proto + "_custom"] ? "custom" : "built-in"}`)}`,
           proto === "tcp" ? "Verified on every live host on top of what the sweep found. Shared by both policies." : "Probed on every live host by the UDP pass. Shared by both policies.",
@@ -270,7 +271,6 @@
       const step = byKey[key], p = work[cad], dis = !canEdit, data = `data-cad="${cad}" data-step="${key}"`;
       if (!step) return "";
       if (step.type === "bool") return sw(!!p[key] && !step.removed, `${data} aria-label="${esc(step.label)}"`, dis || !!step.removed);
-      if (step.type === "ports") return `<select ${data} class="${sel}" ${dis ? "disabled" : ""} aria-label="Port sweep">${Object.entries(SWEEP).map(([k, l]) => `<option value="${k}" ${p.ports === k ? "selected" : ""}>${l}</option>`).join("")}</select>`;
       if (step.type === "choice") return `<select ${data} class="${sel}" ${dis ? "disabled" : ""} aria-label="${esc(step.label)}">${Object.entries(step.choices || {}).map(([k, l]) => `<option value="${k}" ${p[key] === k ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
       if (step.type === "deep") return `<select ${data} class="${sel}" ${dis ? "disabled" : ""} aria-label="Deep scan">${Object.entries(DEEP).map(([k, l]) => `<option value="${k}" ${p.deep === k ? "selected" : ""}>${l}</option>`).join("")}</select>`;
       return sw(p[key].length > 0, `${data} data-group="1" aria-label="${esc(step.label)}"`, dis);
@@ -279,7 +279,7 @@
     /* the saved profiles: pick one to edit, or start a new one */
     const usedBy = (p) => [p.seed_count ? plural(p.seed_count, "seed") : "", ...(p.cadences || []).map((c) => (c === "weekly" ? "weekly scan" : "on-demand scan"))].filter(Boolean).join(" · ");
     const profileTile = (k) => { const p = saved(k) || {}, on = k === cur, steps = work[k];
-      const icons = ["masscan", "nmap", ...(steps.nuclei ? ["nuclei"] : []), ...(steps.web || []), ...(steps.katana ? ["katana"] : []), ...(steps.passive || [])].filter((t, i) => (i === 0 ? steps.ports !== "off" : i === 1 ? steps.verify : true));
+      const icons = ["masscan", "nmap", ...(steps.nuclei ? ["nuclei"] : []), ...(steps.web || []), ...(steps.katana ? ["katana"] : []), ...(steps.passive || []).filter((t) => !GROUPS[t])].filter((t, i) => (i === 0 ? steps.ports !== "off" : i === 1 ? steps.verify : true));
       return `<button type="button" data-pol="${esc(k)}" aria-pressed="${on}" class="text-left rounded-xl border px-4 py-3 min-w-0 transition-colors ${on ? "border-accent bg-accent/[.05] ring-1 ring-accent/30" : "border-border bg-surface hover:border-borderStrong"}">
         <span class="flex items-center gap-2"><span class="text-[13.5px] font-semibold truncate ${on ? "text-accent" : "text-fg"}" data-pname>${esc(nameOf(k) || "Untitled")}</span>${dirtyKey(k) ? `<span data-dot class="size-2 rounded-full bg-accent shrink-0" title="Unsaved changes"></span>` : ""}</span>
         <span class="mt-2 flex items-center gap-1">${icons.slice(0, 7).map((t) => `<span class="size-6 rounded-md grid place-items-center bg-surface2 border border-border/60" title="${esc(t)}">${engIcon(t, "13px")}</span>`).join("")}${icons.length > 7 ? `<span class="text-[11.5px] text-muted pl-1">+${icons.length - 7}</span>` : ""}</span>
@@ -328,7 +328,7 @@
         </section>
         <section class="card px-5 py-3 flex flex-wrap items-center gap-3">
           <input id="pol-name" value="${esc(nameOf(cur))}" ${canEdit ? "" : "disabled"} maxlength="80" placeholder="Profile name" aria-label="Profile name" class="h-9 w-[240px] rounded-lg border border-border bg-surface px-3 text-[14px] font-semibold text-fg outline-none focus:border-accent"/>
-          <span class="text-[12.5px] text-muted">${nOn} of ${mainKeys.length} stages on · ${esc(SWEEP[p.ports] || p.ports)}</span>
+          <span class="text-[12.5px] text-muted">${nOn} of ${mainKeys.length} stages on · all TCP ports</span>
           <span class="ml-auto flex flex-wrap items-center gap-2">${canEdit ? `<button type="button" data-dup class="tu-btn">${ph("copy", "text-[14px]")}Duplicate</button>${cads.length > 1 ? `<button type="button" data-del class="tu-btn">${ph("trash", "text-[14px] text-crit")}Delete</button>` : ""}<button type="button" data-testall class="tu-btn">${ph("play", "text-[13px] text-accent")}Check tools</button>` : `<span class="text-[12px] text-muted">${ph("lock-simple", "text-[13px]")} Admin only</span>`}</span></section>
         <div class="grid lg:grid-cols-[260px_minmax(0,1fr)] gap-4 items-start">
           ${stageNav(cur)}
@@ -343,35 +343,38 @@
       painted = true;
     }
 
+    const setRate = (p, val) => { const n = Math.round(Number(val)); if (Number.isFinite(n) && n > 0) p.masscan_rate = Math.max(RATE.min, Math.min(RATE.max, n)); };
+
     /* New profile: a name, where to start from, and every tool as a tile to tick — created in one step */
     function newProfile() {
       const base = () => clone(sp.default_steps);
-      const empty = () => { const p = base(); p.ports = "top"; p.engines = ["masscan"]; p.verify = true; ["passive", "web", "reputation_feeds", "osint_sources"].forEach((k) => { if (k in p) p[k] = []; }); ["udp", "katana", "nuclei", "screenshots", "mirror"].forEach((k) => { p[k] = false; }); p.deep = "off"; return p; };
+      const empty = () => { const p = base(); p.ports = "full"; p.engines = ["masscan"]; p.verify = true; ["passive", "web", "reputation_feeds", "osint_sources"].forEach((k) => { if (k in p) p[k] = []; }); ["udp", "katana", "nuclei", "screenshots", "mirror"].forEach((k) => { p[k] = false; }); p.deep = "off"; return p; };
       let p = base();
-      const G = [["Ports & services", [["verify", null, "nmap services", "nmap"], ["udp", null, "UDP ports", "nmap"], ["nuclei", null, "nuclei", "nuclei"]]],
+      const G = [["Ports & services", [["verify", null, "nmap services", "nmap"], ["nuclei", null, "nuclei", "nuclei"]]],
         ["Web & TLS", [...byKey.web.tools.map((t) => ["web", t, toolLabel(byKey.web, t), t]), ["katana", null, "katana crawler", "katana"]]],
-        ["Passive intel", byKey.passive.tools.map((t) => ["passive", t, toolLabel(byKey.passive, t), t])],
+        ["Passive intel", stageTools(STAGES[0]).map(([k, t, label]) => [k, t, label, t])],
         ["Extras", [["screenshots", null, "Screenshots", "chromium"], ["mirror", null, "Site mirror", "mirror"], ["identity", null, "Ownership", "rdap"]]]];
       const has = ([k, t]) => (t ? (p[k] || []).includes(t) : isOn(p, k));
       const dlg = dialogShell({ title: "New scan profile", verb: "Create profile", icon: "sliders-horizontal", body: `
-        <div class="grid sm:grid-cols-[1fr_190px_170px] gap-3">
+        <div class="grid grid-cols-2 sm:grid-cols-[1fr_170px_120px_150px] gap-3">
           <label class="block text-[12px] font-medium text-fg2">Name<input data-n maxlength="80" placeholder="e.g. Web servers" autocomplete="off" class="mt-1 h-9 w-full rounded-lg border border-border bg-surface px-3 text-[13.5px] text-fg outline-none focus:border-accent"/></label>
           <label class="block text-[12px] font-medium text-fg2">Start from<select data-from class="mt-1 h-9 w-full rounded-lg border border-border bg-surface px-2.5 text-[13px]"><option value="">Recommended tools</option><option value="-">Ports only</option>${(sp.profiles || []).map((x) => `<option value="${esc(x.key)}">Copy of ${esc(x.name)}</option>`).join("")}</select></label>
-          <label class="block text-[12px] font-medium text-fg2">Port sweep<select data-sweep class="mt-1 h-9 w-full rounded-lg border border-border bg-surface px-2.5 text-[13px]">${Object.entries(SWEEP).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select></label></div>
+          <label class="block text-[12px] font-medium text-fg2">masscan packets/s<input data-prate type="number" min="${RATE.min}" max="${RATE.max}" step="100" class="mt-1 h-9 w-full rounded-lg border border-border bg-surface px-2.5 text-[13px] tnum"/></label>
+          <label class="block text-[12px] font-medium text-fg2">UDP ports<select data-udp class="mt-1 h-9 w-full rounded-lg border border-border bg-surface px-2.5 text-[13px]"><option value="off">Off</option>${Object.entries(byKey.udp_scope.choices).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select></label></div>
         <div data-grid class="max-h-[50vh] overflow-y-auto -mx-1 px-1 space-y-3.5"></div>` });
       dlg.panel.style.width = "min(760px, 94vw)";
       const q = (x) => dlg.panel.querySelector(x), grid = q("[data-grid]"), name = q("[data-n]"), err = q("[data-err]");
-      const draw = () => { const y = grid.scrollTop; q("[data-sweep]").value = p.ports;
+      const draw = () => { const y = grid.scrollTop; q("[data-prate]").value = rateOf(p); q("[data-udp]").value = p.udp ? p.udp_scope : "off";
         grid.innerHTML = G.map(([title, items], gi) => `<div><div class="flex items-center gap-2 mb-1.5"><span class="text-[12px] font-semibold text-fg">${title}</span><span class="text-[11.5px] text-muted tnum">${items.filter(has).length} of ${items.length}</span></div>
           <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${items.map((it, ii) => { const on = has(it); return `<button type="button" role="checkbox" aria-checked="${on}" data-t="${gi}.${ii}" class="flex items-center gap-2.5 h-11 px-2.5 rounded-lg border text-left min-w-0 transition-colors ${on ? "border-accent/60 bg-accent/[.06]" : "border-border bg-surface hover:border-borderStrong"}">
             <span class="size-7 rounded-md grid place-items-center shrink-0 bg-surface2 ${on ? "" : "grayscale opacity-60"}">${engIcon(it[3], "16px")}</span><span class="flex-1 min-w-0 truncate text-[12.5px] ${on ? "text-fg font-medium" : "text-fg2"}" title="${esc(it[2])}">${esc(it[2])}</span><span class="text-accent ${on ? "" : "invisible"}">${ph("check-circle", "text-[16px]")}</span></button>`; }).join("")}</div></div>`).join(""); grid.scrollTop = y; };
       grid.onclick = (e) => { const b = e.target.closest("[data-t]"); if (!b) return; const [gi, ii] = b.dataset.t.split(".").map(Number), [k, t] = G[gi][1][ii];
-        if (t) { const set = new Set(p[k] || []); set.has(t) ? set.delete(t) : set.add(t); p[k] = byKey[k].tools.filter((x) => set.has(x));
-          const sub = { reputation: "reputation_feeds", osint: "osint_sources" }[t]; if (sub && set.has(t) && byKey[sub] && !(p[sub] || []).length) p[sub] = clone(byKey[sub].tools); }
+        if (t) { const set = new Set(p[k] || []); set.has(t) ? set.delete(t) : set.add(t); p[k] = byKey[k].tools.filter((x) => set.has(x)); }
         else p[k] = !p[k];
         settle(p, k, byKey); draw(); grid.querySelector(`[data-t="${b.dataset.t}"]`)?.focus({ preventScroll: true }); };
       q("[data-from]").onchange = (e) => { const val = e.target.value; p = val === "-" ? empty() : val ? clone(saved(val).steps) : base(); draw(); };
-      q("[data-sweep]").onchange = (e) => { p.ports = e.target.value; settle(p, "ports", byKey); draw(); };
+      q("[data-prate]").onchange = (e) => { setRate(p, e.target.value); draw(); };
+      q("[data-udp]").onchange = (e) => { p.udp = e.target.value !== "off"; if (p.udp) p.udp_scope = e.target.value; settle(p, "udp", byKey); draw(); };
       dlg.form.onsubmit = async (e) => { e.preventDefault(); const nm = name.value.trim(), btn = dlg.form.querySelector("[type=submit]");
         const fail = (m) => { err.textContent = m; err.classList.remove("hidden"); name.focus(); };
         if (!nm) return fail("Give the profile a name.");
@@ -478,7 +481,7 @@
     const allTests = () => {
       const p = work[cur], names = new Set();
       STAGES.forEach((sg) => { if (!sg.keys.some((k) => byKey[k] && isOn(p, k))) return;
-        stageTools(sg).forEach(([k, t, , selectable]) => { if (!selectable || (p[k] || []).includes(t)) names.add(TEST_OF[t] || (k === "mirror" || k === "screenshots" ? "screenshot" : t)); }); });
+        stageTools(sg).forEach(([k, t, , selectable]) => { if (!selectable || (p[k] || []).includes(t)) names.add(TEST_OF[t] || (Object.values(GROUPS).includes(k) && SRC_TEST[t]) || (k === "mirror" || k === "screenshots" ? "screenshot" : t)); }); });
       return [...names];
     };
     const expand = (name) => name === "reputation" ? (work[cur].reputation_feeds || []).map((t) => SRC_TEST[t] || t)
@@ -521,9 +524,6 @@
       v.querySelectorAll("[data-stage]").forEach((b) => b.onclick = () => { state.polStage = +b.dataset.stage; paint(); });
       v.querySelectorAll("[data-test]").forEach((b) => b.onclick = () => runTests(b.dataset.test.split(","), b));
       v.querySelectorAll("[data-testall]").forEach((b) => b.onclick = () => runTests(allTests(), b));
-      v.querySelectorAll("[data-srcall],[data-srcnone]").forEach((b) => b.onclick = () => {
-        const k = b.dataset.srcall || b.dataset.srcnone, p = work[b.dataset.cad];
-        p[k] = b.dataset.srcall ? clone(byKey[k].tools) : []; paint(); });
       v.querySelectorAll("[data-ports]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); editPorts(b.dataset.ports); });
       v.querySelectorAll("[data-profile]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); chooseProfile(b.dataset.profile); });
       v.querySelectorAll("[data-pol]").forEach((b) => b.onclick = () => { cur = b.dataset.pol; paint(); });
@@ -533,10 +533,12 @@
         if (inp.dataset.group) {
           const dflt = (d.defaults[inp.dataset.cad] || {})[k] || [];
           p[k] = inp.checked ? clone(dflt.length ? dflt : byKey[k].tools.slice(0, 1)) : [];
+          if (k === "passive") Object.values(GROUPS).forEach((g) => { p[g] = inp.checked ? clone((d.defaults[inp.dataset.cad] || {})[g] || byKey[g].tools) : []; });
         } else p[k] = inp.checked;
         settle(p, k, byKey); paint();
       });
       v.querySelectorAll("select[data-step]").forEach((s) => s.onchange = () => { const p = work[s.dataset.cad]; p[s.dataset.step] = s.value; settle(p, s.dataset.step, byKey); paint(); });
+      v.querySelectorAll("input[data-rate]").forEach((i) => i.onchange = () => { setRate(work[i.dataset.cad], i.value); paint(); });
       v.querySelectorAll("button[data-tstep]").forEach((b) => b.onclick = () => {
         const p = work[b.dataset.cad], k = b.dataset.tstep, t = b.dataset.tool;
         const set = new Set(p[k]); set.has(t) ? set.delete(t) : set.add(t);

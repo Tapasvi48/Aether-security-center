@@ -185,9 +185,9 @@ class FullSweepBounds(unittest.TestCase):
     def test_one_stage_time_rule(self):
         s = {"scan_rate_pps": "1000", "fast_rate": "1000", "full_sweep_one_stage_secs": "90"}
         self.assertTrue(scanner.full_sweep_one_stage_ok(1, s)[0])      # 1 address: ~66 s
-        self.assertFalse(scanner.full_sweep_one_stage_ok(1, dict(s, full_sweep_one_stage_secs="30"))[0])
+        self.assertTrue(scanner.full_sweep_one_stage_ok(1, dict(s, full_sweep_one_stage_secs="30"))[0])   # one address: always one pass
         self.assertFalse(scanner.full_sweep_one_stage_ok(64, s)[0])    # a /26: ~70 min
-        self.assertFalse(scanner.full_sweep_one_stage_ok(1, dict(s, scan_rate_pps="50"))[0])   # ~22 min at 50 pps
+        self.assertTrue(scanner.full_sweep_one_stage_ok(1, dict(s, scan_rate_pps="50"))[0])   # slow, still every port
         self.assertTrue(scanner.full_sweep_one_stage_ok(64, dict(s, full_sweep_one_stage_secs="0"))[0])
 
     def test_max_minutes_defers_the_rest(self):
@@ -228,11 +228,9 @@ class SilentHostSweep(Base):
         scan = db.one("SELECT message FROM scans ORDER BY id DESC LIMIT 1") or {}
         return top, full, scan.get("message") or ""
 
-    def test_silent_address_at_a_low_rate_gets_top_ports_only(self):
+    def test_silent_address_at_a_low_rate_still_gets_every_port(self):
         top, full, msg = self._scan("45.33.32.9", {"scan_rate_pps": "50"})
-        self.assertEqual(top, ["45.33.32.9"])
-        self.assertEqual(full, [])
-        self.assertIn("two stages", msg)
+        self.assertEqual((top, full), ([], ["45.33.32.9"]))   # one masscan pass, all 65,535 ports
 
     def test_one_address_at_the_default_rate_is_one_pass(self):
         """1 address x 65,535 ports at 1,000 pps is ~66 s, within full_sweep_one_stage_secs (180): a single address is

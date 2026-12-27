@@ -36,6 +36,24 @@ def total(s):
     return max(MIN_PPS, min(MAX_PPS, v))
 
 
+_RAISED = {}   # run key -> the ceiling a running scan's own masscan rate asks for
+
+
+def raise_ceiling(key, s):
+    """A scan whose profile names a masscan rate above Settings -> scan_rate_pps lifts the shared ceiling to it while it
+    runs (without this the budget, which reads Settings, would quietly cut the rate back)."""
+    _RAISED[key] = total(s)
+
+
+def drop_ceiling(key):
+    _RAISED.pop(key, None)
+
+
+def ceiling(s):
+    """The packets/s every scanner running now shares: Settings, or more while a scan that asked for more runs."""
+    return max([total(s), *list(_RAISED.values())])
+
+
 def discovery_rate(s):
     """Packets/s all discovery lanes of one sweep share: fast_rate, never above scan_rate_pps."""
     try:
@@ -113,7 +131,7 @@ def asked(cmd):
 def wanted(cmd, s):
     """(packets/s this command asks for, the least it may start with)."""
     r = role(cmd)
-    t = total(s)
+    t = ceiling(s)
     if r == "discovery":
         own = asked(cmd)
         want = max(1, min(t, int(own) if own else discovery_rate(s)))

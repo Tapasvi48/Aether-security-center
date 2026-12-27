@@ -612,7 +612,7 @@
       rows.push({
         name: r.host, type: r7domType(r.host), reg: "—", org: r.target || (String(r.host).split(".").slice(-2).join(".")),
         ips: l.txt, ipsFull: ips.join(", "), asn: asnsFor(ips), ip: l.first || r.host,
-        active: ips.length > 0,
+        active: ips.length > 0, src: r.source,
         first: r.first_seen, last: r.last_seen,
         _s: [r.host, r.source || "", "Subdomain"].join(" "),
       });
@@ -635,6 +635,7 @@
       if (!prev.org || prev.org === "—") prev.org = r.org;
       if (!prev.asn || prev.asn === "—") prev.asn = r.asn;
       if (!prev.ip) prev.ip = l.first;
+      if (!prev.src) prev.src = r.src;
       // keep the widest observed window, not whichever row happened to be inserted first
       if (r.first && (!prev.first || String(r.first) < String(prev.first))) prev.first = r.first;
       if (r.last && (!prev.last || String(r.last) > String(prev.last))) prev.last = r.last;
@@ -644,7 +645,7 @@
     uniq.sort((a, b) => String(b.last || "").localeCompare(String(a.last || "")));
     rows.length = 0; rows.push(...uniq);
     await qpage(v, "qdoms", "All Domains", "DOMAIN",
-      ["Name", "Type", "Registrar", "Organization", "IP Addresses", "ASN", "Testing Status", r7qi("Severity"), r7qi("Status"), "First Discovered", "Last Discovered"], "Name",
+      ["Name", "Type", "Registrar", "Organization", "IP Addresses", "ASN", "Found by", "First Discovered", "Last Discovered"], "Name",
       r7local(rows),
       (r) => { const dk = qreg("domain", r.name, r); return `<tr class="border-b border-border/50 last:border-0 hover:bg-surface2/40">
         <td class="pl-5 pr-2 py-3.5">${r7link(r.name, `data-qkind="domain" data-qrow="${esc(dk)}"`)}</td>
@@ -653,9 +654,7 @@
         <td class="px-2 py-3.5 text-fg2"><span class="block truncate max-w-[260px]" title="${esc(r.org)}">${esc(r.org)}</span></td>
         <td class="px-2 py-3.5 font-mono text-[12.5px]"><span class="block truncate max-w-[260px]" title="${esc(r.ips)}">${esc(r.ips)}</span></td>
         <td class="px-2 py-3.5 font-mono">${esc(r.asn || "—")}</td>
-        <td class="px-2 py-3.5">${r7notRev}</td>
-        <td class="px-2 py-3.5">${r7unspec}</td>
-        <td class="px-2 py-3.5">${r7status}</td>
+        <td class="px-2 py-3.5 text-fg2">${esc(String(r.src || "").split("+").filter(Boolean).join(", ") || "—")}</td>
         <td class="px-2 py-3.5 text-fg2 whitespace-nowrap">${r7date(r.first)}</td>
         <td class="px-2 py-3.5 text-fg2 whitespace-nowrap">${r7date(r.last)}</td>
         <td class="relative px-2 py-3.5 text-right"><button data-qm-open class="btn btn-ghost size-7 grid place-items-center text-muted" aria-label="Workflows">${ph("dots-three-vertical", "text-[14px]")}</button>${wfMenu("DOMAIN", r.ip || r.name, !r7isAddr(r.ip))}</td></tr>`; },
@@ -1479,9 +1478,7 @@
     { sw: "osint_certspotter", n: "Cert Spotter", p: "SSLMate", i: "certificate", desc: "A second certificate-transparency index, cross-checks crt.sh. Keyless free tier." },
     { sw: "osint_anubis", n: "Anubis", p: "anubisdb.com", i: "hourglass", desc: "Sub-domain database built from CT logs. Keyless — the highest-yield name source we measured (743 names in 0.4 s for one large .com)." },
     { sw: "osint_rapiddns", n: "RapidDNS", p: "rapiddns.io", i: "list-magnifying-glass", desc: "Sub-domain list scraped from a public DNS index. Keyless — 89 names in 1.3 s measured for the same domain." },
-    { sw: null, n: "urlscan.io", p: "urlscan GmbH", i: "eye", desc: "Pages urlscan has already scanned for the domain. Anonymous search returns nothing, so it runs only when a free API key is present.", fields: [r7f("urlscan_key", "urlscan.io API key (required)", "password")] },
-    { sw: null, n: "SecurityTrails", p: "SecurityTrails", i: "file-search", desc: "Historic DNS and sub-domain records. Runs as soon as a free-tier key is present.", fields: [r7f("securitytrails_key", "SecurityTrails API key", "password")] },
-    { sw: null, n: "ProjectDiscovery Chaos", p: "ProjectDiscovery", i: "shuffle", desc: "Community inventory of internet-exposed services per org. Runs as soon as a free key is present.", fields: [r7f("chaos_key", "Chaos API key", "password")] },
+    { sw: "urlscan_enabled", n: "urlscan.io", p: "urlscan GmbH", i: "eye", desc: "Pages urlscan has already scanned for the domain. Works without a key; a free key raises the daily limit.", fields: [r7f("urlscan_key", "urlscan.io API key (required)", "password")] },
   ];
   const R7_CONN_TABS = ["Summary", "Settings", "Types"];  // only tabs backed by real data — no invented queries/feeds/releases
 

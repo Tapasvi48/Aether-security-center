@@ -510,12 +510,18 @@ def passive_lookup(ip, s, sources=None):
                                  "kev": 0, "epss": 0, "remediation": "",
                                  "info": {"found_by": "passive internet DB", "port": port}})
 
+    def note_intel(source, record):
+        """What a source answered about this address, kept whether or not it is bad news (the asset page shows it)."""
+        out.setdefault("intel", {})[source] = record
+
     if "internetdb" in want:
         # InternetDB changes slowly: cache a day, and never cache a failure (cached_call skips error pairs)
         data, err = cached_call("provider-internetdb", ip, 86400, lambda: internetdb(ip))
         if err:
             out["errors"]["internetdb"] = err
-        elif data:
+        else:
+            note_intel("internetdb", {k: list((data or {}).get(k) or [])[:50] for k in ("ports", "vulns", "hostnames", "tags")})
+        if data and not err:
             add_ports([{"port": int(p), "proto": "tcp", "service": "", "product": "", "version": ""}
                        for p in data.get("ports") or []], "internetdb")
             add_cves(data.get("vulns"), via="internetdb")
@@ -548,6 +554,13 @@ def passive_lookup(ip, s, sources=None):
             pd = data.get("passive_dns") or (data.get("data") or {}).get("passive_dns") or []
             names = sorted({r.get("hostname") for r in pd if r.get("hostname")})
             out["hostnames"] = out["hostnames"] or names[:2]
+            # community reports ("pulses") that name this address
+            gen, gerr = cached_call("provider-otx-general", ip, 1800,
+                                    lambda: _get(f"https://otx.alienvault.com/api/v1/indicators/IPv4/{ip}/general",
+                                                 timeout=15, retries=2, headers={"X-OTX-API-KEY": s["otx_key"]}))
+            pulses = ((gen or {}).get("pulse_info") or {}) if not gerr else {}
+            note_intel("alienvault", {"hostnames": names[:20], "pulses": int(pulses.get("count") or 0),
+                                      "pulse_names": [str(p.get("name") or "")[:120] for p in (pulses.get("pulses") or [])[:5]]})
             for n in names:
                 if re.fullmatch(r"CVE-\d{4}-\d{4,7}", str(n).upper()):
                     add_cves([n], via="alienvault")
@@ -563,6 +576,8 @@ def passive_lookup(ip, s, sources=None):
         elif data:
             d = (data or {}).get("data") or {}
             score = int(d.get("abuseConfidenceScore", 0) or 0)
+            note_intel("abuseipdb", {"score": score, "reports": int(d.get("totalReports") or 0), "isp": d.get("isp") or "",
+                                     "usage_type": d.get("usageType") or "", "last_reported": d.get("lastReportedAt") or ""})
             if score:
                 out["vulns"].append({"port": 0, "vuln_id": f"ABUSEIPDB-{ip.replace('.', '-')}",
                                      "name": f"AbuseIPDB: {score}% confidence of abuse for {ip}",
@@ -598,16 +613,20 @@ def passive_lookup(ip, s, sources=None):
                                   "service": str(r.get("protocol") or ""), "product": str(sw.get("name") or ""),
                                   "version": str(sw.get("version") or ""), "source": "leakix"})
             add_ports(svc_ports, "leakix")
+            note_intel("leakix", {"services": len(svc_ports), "leaks": len(data.get("Leaks") or [])})
             out["vulns"] += _leakix_leaks(ip, data.get("Leaks"))
 
     # ---- URLhaus: malicious URLs / payloads (abuse.ch now requires an Auth-Key on every call) ----
     if "urlhaus" in want and s.get("urlhaus_key"):
         data, err = cached_call("provider-urlhaus", ip, 1800, lambda: _post(
-            "https://urlhaus-api.abuse.ch/v1/ip/",
-            data={"ip": ip}, headers={"Auth-Key": s["urlhaus_key"]}, timeout=20))
+            "https://urlhaus-api.abuse.ch/v1/host/",   # the documented lookup for an address or a host name
+            data={"host": ip}, headers={"Auth-Key": s["urlhaus_key"]}, timeout=20))
         if err:
             out["errors"]["urlhaus"] = err
-        elif data and (data or {}).get("query_status") == "ok":
+        elif data and data.get("query_status") in ("ok", "no_results"):
+            urls = data.get("urls") or []
+            note_intel("urlhaus", {"urls": len(urls), "online": sum(1 for u in urls if u.get("url_status") == "online")})
+        if data and not err and data.get("query_status") == "ok":
             for u in (data or {}).get("urls") or []:
                 out["vulns"].append({"port": 0, "vuln_id": f"URLHAUS-{u.get('id', ip)}",
                                      "name": f"URLhaus: {u.get('url', 'malicious URL')} ({u.get('threat', 'malware')})",
@@ -615,7 +634,7 @@ def passive_lookup(ip, s, sources=None):
                                      "category": "Threat intelligence (passive)",
                                      "kev": 0, "epss": 0, "remediation": "",
                                      "info": {"ip": ip, "url": u.get("url"), "threat": u.get("threat"),
-                                              "tags": u.get("tags"), "first_seen": u.get("firstseen"),
+                                              "tags": u.get("tags"), "first_seen": u.get("date_added") or u.get("firstseen"),
                                               "urlhaus_reference": u.get("urlhaus_reference")}})
 
     # ---- Wire KEV, EPSS, NVD into every CVE found by any passive source ----

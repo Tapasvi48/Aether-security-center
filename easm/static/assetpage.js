@@ -181,9 +181,13 @@
             ${kvRow("Engines", (h.scan_sources || []).length ? esc(h.scan_sources.join(", ")) : "—")}
             ${kvRow("Nessus", `<span class="capitalize">${esc(String(h.nessus_status || "unknown").replaceAll("_", " "))}</span>`)}
           </div>`, { icon: "identification-card" })}
+        ${card("Passive sources", `<div>${(d.passive_sources || []).map((x) => `<div class="flex items-center gap-3 px-4 py-2 border-b border-border/50 last:border-0">
+            <span class="size-7 rounded-lg grid place-items-center bg-surface2 shrink-0">${engIcon(x.key, "15px")}</span>
+            <span class="min-w-0 flex-1"><span class="block text-[12.5px] font-medium">${esc(x.name)}</span><span class="block text-[11.5px] ${x.bad ? "text-crit font-medium" : "text-muted"}">${esc(x.text)}</span></span>
+            ${x.state === "needs_key" ? `<a href="#connectors" class="text-accent text-[12px] font-medium hover:underline shrink-0">Add key</a>` : x.at ? `<span class="text-[11px] text-muted shrink-0">${esc(rel(x.at))}</span>` : ""}</div>`).join("")}</div>`, { icon: "binoculars" })}
         ${card("Related assets", `<div>
             ${relRow("certificate", "Share a certificate", certShared, certShared ? `${(d.related.certificate || []).length} certificate${(d.related.certificate || []).length === 1 ? "" : "s"} also served elsewhere` : "No certificate reused on other hosts", hostHref(h.ip, "related"))}
-            ${relRow("tree-structure", "Same /24 network", d.related.subnet.count, esc(d.related.subnet.cidr || "—"), hostHref(h.ip, "related"))}
+            ${relRow("tree-structure", "Your assets in the same /24", d.related.subnet.count, esc(d.related.subnet.cidr || "—"), hostHref(h.ip, "related"))}
             ${relRow("buildings", "Same ASN", d.related.asn.count, esc([d.related.asn.asn, d.related.asn.holder].filter(Boolean).join(" · ") || "—"), hostHref(h.ip, "related"))}
             ${relRow("plant", "Same seed", d.related.seed.count, esc(d.related.seed.label || d.related.seed.value || "—"), hostHref(h.ip, "related"))}
           </div>`, { icon: "graph" })}
@@ -365,8 +369,8 @@
       : emptyRow("No certificate on this address is served by any other host.", "certificate");
     return `<div class="grid lg:grid-cols-2 gap-4 anim">
       ${card("Share a certificate", certBlock, { icon: "share-network", count: (r.certificate || []).reduce((a, g) => a + g.count, 0), right: `<span class="text-[11.5px] text-muted">same serial number</span>` })}
-      ${card(`Same /24 network <span class="font-mono text-muted font-normal">${esc(r.subnet.cidr || "")}</span>`, hostList(r.subnet.hosts), { icon: "tree-structure", count: r.subnet.count, right: r.subnet.cidr ? sub(r.subnet.count, r.subnet.hosts.length, `#qips?cidr=${enc(r.subnet.cidr)}`, "View all") : "" })}
-      ${card(`Same ASN <span class="font-mono text-muted font-normal">${esc(r.asn.asn || "")}</span>`, hostList(r.asn.hosts), { icon: "buildings", count: r.asn.count, right: r.asn.asn ? sub(r.asn.count, r.asn.hosts.length, `#qips?asn=${enc(r.asn.asn)}`, "View all") : "" })}
+      ${card(`Your assets in the same /24 <span class="font-mono text-muted font-normal">${esc(r.subnet.cidr || "")}</span>`, hostList(r.subnet.hosts), { icon: "tree-structure", count: r.subnet.count, right: r.subnet.cidr ? sub(r.subnet.count, r.subnet.hosts.length, `#qips?cidr=${enc(r.subnet.cidr)}`, "View all") : "" })}
+      ${card(`Your assets in the same ASN <span class="font-mono text-muted font-normal">${esc(r.asn.asn || "")}</span>`, hostList(r.asn.hosts), { icon: "buildings", count: r.asn.count, right: r.asn.asn ? sub(r.asn.count, r.asn.hosts.length, `#qips?asn=${enc(r.asn.asn)}`, "View all") : "" })}
       ${card(`Same seed <span class="text-muted font-normal">${esc(r.seed.label || r.seed.value || "")}</span>`, hostList(r.seed.hosts), { icon: "plant", count: r.seed.count, right: r.seed.id ? sub(r.seed.count, r.seed.hosts.length, `#qips?target=${enc(r.seed.id)}`, "View all") : "" })}
     </div>`;
   }

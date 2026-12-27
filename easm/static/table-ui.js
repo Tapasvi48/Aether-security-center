@@ -39,7 +39,7 @@
     .tu-btn .rm { display:grid; place-items:center; width:18px; height:18px; margin-right:-4px; border-radius:5px; color:rgb(var(--c-muted)); }
     .tu-btn .rm:hover { background:rgb(var(--c-elevated)); color:rgb(var(--c-fg)); }
     .tu-ghost { border-color:transparent; background:transparent; color:rgb(var(--c-muted)); }
-    .tu-f { display:inline-grid; place-items:center; width:20px; height:20px; margin-left:3px; border-radius:5px; vertical-align:middle; color:rgb(var(--c-muted)); opacity:.55; transition:opacity .12s,background-color .12s; }
+    .tu-f { display:inline-grid; place-items:center; width:20px; height:20px; margin-left:3px; border-radius:5px; vertical-align:middle; color:rgb(var(--c-fg2)); opacity:.9; transition:opacity .12s,background-color .12s; }
     th:hover .tu-f, .tu-f:hover { opacity:1; }
     .tu-f:hover { background:rgb(var(--c-elevated)); color:rgb(var(--c-fg)); }
     .tu-f.on { opacity:1; color:rgb(var(--c-accent)); background:rgb(var(--c-accent) / .12); }
@@ -80,8 +80,10 @@
     const ref = { getBoundingClientRect: () => { if (anchor.isConnected) { const r = anchor.getBoundingClientRect(); if (r.width || r.height) last = r; } return last; } };
     const place = () => {
       if (!pop.isConnected) { if (stop) stop(); return; }
-      FL.computePosition(ref, pop, { strategy: "fixed", placement: placement || "bottom-start",
-        middleware: [FL.offset(6), FL.flip({ padding: 8, fallbackPlacements: ["top-start", "bottom-end", "top-end"] }), FL.shift({ padding: 8 }),
+      // open downwards and shrink to the room there is; go up only when below is really short, or the menu covers the page
+      const r = ref.getBoundingClientRect(), below = innerHeight - r.bottom - 14, up = below < 230 && r.top > below;
+      FL.computePosition(ref, pop, { strategy: "fixed", placement: up ? "top-start" : placement || "bottom-start",
+        middleware: [FL.offset(6), FL.shift({ padding: 8 }),
           FL.size({ padding: 8, apply: ({ availableHeight, availableWidth }) => { pop.style.maxHeight = `${Math.max(160, Math.floor(availableHeight))}px`; pop.style.maxWidth = `${Math.max(200, Math.floor(availableWidth))}px`; } })] })
         .then(({ x, y }) => { pop.style.left = `${Math.round(x)}px`; pop.style.top = `${Math.round(y)}px`; });
     };

@@ -76,7 +76,7 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(d[cad], policy.PROFILES["standard"])
             self.assertEqual(policy.profile_of(d[cad]), "standard")
         std = policy.PROFILES["standard"]
-        self.assertEqual(std["ports"], "auto")          # top ports + known + major; full 65,535 for new hosts / when due
+        self.assertEqual(std["ports"], "full")          # every scan sweeps all 65,535 TCP ports
         self.assertEqual(std["engines"], ["masscan"])
         self.assertEqual(std["passive"], list(policy.PASSIVE_TOOLS))
         self.assertEqual(std["web"], ["httpx", "tlsx", "sslscan", "testssl"])
@@ -139,19 +139,19 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(ok["engines"], ["masscan"])   # no duplicates; naabu (ProjectDiscovery) dropped quietly
 
     def test_summary_reads_plainly(self):
-        s = policy.summary("ondemand", dict(policy.DEFAULTS["ondemand"], ports="top", passive=["internetdb", "crtsh", "subfinder", "dnsx", "takeover"],
+        s = policy.summary("ondemand", dict(policy.DEFAULTS["ondemand"], passive=["internetdb", "crtsh", "subfinder", "dnsx", "takeover"],
                                             web=["httpx", "tlsx"], udp=False), {"warm_top_ports": "1000"})
         self.assertTrue(s.startswith("Scan now: passive recon (InternetDB, crt.sh, subfinder + assetfinder, dnsx, Takeover check), "
-                                     "a top-1000 port sweep with masscan"), s)
+                                     "all 65,535 TCP ports with masscan"), s)
         self.assertIn("web / TLS (httpx, tlsx)", s)
         self.assertIn("nuclei templates", s)
         self.assertNotIn("UDP", s)
-        self.assertIn("full 65,535-port sweep of the live hosts", policy.summary("ondemand", policy.PROFILES["complete"]))
-        self.assertIn("full 65,535-port sweep when this seed is due", policy.summary("ondemand", policy.DEFAULTS["ondemand"]))
+        self.assertIn("all 65,535 TCP ports with masscan", policy.summary("ondemand", policy.PROFILES["complete"]))
+        self.assertIn("all 65,535 TCP ports", policy.summary("ondemand", policy.DEFAULTS["ondemand"]))
         self.assertNotIn("nuclei", policy.summary("ondemand", dict(policy.DEFAULTS["ondemand"], nuclei=False)))
         full = policy.summary("weekly", policy.PROFILES["complete"])
         self.assertTrue(full.startswith("Every week: "), full)
-        self.assertIn("full 65,535-port sweep", full)
+        self.assertIn("all 65,535 TCP ports", full)
         self.assertIn("a deep scan when one is due", full)
 
 
@@ -162,7 +162,7 @@ class StorageTests(PolicyDB):
         saved, errs = policy.save({"ondemand": {"udp": False}}, who="alice")
         self.assertEqual(errs, {})
         self.assertFalse(saved["ondemand"]["udp"])
-        self.assertEqual(saved["ondemand"]["ports"], "auto")          # the rest kept
+        self.assertEqual(saved["ondemand"]["ports"], "full")          # the rest kept
         self.assertEqual(saved["weekly"], policy.DEFAULTS["weekly"])
         self.assertEqual(policy.meta()["ondemand"]["updated_by"], "alice")
 
@@ -247,7 +247,7 @@ class EffectiveSettingsTests(unittest.TestCase):
                   "osint_wayback", "gau_enabled"):
             self.assertEqual(e.get(k, "0"), "0", k)
         self.assertEqual(e["page_shots_per_host"], "0")   # crawled-page screenshots belong to the mirror
-        self.assertEqual((e["policy_sweep"], e["policy_deep"]), ("auto", "off"))
+        self.assertEqual((e["policy_sweep"], e["policy_deep"]), ("full", "off"))
 
     def test_ondemand_is_the_complete_first_scan(self):
         e = policy.effective_settings(self.S, policy.PROFILES["complete"])
@@ -284,8 +284,7 @@ class EffectiveSettingsTests(unittest.TestCase):
         self.assertEqual(get(()), "masscan")   # naabu was replaced by masscan + nmap
 
     def test_the_full_sweep_is_a_setting_the_pipeline_reads(self):
-        self.assertEqual(policy.effective_settings(self.S, dict(policy.DEFAULTS["weekly"], ports="auto"))["policy_sweep"], "auto")
-        self.assertEqual(policy.effective_settings(self.S, policy.DEFAULTS["weekly"])["policy_sweep"], "auto")
+        self.assertEqual(policy.effective_settings(self.S, policy.DEFAULTS["weekly"])["policy_sweep"], "full")
         self.assertEqual(policy.effective_settings(self.S, policy.PROFILES["complete"])["policy_sweep"], "full")
         self.assertEqual(policy.effective_settings(self.S, dict(policy.DEFAULTS["weekly"], ports="full"))["policy_sweep"], "full")
 
@@ -338,7 +337,7 @@ class SchedulerTests(PolicyDB):
         self.assertEqual(calls, [(tid, "weekly")])
 
     def test_worker_applies_the_policy(self):
-        """A scan that runs the on-demand policy narrows the pipeline: no UDP / crawl / mirror, a top sweep, the
+        """A scan that runs the on-demand policy narrows the pipeline: no UDP / crawl / mirror, the
         cheap web tools only — and its scans row records the policy."""
         tid = self.add_target()
         saved, errs = policy.save({"ondemand": {"nuclei": False, "ports": "top", "udp": False, "katana": False,
@@ -367,10 +366,9 @@ class SchedulerTests(PolicyDB):
             self.c.commit()
             job = scanner._new_job("t", "full", tid)
             scanner._worker(job, tid, None, "scheduled", "full", [], False, "ondemand")
-        # a saved "top" sweep hands masscan the top-port list (the host was fully swept already, so no full pass)
-        self.assertTrue(seen["ports"])
-        self.assertTrue(all(p for p in seen["ports"]))
-        self.assertEqual(policy.get("ondemand")["ports"], "top")
+        # an older "top" sweep now means every port: one masscan pass over all 65,535, not a top-port pass first
+        self.assertEqual(seen["ports"], [None])
+        self.assertEqual(policy.get("ondemand")["ports"], "full")
         udp.assert_not_called()
         nuc.assert_not_called()
         mir.assert_not_called()

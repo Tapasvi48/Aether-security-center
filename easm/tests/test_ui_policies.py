@@ -95,7 +95,7 @@ class Api(unittest.TestCase):
         self.assertEqual(by["basic"]["nmap_mode"], "fast")
         self.assertEqual(by["complete"]["nmap_mode"], "thorough")
         self.assertIn("65,535", by["complete"]["port_range"])
-        self.assertIn("no full sweep", by["basic"]["port_range"])
+        self.assertIn("65,535", by["basic"]["port_range"])
         for p in d["profiles"]:
             self.assertEqual(p["time_1000_ips"], "not measured")   # nothing measured in code or docs
             self.assertEqual(set(p["cells"]), {s["key"] for s in d["stages"]})

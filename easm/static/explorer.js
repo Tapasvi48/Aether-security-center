@@ -146,7 +146,7 @@
       st.page = 1; pushNext = true; reload();
     };
     let pushNext = false;
-    const paint = (d) => { const slot = table.querySelector("#q-bar"); if (slot && bar.parentNode !== slot) { slot.className = "flex-1 min-w-[260px]"; slot.replaceChildren(bar); const c = table.querySelector("#q-count"); if (c) c.classList.add("hidden"); }
+    const paint = (d) => { const slot = table.querySelector("#q-bar"); if (slot && bar.parentNode !== slot) { slot.className = "flex-1 min-w-[260px] [&>div]:w-full"; slot.replaceChildren(bar); const c = table.querySelector("#q-count"); if (c) c.classList.add("hidden"); }
       EX.facetBar(bar, { keys: o.facets, facets, get, set, total: d.total, totalAll: d.total_all, noun: o.noun, took: d.took_ms,
       extraChips: Object.keys(scope).map((k) => ({ label: `${k === "target" ? "Seed" : cap(k)}: ${scope[k]}`, clear: () => { delete scope[k]; st.page = 1; pushNext = true; reload(); } })),
       clearAll: () => { st.colFilters = {}; st.ex = {}; Object.keys(scope).forEach((k) => delete scope[k]); st.q = ""; const qq = table.querySelector("#q-q"); if (qq) qq.value = ""; st.page = 1; pushNext = true; reload(); } }); };
@@ -215,7 +215,7 @@
           <span id="as-tokens" class="flex flex-wrap items-center gap-1"></span>
           <button id="as-cols" class="tu-btn ml-auto" title="Show or hide columns">${ph("columns", "text-[14px]")}Columns${ph("caret-down", "text-[11px] opacity-70")}</button></div>
         <div id="as-facets"></div></div>
-      <div class="card overflow-hidden"><div class="overflow-auto max-h-[70vh]"><table id="as-table" data-native-filters="1" class="text-[13px] w-full min-w-[1440px]">
+      <div class="card overflow-hidden"><div class="overflow-auto max-h-[70vh]"><table id="as-table" data-native-filters="1" class="text-[13px] w-full">
         <thead id="as-head"></thead>
         <tbody id="as-body"></tbody></table></div>
         <div id="as-pager" class="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-t border-border text-[12.5px] text-muted"></div></div></div>`;
@@ -237,27 +237,27 @@
       { id: "ip", facet: "ips", label: "Asset", th: "pl-3 pr-2", td: "pl-3 pr-2 py-2.5", sort: "ip", hideable: false,
         val: (r, d) => `${d.ip} ${d.sub}`,
         cell: (r, d) => `<div class="flex items-start gap-1.5"><button data-watch="${esc(d.ip)}" class="shrink-0 mt-0.5 ${r.watched ? "text-[#d29a00]" : "text-muted hover:text-[#d29a00]"} transition-colors" title="${r.watched ? "Remove from watchlist" : "Add to watchlist"}" aria-label="${r.watched ? "Remove from watchlist" : "Add to watchlist"}">${ph(r.watched ? "star-fill" : "star", "text-[15px]")}</button><div class="min-w-[170px]">${ipLink(d.ip)}${d.sub ? `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(d.sub)}">${esc(d.sub)}</div>` : ""}</div></div>` },
-      { id: "type", facet: "type", label: "Type", th: "px-2", td: "px-2 py-2.5 text-fg2",
+      { id: "type", extra: true, facet: "type", label: "Type", th: "px-2", td: "px-2 py-2.5 text-fg2",
         val: () => "IP address", cell: () => "IP address" },
-      { id: "ipver", facet: "ipver", label: "IP version", th: "px-2", td: "px-2 py-2.5 text-fg2",
+      { id: "ipver", extra: true, facet: "ipver", label: "IP version", th: "px-2", td: "px-2 py-2.5 text-fg2",
         val: (r, d) => d.ip.includes(":") ? "IPv6" : "IPv4", cell: (r, d) => d.ip.includes(":") ? "IPv6" : "IPv4" },
-      { id: "network", facet: "netname", label: "Network", th: "px-2", td: "px-2 py-2.5 text-fg2", sort: "netname",
+      { id: "network", extra: true, facet: "netname", label: "Network", th: "px-2", td: "px-2 py-2.5 text-fg2", sort: "netname",
         val: (r) => r.netname || "", cell: (r) => `<span class="block truncate max-w-[200px]" title="${esc(r.netname || "")}">${esc(r.netname || "—")}</span>` },
       { id: "asn", facet: "asn", label: "ASN", th: "px-2", td: "px-2 py-2.5 text-fg2 font-mono", sort: "asn",
         val: (r) => r.asn || "", cell: (r) => esc(r.asn || "—") },
-      { id: "public", facet: "public", label: "Public?", th: "px-2", td: "px-2 py-2.5",
+      { id: "public", extra: true, facet: "public", label: "Public?", th: "px-2", td: "px-2 py-2.5",
         val: (r, d) => isPublicIp(d.ip) ? "True" : "False", cell: (r, d) => boolPill(isPublicIp(d.ip)) },
-      { id: "cloud", facet: "cloud", label: "Cloud provider", th: "px-2", td: "px-2 py-2.5 text-fg2",
+      { id: "cloud", extra: true, facet: "cloud", label: "Cloud provider", th: "px-2", td: "px-2 py-2.5 text-fg2",
         val: (r, d) => cloudOf(d.org) || "", cell: (r, d) => `<span class="block truncate max-w-[140px]">${esc(cloudOf(d.org) || "—")}</span>` },
       { id: "owner", facet: "org", label: "Owner / Org", th: "px-2", td: "px-2 py-2.5", sort: "org",
         val: (r, d) => d.org === "—" ? "" : d.org,
         cell: (r, d) => `<div class="text-fg2 truncate max-w-[220px]" title="${esc(d.org)}">${esc(d.org)}</div>${d.meta ? `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(d.meta)}">${esc(d.meta)}</div>` : ""}` },
-      { id: "os", facet: "os", label: "Operating System", th: "px-2", td: "px-2 py-2.5 text-fg2", sort: "os",
+      { id: "os", facet: "os", label: "OS", th: "px-2", td: "px-2 py-2.5 text-fg2", sort: "os",
         val: (r, d) => r.os_guess || d.a.os || r.os || "", cell: (r, d) => `<span class="block truncate max-w-[190px]">${osCell({ ...r, os: d.a.os })}</span>` },
       { id: "ports", facet: "port", label: "Open ports", th: "px-2", td: "px-2 py-2.5", sort: "ports",
         val: (r, d) => d.portAll.length || r.open_ports || 0,
-        cell: (r, d) => `<span class="tnum text-fg">${fmt(d.portAll.length || r.open_ports || 0)}</span>${d.portShow ? `<div class="text-[11.5px] text-muted font-mono" style="white-space:nowrap" title="${esc(d.portAll.join(", "))}">${esc(d.portShow)}</div>` : ""}` },
-      { id: "nessus", facet: "nessus", label: "Nessus scan", th: "px-2", td: "px-2 py-2.5",
+        cell: (r, d) => `<span class="tnum text-fg">${fmt(d.portAll.length || r.open_ports || 0)}</span>${d.portShow ? `<div class="text-[11.5px] text-muted font-mono truncate" title="${esc(d.portAll.join(", "))}">${esc(d.portShow)}</div>` : ""}` },
+      { id: "nessus", extra: true, facet: "nessus", label: "Nessus scan", th: "px-2", td: "px-2 py-2.5",
         cell: (r) => nessusPill(r.nessus_status) },
       { id: "findings", facet: "severity", label: "Findings", th: "px-2", td: "px-2 py-2.5", sort: "findings",
         val: (r) => r.vulns || 0,
@@ -271,7 +271,10 @@
     ];
 
     // rebuild client filters + visible columns from the URL (shared links, back/forward, and the full-view repaint)
-    COLDEFS.forEach((c) => { if (!(c.id in S.cols)) S.cols[c.id] = true; });
+    // the table opens with the columns that fit the page; "extra" ones are switched on under Columns, and the choice is kept
+    const saveCols = () => { try { localStorage.setItem("easm.assetCols", JSON.stringify(S.cols)); } catch (_e) { /* private window */ } };
+    let kept = {}; try { kept = JSON.parse(localStorage.getItem("easm.assetCols") || "{}") || {}; } catch (_e) { /* unreadable: defaults */ }
+    COLDEFS.forEach((c) => { if (!(c.id in S.cols)) S.cols[c.id] = c.id in kept ? kept[c.id] !== false : !c.extra; });
     String(rq.cols || "").split(",").map((s) => s.trim()).filter(Boolean).forEach((id) => { const c = COLDEFS.find((x) => x.id === id); if (c && c.hideable !== false) S.cols[id] = false; });
     const filteredRows = () => data.rows || [];
 
@@ -279,16 +282,19 @@
     const rowTr = (r, vdefs) => { const d = derive(r);
       return `<tr data-host="${esc(d.ip)}" class="border-b border-border/50 last:border-0 hover:bg-surface2/40 cursor-pointer align-top"><td class="pl-5 pr-2 py-2.5"><input data-select-ip="${esc(d.ip)}" type="checkbox" ${S.selected.includes(d.ip) ? "checked" : ""} aria-label="Select ${esc(d.ip)}"/></td>${vdefs.map((c) => `<td class="${c.td}">${c.cell(r, d)}</td>`).join("")}</tr>`; };
 
+    // shares of the table's width: the columns always add up to the page, longer text is cut with its full value on hover
+    const W = { ip: 17, asn: 9, owner: 15, os: 13, ports: 14, findings: 13, risk: 9, last: 12, ipver: 10, cloud: 13 };
+    const wOf = (c) => W[c.id] || 12, shownW = () => COLDEFS.filter((c) => S.cols[c.id] !== false).reduce((a, c) => a + wOf(c), 0);
     const headTh = (def) => {
       const on = def.sort && S.sort === def.sort, active = !!(def.facet && (S.f[def.facet] || []).length);
-      const title = def.sort ? `<button type="button" data-exsort="${def.id}" class="group inline-flex items-center gap-1 hover:text-fg" title="Sort by ${esc(def.label)}">${esc(def.label)}<span class="${on ? "text-accent" : "text-muted opacity-0 group-hover:opacity-70"}">${ph(on ? (S.dir === "asc" ? "caret-up" : "caret-down") : "arrows-down-up", "text-[12px]")}</span></button>` : `<span>${esc(def.label)}</span>`;
+      const title = def.sort ? `<button type="button" data-exsort="${def.id}" class="group inline-flex items-center gap-1 hover:text-fg" title="Sort by ${esc(def.label)}">${esc(def.label)}${on ? `<span class="text-accent">${ph(S.dir === "asc" ? "caret-up" : "caret-down", "text-[12px]")}</span>` : ""}</button>` : `<span>${esc(def.label)}</span>`;
       const flt = def.facet ? TU.funnel(`data-colflt="${def.facet}"`, active, def.label) : "";
-      return `<th class="${def.th} py-2.5 whitespace-nowrap sticky top-0 !bg-surface2 z-20 shadow-[inset_0_-1px_0_#e4e6eb]"><span class="inline-flex items-center gap-1">${title}${flt}</span></th>`;
+      return `<th style="width:${(100 * wOf(def) / shownW()).toFixed(2)}%" class="${def.th} py-2.5 whitespace-nowrap sticky top-0 !bg-surface2 z-20 shadow-[inset_0_-1px_0_#e4e6eb]"><span class="inline-flex items-center gap-1">${title}${flt}</span></th>`;
     };
     const renderHead = () => {
       const vdefs = COLDEFS.filter((c) => S.cols[c.id] !== false), head = $("#as-head", v);
-      head.innerHTML = `<tr class="border-b border-border text-left text-fg2"><th class="pl-5 pr-2 py-2.5 w-9 sticky top-0 !bg-surface2 z-20 shadow-[inset_0_-1px_0_#e4e6eb]"><input id="as-select-page" type="checkbox" aria-label="Select page assets"/></th>${vdefs.map(headTh).join("")}</tr>`;
-      const table = $("#as-table", v); if (table) table.style.minWidth = vdefs.length >= 14 ? "1440px" : Math.max(760, vdefs.length * 104 + 56) + "px";
+      head.innerHTML = `<tr class="border-b border-border text-left text-fg2"><th style="width:40px" class="pl-5 pr-2 py-2.5 sticky top-0 !bg-surface2 z-20 shadow-[inset_0_-1px_0_#e4e6eb]"><input id="as-select-page" type="checkbox" aria-label="Select page assets"/></th>${vdefs.map(headTh).join("")}</tr>`;
+      const table = $("#as-table", v); if (table) { table.style.tableLayout = "fixed"; table.style.minWidth = Math.round(40 + shownW() * 8.6) + "px"; }
       head.querySelectorAll("[data-exsort]").forEach((b) => b.onclick = () => { const def = COLDEFS.find((c) => c.id === b.dataset.exsort), s = def.sort; if (S.sort === s) S.dir = S.dir === "asc" ? "desc" : "asc"; else { S.sort = s; S.dir = ["ip", "netname", "asn", "org", "os"].includes(s) ? "asc" : "desc"; } S.page = 1; pushNext = true; renderHead(); load(); });
       head.querySelectorAll("[data-colflt]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); EX.openFacet(b, b.dataset.colflt, facetOpts()); });
       const pb = $("#as-select-page", v); if (pb) pb.onchange = (e) => { const ips = filteredRows().map((r) => r.ip); S.selected = e.target.checked ? [...new Set([...S.selected, ...ips])] : S.selected.filter((ip) => !ips.includes(ip)); draw(); };
@@ -351,7 +357,7 @@
     };
 
     // show / hide columns
-    const openColsMenu = (anchor) => { const redo = () => { EX.setUrl("assets", urlState(), false); renderHead(); draw(); };
+    const openColsMenu = (anchor) => { const redo = () => { saveCols(); EX.setUrl("assets", urlState(), false); renderHead(); draw(); };
       TU.columns(anchor, { items: COLDEFS.map((c) => ({ id: c.id, label: c.label, on: S.cols[c.id] !== false, locked: c.hideable === false })), onToggle: (id, on) => { S.cols[id] = on; redo(); }, onAll: () => { COLDEFS.forEach((c) => { S.cols[c.id] = true; }); redo(); } }); };
 
     v.querySelectorAll("[data-asset-tab]").forEach((b) => b.onclick = () => { if (b.dataset.assetTab !== "seeds") return; state.r7asTab = "seeds"; location.hash = "#assets?tab=seeds"; });

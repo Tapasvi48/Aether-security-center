@@ -31,25 +31,24 @@ REPUTATION_TOKENS = ("alienvault", "virustotal", "abuseipdb", "leakix", "urlhaus
 REPUTATION_LABEL = {"virustotal": "VirusTotal", "alienvault": "AlienVault OTX", "abuseipdb": "AbuseIPDB", "leakix": "LeakIX",
                     "urlhaus": "URLhaus"}
 # which keyless / keyed sub-domain sources "OSINT sources" runs, and the setting (switch or API key) each one reads
-OSINT_SOURCES = ("hackertarget", "wayback", "certspotter", "anubis", "rapiddns", "alienvault", "gau", "findomain", "urlscan",
-                 "securitytrails")
+OSINT_SOURCES = ("hackertarget", "wayback", "certspotter", "anubis", "rapiddns", "alienvault", "gau", "findomain", "urlscan")
 # sources added after policies were first stored: a stored list that is exactly one of the lists a profile shipped
 # before (never edited) gains them, so a saved Standard / Complete policy still reads as that profile
 NEW_OSINT_SOURCES = ("findomain",)
 OSINT_LABEL = {"hackertarget": "HackerTarget", "wayback": "Wayback Machine", "certspotter": "Cert Spotter", "anubis": "Anubis",
                "rapiddns": "RapidDNS", "alienvault": "OTX passive DNS", "gau": "gau URL archives", "findomain": "findomain",
-               "urlscan": "urlscan.io",
-               "securitytrails": "SecurityTrails"}
+               "urlscan": "urlscan.io"}
 OSINT_SWITCH = {"hackertarget": "osint_hackertarget", "wayback": "osint_wayback", "certspotter": "osint_certspotter",
                 "anubis": "osint_anubis", "rapiddns": "osint_rapiddns", "alienvault": "osint_alienvault", "gau": "gau_enabled",
-                "findomain": "findomain_enabled"}
-OSINT_KEYED = {"urlscan": "urlscan_key", "securitytrails": "securitytrails_key"}
+                "findomain": "findomain_enabled", "urlscan": "urlscan_enabled"}
+SOURCE_GROUPS = {"reputation": "reputation_feeds", "osint": "osint_sources"}
 # naabu (ProjectDiscovery) was swapped for the standard tools: masscan sweeps, nmap verifies (and sweeps when masscan
 # is missing). A stored or posted policy that still names naabu has it dropped quietly.
 ENGINES = ("masscan", "nmap")   # nmap: fast SYN sweep by nmap itself (no masscan needed, slower on large ranges)
 NMAP_MODES = ("fast", "standard", "thorough")
 NMAP_MODE_LABEL = {"fast": "Fast", "standard": "Standard", "thorough": "Thorough"}
-REMOVED_TOKENS = {"naabu", "chaos"}   # naabu: masscan + nmap are the port engines · chaos: ProjectDiscovery's cloud dataset
+# securitytrails: its free API plan is reported as withdrawn (Dec 2026), and only free sources are used
+REMOVED_TOKENS = {"naabu", "chaos", "securitytrails"}   # naabu: masscan + nmap are the port engines · chaos: ProjectDiscovery's cloud dataset
 WEB_TOOLS = ("httpx", "tlsx", "sslscan", "testssl", "nikto", "zap", "whatweb", "wafw00f")
 # httpx and tlsx are ProjectDiscovery's (Dec 24 rule: the fast stack is back); curl + whatweb and openssl stand in for a
 # missing binary
@@ -60,7 +59,12 @@ WEB_LABEL = {"httpx": "httpx", "tlsx": "tlsx", "sslscan": "sslscan", "testssl": 
 # zap (OWASP ZAP passive baseline: a one-minute spider + passive rules per web service, up to zap_timeout each) is in
 # the Complete profile only: it is a JVM per web service and the slowest web tool.
 DEFAULT_WEB_TOOLS = [t for t in WEB_TOOLS if t != "whatweb"]
-PORT_CHOICES = ("off", "top", "auto", "full")
+PORT_CHOICES = ("off", "full")
+# a policy saved when the sweep could be limited to the top ports: every scan sweeps all 65,535 now (user rule, Dec 27)
+_OLD_PORT_CHOICES = ("top", "auto")
+UDP_SCOPES = ("common", "all")
+UDP_SCOPE_LABEL = {"common": "Common ports", "all": "All 65,535 ports"}
+RATE_MIN, RATE_MAX = 10, 100000   # masscan --rate a policy may name (0 = Settings -> fast_rate)
 DEEP_CHOICES = ("off", "due", "on")
 
 # step key → how the UI shows it. `type`: bool | ports | tools | deep
@@ -71,8 +75,10 @@ STEPS = [
              "automatically when masscan is not installed). Every port either finds goes to nmap for service versions and "
              "vulnerability scripts."},
     {"key": "ports", "label": "Port sweep", "type": "ports",
-     "what": "Top ports (plus every port already known open), an automatic choice (top ports, with a full 65,535 sweep "
-             "when the seed is due for one), or all 65,535 — one pass over every address of a range up to 256 addresses; on a larger range only on hosts that answer a top port or that an earlier scan or Shodan already knows."},
+     "what": "All 65,535 TCP ports on every scan. One address takes one masscan pass; a range too large for one pass "
+             "is searched for live hosts first (top ports), then every port of each live or already known host is swept."},
+    {"key": "masscan_rate", "label": "masscan rate", "type": "rate", "min": RATE_MIN, "max": RATE_MAX, "sub_of": "ports",
+     "what": "masscan --rate: packets per second of the port sweep. 0 uses the rate in Settings."},
     {"key": "passive", "label": "Passive recon", "type": "tools", "tools": list(PASSIVE_TOOLS), "tool_labels": PASSIVE_LABEL,
      "what": "No packets to the target: Shodan InternetDB, crt.sh, reputation feeds, subfinder + assetfinder sub-domains, dnsx records, "
              "takeover check and the keyless OSINT sources."},
@@ -91,7 +97,10 @@ STEPS = [
      "what": "How hard nmap verifies the open ports. Fast: light version probes and the vulnerability scripts only, no OS "
              "guess (quickest). Standard: light version probes, safe default scripts, vulnerability scripts and one OS "
              "guess. Thorough: full version probes and longer script time (slowest, most detail)."},
-    {"key": "udp", "label": "UDP", "type": "bool", "what": "nmap UDP probe of the major UDP services (DNS, SNMP, IKE, SIP, …)."},
+    {"key": "udp", "label": "UDP", "type": "bool", "what": "nmap UDP probe of each live host (DNS, SNMP, IKE, SIP, …)."},
+    {"key": "udp_scope", "label": "UDP ports", "type": "choice", "choices": UDP_SCOPE_LABEL, "sub_of": "udp",
+     "what": "Common ports: the UDP services that are usually exposed (the list can be edited). All: every one of the "
+             "65,535 UDP ports, several minutes per host."},
     {"key": "katana", "label": "katana crawl", "type": "bool", "what": "Crawls each web service for extra same-site pages (katana; hakrawler when katana is missing)."},
     {"key": "nuclei", "label": "Nuclei", "type": "bool",
      "what": "Non-intrusive nuclei templates on every web and network service the scan verified. No callbacks: -ni (no "
@@ -125,22 +134,21 @@ REMOVED_STEPS = tuple(st["key"] for st in STEPS if st.get("removed"))
 PROFILE_ORDER = ("fast", "basic", "medium", "standard", "complete")
 PROFILE_LABEL = {"fast": "Fast", "basic": "Basic", "medium": "Medium", "standard": "Standard", "complete": "Complete"}
 PROFILE_NOTE = {
-    "fast": "Quickest, a few seconds a host (2,000 addresses well under an hour on one laptop): masscan on the top 100 + "
-            "major ports and the ports InternetDB already knows, nmap fast mode (light versions + the safe vulnerability "
+    "fast": "Quickest, a few seconds a host (2,000 addresses well under an hour on one laptop): masscan on all "
+            "65,535 ports, nmap fast mode (light versions + the safe vulnerability "
             "scripts) on what is open, the web title / technology / headers and the TLS "
             "certificate, and the owner lookup. Tight per-tool limits and more hosts at once. No sub-domain search, UDP, "
             "crawl, screenshots, sslscan / testssl, nikto or ZAP.",
-    "basic": "Fastest, for 1,000-2,000 addresses a day: top 1,000 + major ports (no full sweep), nmap fast mode (light "
+    "basic": "Fastest, for 1,000-2,000 addresses a day: all 65,535 ports, nmap fast mode (light "
              "versions + the safe vulnerability scripts), httpx and the tlsx TLS "
              "certificate on web ports, InternetDB and the owner lookup. No UDP, crawl, sslscan / testssl, nikto, "
              "screenshots, reputation feeds or OSINT archives.",
-    "standard": "Fast and enough for a normal external scan: every passive source except the slow URL archives, the top "
-                "1,000 ports plus the major ports and every port seen open before (a full 65,535 sweep for new hosts and "
-                "every full_sweep_days), nmap verification, UDP, a short katana crawl, nuclei templates, httpx / tlsx / sslscan, testssl on each host's first TLS port "
+    "standard": "Fast and enough for a normal external scan: every passive source except the slow URL archives, all "
+                "65,535 ports, nmap verification, UDP, a short katana crawl, nuclei templates, httpx / tlsx / sslscan, testssl on each host's first TLS port "
                 "and landing-page screenshots. No nikto, OWASP ZAP, deeper whatweb, wafw00f, site mirror or deep scan.",
     "complete": "Everything: all 65,535 ports on every scan, nuclei templates, every web / TLS tool (testssl, nikto, the OWASP ZAP passive baseline, wafw00f), the site "
                 "mirror with page screenshots, and a deep scan when one is due. Several times slower than Standard.",
-    "medium": "Between Fast and Standard: top 1,000 + major ports (no full sweep), nmap standard mode (safe default and "
+    "medium": "Between Fast and Standard: all 65,535 ports, nmap standard mode (safe default and "
               "vulnerability scripts, one OS guess), the top 20 UDP services, nuclei (no OAST / interactsh), sslscan, "
               "landing-page screenshots, crt.sh + sub-domains + takeover check, and the owner lookup. No crawl, testssl, "
               "nikto, ZAP, reputation feeds, OSINT archives or deep scan.",
@@ -152,11 +160,11 @@ PROFILES = {
     # versions, the safe vulnerability scripts, no OS guess), httpx and tlsx on web
     # / TLS ports (no nuclei: the slowest step per host), InternetDB + owner lookup, sub-domains + DNS for domain seeds. No UDP, crawl, sslscan / testssl,
     # screenshots, reputation feeds or slow OSINT archives.
-    "basic": {"passive": ["internetdb", "subfinder", "dnsx"], "ports": "top", "engines": ["masscan"], "verify": True,
+    "basic": {"passive": ["internetdb", "subfinder", "dnsx"], "ports": "full", "engines": ["masscan"], "verify": True,
               "nmap_mode": "fast", "udp": False, "katana": False, "nuclei": False, "web": ["httpx", "tlsx"],
               "screenshots": False, "mirror": False, "identity": True, "bbot": False, "deep": "off",
               "reputation_feeds": [], "osint_sources": []},
-    "standard": {"passive": list(PASSIVE_TOOLS), "ports": "auto", "engines": ["masscan"], "verify": True, "nmap_mode": "standard", "udp": True,
+    "standard": {"passive": list(PASSIVE_TOOLS), "ports": "full", "engines": ["masscan"], "verify": True, "nmap_mode": "standard", "udp": True,
                  "katana": True, "nuclei": True, "web": list(STANDARD_WEB_TOOLS), "screenshots": True, "mirror": False,
                  "identity": True, "bbot": False, "deep": "off", "reputation_feeds": list(REPUTATION_TOKENS),
                  "osint_sources": list(FAST_OSINT)},
@@ -168,18 +176,18 @@ PROFILES = {
     # sweep is the top ports (100 by PROFILE_TUNING) + major + known open, nmap fast mode, curl + whatweb and openssl.
     # TODO(merge): "httpx" / "tlsx" are the web tokens on this branch (they run curl + whatweb / openssl); when the
     # ProjectDiscovery httpx / tlsx come back the tokens stay the same, so nothing here needs to change.
-    "fast": {"passive": ["internetdb"], "ports": "top", "engines": ["masscan"], "verify": True, "nmap_mode": "fast",
+    "fast": {"passive": ["internetdb"], "ports": "full", "engines": ["masscan"], "verify": True, "nmap_mode": "fast",
              "udp": False, "katana": False, "nuclei": False, "web": ["httpx", "tlsx"], "screenshots": False,
              "mirror": False, "identity": True, "bbot": False, "deep": "off", "reputation_feeds": [], "osint_sources": []},
     # Medium: Fast plus nmap standard mode, the top 20 UDP ports (PROFILE_TUNING), nuclei, sslscan and screenshots.
     # nuclei is on only where the step is offered (it is a removed step on a branch without the OAST-free nuclei):
     # a profile must stay in canonical form, and validate() forces a removed step off.
-    "medium": {"passive": ["internetdb", "crtsh", "subfinder", "dnsx", "takeover"], "ports": "top", "engines": ["masscan"],
+    "medium": {"passive": ["internetdb", "crtsh", "subfinder", "dnsx", "takeover"], "ports": "full", "engines": ["masscan"],
                "verify": True, "nmap_mode": "standard", "udp": True, "katana": False, "nuclei": "nuclei" not in REMOVED_STEPS,
                "web": ["httpx", "tlsx", "sslscan"], "screenshots": True, "mirror": False, "identity": True, "bbot": False,
                "deep": "off", "reputation_feeds": [], "osint_sources": []},
 }
-PROFILES = {k: PROFILES[k] for k in PROFILE_ORDER}   # the order the console lists them in
+PROFILES = {k: {**PROFILES[k], "udp_scope": "common", "masscan_rate": 0} for k in PROFILE_ORDER}   # the order the console lists them in
 # The UDP ports Medium probes (when Settings → udp_major_ports is empty): the 20 UDP services most often exposed,
 # telecom GTP and SIP included.
 MEDIUM_UDP_PORTS = (53, 67, 69, 111, 123, 137, 161, 162, 500, 514, 520, 623, 1434, 1900, 2123, 2152, 4500, 5060, 5353, 11211)
@@ -368,7 +376,10 @@ def validate(pol):
     if not isinstance(pol, dict):
         return None, ["policy must be an object"]
     # the per-source choices came later: a policy (or API caller) without them runs every source, as before
-    pol = {**{k: list(TOOL_STEPS[k]) for k in ("reputation_feeds", "osint_sources")}, "nmap_mode": "standard", **pol}
+    pol = {**{k: list(TOOL_STEPS[k]) for k in ("reputation_feeds", "osint_sources")}, "nmap_mode": "standard",
+           "udp_scope": "common", "masscan_rate": 0, **pol}
+    if pol.get("ports") in _OLD_PORT_CHOICES:
+        pol["ports"] = "full"
     if "screenshots" not in pol and "mirror" in pol:   # added later: a policy without it keeps what `mirror` did
         pol["screenshots"] = pol["mirror"]
     unknown = sorted(set(pol) - set(STEP_KEYS))
@@ -384,13 +395,18 @@ def validate(pol):
         out[k] = False
     if pol["ports"] not in PORT_CHOICES:
         errs.append("ports must be one of " + ", ".join(PORT_CHOICES))
-    # top: the top ports + the major ports + every port seen open before · auto: the same, plus a full 65,535 sweep
-    # for a host seen for the first time and every full_sweep_days (the Standard profile) · full: all 65,535 ports of
-    # the live hosts on every scan (the Complete profile) · off: passive only.
+    # full: all 65,535 TCP ports on every scan · off: passive only
     out["ports"] = pol["ports"]
     if pol["nmap_mode"] not in NMAP_MODES:
         errs.append("nmap_mode must be one of " + ", ".join(NMAP_MODES))
     out["nmap_mode"] = pol["nmap_mode"]
+    if pol["udp_scope"] not in UDP_SCOPES:
+        errs.append("udp_scope must be one of " + ", ".join(UDP_SCOPES))
+    out["udp_scope"] = pol["udp_scope"]
+    rate = pol["masscan_rate"]
+    if isinstance(rate, bool) or not isinstance(rate, int) or not (rate == 0 or RATE_MIN <= rate <= RATE_MAX):
+        errs.append(f"masscan_rate must be a whole number {RATE_MIN}-{RATE_MAX} (0 = the rate in Settings)")
+    out["masscan_rate"] = rate
     if pol["deep"] not in DEEP_CHOICES:
         errs.append("deep must be one of " + ", ".join(DEEP_CHOICES))
     out["deep"] = pol["deep"]
@@ -402,6 +418,12 @@ def validate(pol):
             errs.append(f"{k} must be a list of: " + ", ".join(allowed))
             v = []
         out[k] = [t for t in allowed if t in v]   # canonical order, no duplicates
+    # "reputation" / "osint" only say that a source of their list runs: on exactly when the list names one
+    for token, sub in SOURCE_GROUPS.items():
+        if token not in out["passive"]:
+            out[sub] = []
+        elif not out[sub]:
+            out["passive"].remove(token)
     if errs:
         return None, errs
     if out["ports"] != "off" and not out["engines"]:
@@ -589,9 +611,6 @@ def effective_settings(s, pol, profile=None):
         gate("osint" in passive, k)
     for src, key in OSINT_SWITCH.items():
         gate(src in chosen, key)
-    for src, key in OSINT_KEYED.items():   # a keyed source runs when its key is set: an unchosen one gets no key
-        if src not in chosen:
-            e[key] = ""
     gate(pol["ports"] != "off", "fast_enabled")
     eng = pol["engines"]
     e["tcp_discovery_engine"] = eng[0] if eng else "masscan"
@@ -600,6 +619,13 @@ def effective_settings(s, pol, profile=None):
         e["nmap_enabled"] = "1"   # verification, UDP and the ping stage of a full sweep all need nmap
     gate(pol["verify"], "active_enabled")
     gate(pol["udp"], "udp_enabled")
+    gate(pol.get("udp_scope") == "all", "udp_all_ports")
+    e["securitytrails_key"] = ""   # not a source any more (REMOVED_TOKENS)
+    rate = int(pol.get("masscan_rate") or 0)
+    if rate:   # the policy's own masscan --rate; asking for more than the shared ceiling raises it for this run
+        from . import ratebudget
+        e["fast_rate"] = str(rate)
+        e["scan_rate_pps"] = str(max(rate, ratebudget.total(s)))
     gate(pol["katana"], "katana_enabled")
     gate(pol["nuclei"], "nuclei_enabled")   # always -ni / -duc, callback templates deleted (egress.py)
     web = set(pol["web"])
@@ -622,17 +648,16 @@ def effective_settings(s, pol, profile=None):
 def summary(cadence, pol, s=None):
     """One plain-language sentence: "Scan now: passive recon (…), a top-1000 port sweep, …"."""
     s = s or {}
-    top = s.get("warm_top_ports") or "1000"
     parts = []
     if pol["passive"]:
-        parts.append("passive recon (" + ", ".join(PASSIVE_LABEL[t] for t in pol["passive"]) + ")")
+        names = [PASSIVE_LABEL[t] for t in pol["passive"] if t not in SOURCE_GROUPS]
+        more = sum(len(pol.get(sub) or []) for token, sub in SOURCE_GROUPS.items() if token in pol["passive"])
+        if more:
+            names.append(f"{more} {'more public sources' if names else 'public sources'}")
+        parts.append("passive recon (" + ", ".join(names) + ")")
     eng = " + ".join(pol["engines"]) or "no engine"
-    if pol["ports"] == "top":
-        parts.append(f"a top-{top} port sweep with {eng}")
-    elif pol["ports"] == "auto":
-        parts.append(f"a top-{top} port sweep with {eng}, and a full 65,535-port sweep when this seed is due")
-    elif pol["ports"] == "full":
-        parts.append(f"a full 65,535-port sweep of the live hosts with {eng}")
+    if pol["ports"] != "off":
+        parts.append(f"all 65,535 TCP ports with {eng}")
     if pol["verify"]:
         parts.append("nmap verification")
     for k, name in (("udp", "UDP"), ("katana", "katana crawl"), ("nuclei", "nuclei templates")):

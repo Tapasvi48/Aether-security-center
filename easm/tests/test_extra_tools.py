@@ -219,11 +219,11 @@ class FindomainTests(unittest.TestCase):
                 mock.patch.object(osint, "cached_call", side_effect=lambda ns, k, ttl, fn: fn()):
             got = osint.gather_subdomains("example.com", {k: "0" for k in (
                 "osint_hackertarget", "osint_wayback", "osint_certspotter", "osint_rapiddns", "osint_anubis",
-                "osint_alienvault", "gau_enabled")})
+                "osint_alienvault", "gau_enabled", "urlscan_enabled")})
             self.assertEqual(got, {"f.example.com": "findomain"})
             fd.reset_mock()
             off = {k: "0" for k in ("osint_hackertarget", "osint_wayback", "osint_certspotter", "osint_rapiddns",
-                                    "osint_anubis", "osint_alienvault", "gau_enabled", "findomain_enabled")}
+                                    "osint_anubis", "osint_alienvault", "gau_enabled", "findomain_enabled", "urlscan_enabled")}
             self.assertEqual(osint.gather_subdomains("example.com", off), {})
             fd.assert_not_called()
 

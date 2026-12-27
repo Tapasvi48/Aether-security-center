@@ -107,7 +107,7 @@ class BasicProfile(unittest.TestCase):
         self.assertEqual(errs, [])
         self.assertEqual(out, b)
         self.assertEqual(policy.profile_of(b), "basic")
-        self.assertEqual((b["ports"], b["nmap_mode"]), ("top", "fast"))
+        self.assertEqual((b["ports"], b["nmap_mode"]), ("full", "fast"))
         self.assertFalse(b["udp"] or b["katana"] or b["screenshots"] or b["mirror"])
         self.assertNotIn("testssl", b["web"])
         e = policy.effective_settings({}, b)

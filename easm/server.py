@@ -3753,8 +3753,6 @@ SUBDOMAIN_PROBES = {
     "osint_anubis": ("Anubis", "https://anubisdb.com/anubis/subdomains/{domain}", None, None),
     "osint_rapiddns": ("RapidDNS", "https://rapiddns.io/subdomain/{domain}", None, None),
     "urlscan_key": ("urlscan.io", "https://urlscan.io/api/v1/search/?q=domain:{domain}&size=1", "API-Key", "urlscan_key"),
-    "securitytrails_key": ("SecurityTrails", "https://api.securitytrails.com/v1/domain/{domain}/subdomains?children_only=false", "APIKEY", "securitytrails_key"),
-    "chaos_key": ("Chaos", "https://dns.projectdiscovery.io/dns/{domain}/subdomains", "Authorization", "chaos_key"),
 }
 
 
@@ -3979,7 +3977,7 @@ def _connector_probe(name: str):
         if name == "urlhaus":
             if not s.get("urlhaus_key"):
                 return {"ok": False, "detail": "Add a URLhaus API key first (abuse.ch now requires one)"}
-            r = requests.post("https://urlhaus-api.abuse.ch/v1/ip/", data={"ip": "1.1.1.1"},
+            r = requests.post("https://urlhaus-api.abuse.ch/v1/host/", data={"host": "1.1.1.1"},
                               headers={"Auth-Key": s["urlhaus_key"]}, timeout=20)
             if r.status_code == 200:
                 return {"ok": True, "detail": "URLhaus API reachable", "quota": None}
@@ -4111,9 +4109,10 @@ def _connector_probe(name: str):
             label, url, hdr, key = SUBDOMAIN_PROBES[name]
             headers = {}
             if key:
-                if not s.get(key):
+                if not s.get(key) and key != "urlscan_key":   # urlscan.io answers without a key
                     return {"ok": False, "detail": f"Add a {label} API key first"}
-                headers[hdr] = s[key]
+                if s.get(key):
+                    headers[hdr] = s[key]
             # Three tries, not one: the measured behaviour of these free sources is a throttle, not an outage —
             # web.archive.org alternates 503 / slow 200 on the same query (5.8 s 503, 18.7 s 200, 5.9 s 503, 13.1 s
             # 200) and crt.sh answers 502 from its own nginx for minutes at a time. One blip is not a dead connector.
@@ -4375,9 +4374,8 @@ def _policy_tool_status(s):
     api_sources = {"internetdb": "internetdb", "crtsh": "crtsh", "rdap": "rdap", "takeover": "takeover",
                    "virustotal": "virustotal", "alienvault": "alienvault", "abuseipdb": "abuseipdb", "leakix": "leakix", "urlhaus": "urlhaus",
                    "hackertarget": "osint_hackertarget", "wayback": "osint_wayback", "certspotter": "osint_certspotter",
-                   "anubis": "osint_anubis", "rapiddns": "osint_rapiddns", "urlscan": "urlscan_key",
-                   "securitytrails": "securitytrails_key", "chaos": "chaos_key"}
-    needs = {**keyed, "securitytrails": "securitytrails_key", "chaos": "chaos_key"}
+                   "anubis": "osint_anubis", "rapiddns": "osint_rapiddns", "urlscan": "urlscan_key"}
+    needs = {**keyed}
     for name, test in api_sources.items():
         if needs.get(name) and not s.get(needs[name]):
             put(name, "warn", "Needs API key", "returns nothing until its key is set on Connectors", "", test)
@@ -4387,7 +4385,7 @@ def _policy_tool_status(s):
             put(name, "ok", "Ready", "", runner, test)
     # the two grouped passive tiles summarise their chosen members
     for grp, members in (("reputation", ("virustotal", "alienvault", "abuseipdb", "leakix", "urlhaus")),
-                         ("osint", ("hackertarget", "wayback", "certspotter", "anubis", "rapiddns", "urlscan", "securitytrails", "chaos"))):
+                         ("osint", ("hackertarget", "wayback", "certspotter", "anubis", "rapiddns", "urlscan"))):
         states = [out[m]["state"] for m in members if m in out]
         bad = [m for m in members if m in out and out[m]["state"] != "ok"]
         state = "ok" if states and not bad else ("fail" if "ok" not in states and "fail" in states else "warn")
@@ -4416,15 +4414,14 @@ def _passive_sources_detail(s):
         return {"key": key, "label": label, "on": on, "state": state}
     return {
         "reputation": [src("virustotal", "VirusTotal", needs="vt_key"), src("alienvault", "AlienVault OTX", needs="otx_key"),
-                       src("abuseipdb", "AbuseIPDB", needs="abuseipdb_key"), src("leakix", "LeakIX", optional_key="leakix_key"),
+                       src("abuseipdb", "AbuseIPDB", needs="abuseipdb_key"), src("leakix", "LeakIX", needs="leakix_key"),
                        src("urlhaus", "URLhaus", needs="urlhaus_key")],
         "osint": [src("hackertarget", "HackerTarget", "osint_hackertarget"), src("wayback", "Wayback Machine", "osint_wayback"),
                   src("certspotter", "Cert Spotter", "osint_certspotter"), src("anubis", "Anubis", "osint_anubis"),
                   src("rapiddns", "RapidDNS", "osint_rapiddns"), src("gau", "gau (URL archives)", "gau_enabled"),
                   src("findomain", "findomain", "findomain_enabled"),
                   src("otx-dns", "OTX passive DNS", "osint_alienvault", needs="otx_key"),
-                  src("urlscan", "urlscan.io", optional_key="urlscan_key"),
-                  src("securitytrails", "SecurityTrails", needs="securitytrails_key"), src("chaos", "Chaos", needs="chaos_key")],
+                  src("urlscan", "urlscan.io", "urlscan_enabled", optional_key="urlscan_key")],
     }
 
 

@@ -2568,8 +2568,8 @@ async function qpage(v, key, title, wfType, heads, sortCol, fetch_, rowHtml, emp
       <div id="q-wrap" class="relative">${ph("magnifying-glass", "text-[14px] text-muted absolute left-2.5 top-1/2 -translate-y-1/2")}
         <input id="q-q" value="${esc(st.q)}" placeholder="Search ${wfType.toLowerCase()}…" class="h-8 w-[280px] rounded-lg border border-border bg-surface pl-8 pr-8 text-[13px] outline-none focus:border-borderStrong transition-colors"/>
         <button id="q-clear" class="${st.q ? "" : "hidden"} absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-fg grid place-items-center size-5" title="Clear filter">${ph("x", "text-[13px]")}</button></div>
-      <span id="q-bar" class="flex flex-wrap items-center gap-1.5"></span>
-      <span id="q-count" class="ml-auto text-[12px] text-muted tnum"></span><span id="q-colslot"></span></div>
+      <span id="q-bar" class="flex-1 min-w-[240px] [&>div]:w-full"></span>
+      <span id="q-count" class=" text-[12px] text-muted tnum"></span><span id="q-colslot"></span></div>
     <style id="${tid}-hide"></style>
     <div class="overflow-x-auto"><table id="${tid}" data-native-filters="1" class="text-[13px] w-full min-w-[980px]"><thead>${headRow()}</thead>
       <tbody id="q-body"><tr><td colspan="${heads.length + 2}" class="px-5 py-10 text-center text-muted text-[13px]"><span class="animate-pulse">Loading…</span></td></tr></tbody></table></div>
@@ -3810,6 +3810,8 @@ const VIEWS = {
       facets: ["port", "service", "severity", "ips", "risk_band", "kev", "asn", "netname", "org", "country", "target", "os", "ipver", "public", "cloud", "vt", "web", "cert", "attribution", "tag", "seen_days"],
       scope: ["domain", "cidr", "new30", "watched", "critical"] });
     v = ipsFetch.host;
+    // open with the columns that fit; the rest are one click away under Columns
+    if (!state.qips.colsSet) { state.qips.colsSet = true; state.qips.hidden = { "IP Version": true, "VirusTotal": true, "Public?": true, "Cloud Provider": true }; }
     await qpage(v, "qips", "All IP Addresses", "IPADDRESS", QIP_HEADS, "IP Address",
       ipsFetch,
       (r) => { const cp = cloudOf(r.org || r.asn_holder); const pub = isPublicIp(r.ip); const attr = r.attribution || "unverified"; const own = r.org || r.asn_holder || "—"; return `<tr class="border-b border-border/50 last:border-0 hover:bg-surface2/40">

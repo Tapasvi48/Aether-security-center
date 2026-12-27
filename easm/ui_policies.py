@@ -55,9 +55,9 @@ STAGES = (
     ("passive", "Passive recon", ("passive",)),
     ("reputation_feeds", "Reputation feeds", ("reputation_feeds",)),
     ("osint_sources", "OSINT sources", ("osint_sources",)),
-    ("ports", "Port discovery", ("ports", "engines")),
+    ("ports", "Port discovery", ("ports", "engines", "masscan_rate")),
     ("verify", "Nmap verification", ("verify", "nmap_mode")),
-    ("udp", "UDP services", ("udp",)),
+    ("udp", "UDP services", ("udp", "udp_scope")),
     ("katana", "Crawl (katana, hakrawler fallback)", ("katana",)),
     ("web", "Web / TLS", ("web",)),
     ("nuclei", "Vulnerability templates (nuclei)", ("nuclei",)),
@@ -115,11 +115,8 @@ def _effective(lim, cmd):
 
 
 def _port_text(pol, s):
-    top = s.get("warm_top_ports") or "1000"
     eng = " + ".join(pol.get("engines") or []) or "no engine"
     return {"off": "No port sweep (passive only)",
-            "top": f"Top {top} + major ports + ports seen open before; no full sweep ({eng})",
-            "auto": f"Top {top} + major + known ports; all 65,535 for new hosts and every {s.get('full_sweep_days') or 30} days ({eng})",
             "full": f"All 65,535 ports on every scan ({eng})"}.get(pol.get("ports"), str(pol.get("ports")))
 
 

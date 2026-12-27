@@ -185,6 +185,56 @@ def _hostnames(ip, h, certs):
     return names[:40]
 
 
+# (key, name, the settings key that holds its free API key — None: no key needed)
+_IP_SOURCES = (("internetdb", "Shodan InternetDB", None), ("virustotal", "VirusTotal", "vt_key"),
+               ("alienvault", "AlienVault OTX", "otx_key"), ("abuseipdb", "AbuseIPDB", "abuseipdb_key"),
+               ("leakix", "LeakIX", "leakix_key"), ("urlhaus", "URLhaus", "urlhaus_key"))
+
+
+def _n(count, word):
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def _source_line(key, d):
+    """(bad?, one plain line) for what a passive source said about this address."""
+    if key == "internetdb":
+        ports, cves = d.get("ports") or [], d.get("vulns") or []
+        if not ports and not cves:
+            return False, "Nothing recorded"
+        shown = ", ".join(str(p) for p in ports[:6]) + (f" +{len(ports) - 6}" if len(ports) > 6 else "")
+        return False, f"{_n(len(ports), 'port')} seen ({shown})" + (f", {_n(len(cves), 'CVE')} claimed" if cves else "")
+    if key == "virustotal":
+        bad = int(d.get("malicious") or 0) + int(d.get("suspicious") or 0)
+        return bad > 0, f"Flagged by {_n(bad, 'vendor')}" if bad else "Not flagged by any vendor"
+    if key == "alienvault":
+        n, names = int(d.get("pulses") or 0), d.get("hostnames") or []
+        return n > 0, (f"Named in {_n(n, 'threat report')}" if n else "In no threat report") + (
+            f", {_n(len(names), 'host name')} pointed here" if names else "")
+    if key == "abuseipdb":
+        score, n = int(d.get("score") or 0), int(d.get("reports") or 0)
+        return score > 0, f"{score}% abuse confidence, {_n(n, 'report')}" if n or score else "No abuse reports"
+    if key == "leakix":
+        leaks = int(d.get("leaks") or 0)
+        return leaks > 0, f"{_n(leaks, 'leak')}, {_n(int(d.get('services') or 0), 'service')} seen"
+    n = int(d.get("urls") or 0)
+    return n > 0, f"{_n(n, 'malware URL')}, {int(d.get('online') or 0)} online" if n else "No malware URLs"
+
+
+def _passive_sources(ip):
+    """Every passive source asked about an address and its answer: state result | needs_key | none (not asked yet)."""
+    s, got, out = db.get_settings(), db.intel_for([ip]).get(ip, {}), []
+    for key, name, setting in _IP_SOURCES:
+        d = got.get(key)
+        if d:
+            bad, text = _source_line(key, d)
+            out.append({"key": key, "name": name, "state": "result", "bad": bad, "text": text, "at": d.get("fetched_at")})
+        elif setting and not s.get(setting):
+            out.append({"key": key, "name": name, "state": "needs_key", "bad": False, "text": "Needs a free API key", "at": None})
+        else:
+            out.append({"key": key, "name": name, "state": "none", "bad": False, "text": "No answer yet", "at": None})
+    return out
+
+
 def _history(ip, h, ports, vulns, web, certs, scans):
     ev = []
     changes = db.rows("SELECT id, at, port, kind, severity, detail, scan_id, acknowledged FROM changes WHERE ip=? ORDER BY id DESC LIMIT ?",
@@ -309,4 +359,4 @@ def host_detail_extra(ip: str, evidence: str = "active"):
     for c in certs:
         c.pop("issuer_raw", None)
     return {"ip": ip, "hostnames": hostnames, "certificates": certs, "related": related, "history": history,
-            "commands": commands, "scans": scans, "counts": counts}
+            "commands": commands, "scans": scans, "counts": counts, "passive_sources": _passive_sources(ip)}
