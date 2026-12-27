@@ -15,7 +15,7 @@ import re
 
 from fastapi import APIRouter, HTTPException
 
-from . import db, policy, scanner
+from . import bbot_engine, db, policy, scanner
 
 router = APIRouter()
 
@@ -64,7 +64,7 @@ STAGES = (
     ("screenshots", "Landing-page screenshots", ("screenshots",)),
     ("mirror", "Site mirror", ("mirror",)),
     ("identity", "Ownership (RDAP)", ("identity",)),
-    ("bbot", "BBOT (domains only)", ("bbot",)),
+    ("bbot", "BBOT (domains only)", ("bbot", "bbot_minutes")),
     ("deep", "Deep scan", ("deep",)),
 )
 
@@ -147,6 +147,8 @@ def _cells(pol, s):
         c["osint_sources"] = {**c["osint_sources"], "on": False, "text": "Off (source not included)"}
     for k in ("udp", "katana", "nuclei", "screenshots", "mirror", "identity", "bbot"):
         c[k] = {"on": bool(pol.get(k)), "text": "On" if pol.get(k) else "Off"}
+    if pol.get("bbot"):
+        c["bbot"]["text"] = f"On, up to {bbot_engine.limit_text((pol.get('bbot_minutes') or 0) * 60 or bbot_engine.limit_seconds(s))} per domain"
     return c
 
 

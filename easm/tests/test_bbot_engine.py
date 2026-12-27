@@ -1,12 +1,19 @@
 """BBOT engine tests: parse a recorded BBOT 3.0.2 `--json` run (passive subdomain-enum against scanme.nmap.org,
 tests/fixtures/bbot_scanme_passive.jsonl) plus synthetic active-module events. No BBOT binary or network needed:
     python -m unittest easm.tests.test_bbot_engine"""
+import glob
 import json
 import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
-from easm import bbot_engine, db, evidence, scanner
+from easm import bbot_engine, cdnranges, db, evidence, scanner
 from easm.tests import test_scan_pipeline as tsp
 
 setUpModule = tsp.setUpModule
@@ -299,17 +306,17 @@ class PipelineStepTests(tsp.DBTestCase):
 
     def test_budget_cut_is_a_note_not_a_degradation(self):
         def timed_out(*a, **kw):
-            return bbot_engine.parse_events([]), "bbot timed out after 180s (partial results kept)", 180, []
-        notes, ran, errors = self._step("airtel.com", run_seed=timed_out)
+            return bbot_engine.parse_events([]), "bbot reached its 15 min limit", 900, []
+        notes, ran, errors = self._step("example.com", run_seed=timed_out)
         self.assertEqual(errors, [], "a budget cut must not make the scan DEGRADED")
-        self.assertIn("budget", " | ".join(notes))
+        self.assertEqual(notes[0], "BBOT reached its 15 min limit on example.com; kept 0 results")
         self.assertIn("bbot", ran)          # it did answer, with what it got round to
         self.assertIsNone(db.one("SELECT 1 FROM scan_engine_failures WHERE engine='bbot'"))
 
     def test_a_broken_engine_still_degrades(self):
         def boom(*a, **kw):
             return bbot_engine.parse_events([]), "bbot exited 1: no such option", 0, []
-        notes, ran, errors = self._step("airtel.com", run_seed=boom)
+        notes, ran, errors = self._step("example.com", run_seed=boom)
         self.assertTrue(errors and "bbot exited" in errors[0])
         self.assertNotIn("bbot", ran)
         self.assertEqual(db.one("SELECT status FROM scan_engine_failures WHERE engine='bbot'")["status"], "failed")
@@ -327,7 +334,7 @@ class PipelineStepTests(tsp.DBTestCase):
 
     def test_the_drop_is_reported_to_the_scan(self):
         s = dict(self.s, bbot_preset="aether-free", passive_sources="crtsh,internetdb")
-        notes, _ran, _err = self._step("airtel.com", s=s)
+        notes, _ran, _err = self._step("example.com", s=s)
         joined = " | ".join(notes)
         self.assertIn("BBOT modules not run, already covered", joined)
         for m in ("crt_db", "myssl"):        # the two crt.sh mirrors in the passive profile
@@ -354,6 +361,276 @@ class EmptyRunTests(unittest.TestCase):
         self.assertIn('Could not find module "x"', err)
         proc.stderr = ""
         self.assertIn("no output", bbot_engine.run_seed("example.com", {}, False, runner=lambda *a: proc)[1])
+
+
+# ------------------------------------------------------------------ a real child process that behaves like BBOT: writes
+# JSON lines slowly, never ends by itself, and starts a child of its own
+FAKE = """#!{py}
+import json, os, subprocess, sys, time
+a = sys.argv
+out = os.path.join(a[a.index("-o") + 1], a[a.index("-n") + 1])
+os.makedirs(out)
+kid = subprocess.Popen(["sleep", "300"])
+open({pids!r}, "w").write(str(os.getpid()) + " " + str(kid.pid))
+with open(os.path.join(out, "output.json"), "w") as f:
+    for i in range({n}):
+        f.write(json.dumps({{"type": "EMAIL_ADDRESS", "data": "user%d@example.com" % i, "scope_distance": 0, "host": "example.com", "module": "m"}}) + "\\n")
+        f.write(json.dumps({{"type": "DNS_NAME", "data": "h%d.example.com" % i, "scope_distance": 0, "host": "h%d.example.com" % i, "module": "m"}}) + "\\n")
+        f.flush()
+        time.sleep(0.1)
+    time.sleep({after})
+kid.kill()
+"""
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # a zombie not yet reaped by launchd / init is gone for this purpose
+    return "Z" not in subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+
+
+class LiveRunTests(tsp.DBTestCase):
+    """Time limit, partial results, cancel and leftovers, with a real process."""
+    N = 5
+
+    def setUp(self):
+        super().setUp()
+        from easm import egress
+        from easm.tests.test_bbot_clean import fake_install
+        self.venv, self.exe, pkg = fake_install()
+        self.addCleanup(shutil.rmtree, self.venv, True)
+        egress.clean_bbot(pkg)
+        self.pids = os.path.join(self.venv, "pids")
+        self.fake(after=300)
+        for p in (mock.patch.object(bbot_engine, "exe", return_value=self.exe),
+                  mock.patch.object(bbot_engine, "attributed_out_hosts", return_value=[]),
+                  mock.patch.object(bbot_engine, "PARTIAL_SECONDS", 0.2)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.tid = self.add_target("example.com")
+
+    def fake(self, after):
+        with open(self.exe, "w") as fh:
+            fh.write(FAKE.format(py=sys.executable, pids=self.pids, n=self.N, after=after))
+        os.chmod(self.exe, 0o755)
+
+    def step(self, limit="60", cancel=None):
+        return bbot_engine.pipeline_step(
+            {self.tid: ({"value": "example.com", "kind": "host"}, [])}, dict(self.s, bbot_timeout=limit), None, 7,
+            lambda ip: self.tid, lambda ip, r: None, lambda ip, partial=False: None,
+            scanner._store_subdomains, runner=scanner._run_bbot, cancel_event=cancel)
+
+    def assertNothingLeft(self):
+        for pid in map(int, open(self.pids).read().split()):
+            for _ in range(20):
+                if not _alive(pid):
+                    break
+                time.sleep(0.1)
+            self.assertFalse(_alive(pid), "a BBOT process was left behind")
+        self.assertEqual(glob.glob(os.path.join(tempfile.gettempdir(), "aether-bbot-*", "aether_example_com_*")), [])
+
+    def test_the_limit_keeps_what_was_found_and_leaves_no_process(self):
+        with mock.patch.object(bbot_engine, "TIMEOUT_MIN", 1):
+            notes, ran, errors = self.step(limit="2")
+        self.assertEqual(notes[0], "BBOT reached its 2 s limit on example.com; kept 10 results")
+        self.assertEqual((errors, "bbot" in ran), ([], True))
+        self.assertNothingLeft()
+        # stored about eight times while it ran and once at the end: still one row for each thing found
+        self.assertEqual(db.one("SELECT COUNT(*) n FROM bbot_events")["n"], 10)
+        self.assertEqual(db.one("SELECT COUNT(*) n FROM identities")["n"], 5)
+        self.assertEqual(db.one("SELECT COUNT(*) n FROM subdomains")["n"], 5)
+        run = db.one("SELECT status, found, limit_s, scan_id FROM bbot_runs")
+        self.assertEqual(run, {"status": "limit", "found": 10, "limit_s": 2, "scan_id": 7})
+        # the command log shows a finished command that says why it stopped, not a failure
+        art = db.one("SELECT exit_code, timed_out, output FROM scan_artifacts ORDER BY id DESC LIMIT 1")
+        if art:
+            self.assertEqual((art["exit_code"], art["timed_out"]), (0, 0))
+            self.assertIn("Stopped at its time limit", art["output"])
+
+    def test_results_are_stored_while_it_runs_and_cancel_stops_it(self):
+        cancel, out = threading.Event(), {}
+
+        def run():
+            try:
+                self.step(cancel=cancel)
+            except scanner.ScanCancelled as e:
+                out["cancelled"] = e
+        t = threading.Thread(target=run)
+        t.start()
+        for _ in range(60):
+            if db.one("SELECT COUNT(*) n FROM identities")["n"] == self.N:
+                break
+            time.sleep(0.1)
+        self.assertTrue(t.is_alive())
+        self.assertEqual(db.one("SELECT COUNT(*) n FROM identities")["n"], self.N)
+        self.assertEqual(db.one("SELECT status, found FROM bbot_runs"), {"status": "running", "found": 10})
+        t0 = time.monotonic()
+        cancel.set()
+        t.join(15)
+        self.assertFalse(t.is_alive())
+        self.assertLess(time.monotonic() - t0, 8)
+        self.assertIn("cancelled", out)
+        self.assertNothingLeft()
+        self.assertEqual(db.one("SELECT status FROM bbot_runs")["status"], "stopped")
+        self.assertEqual(db.one("SELECT COUNT(*) n FROM bbot_events")["n"], 10)   # what was stored stays
+
+    def _worker(self, during):
+        """A whole scan of example.com with BBOT on and no other source; `during(job)` runs inside port discovery."""
+        from easm import policy
+        pol = dict(policy.PROFILES["standard"], passive=[], bbot=True, nuclei=False, udp=False, katana=False, mirror=False,
+                   screenshots=False, web=[], identity=False)
+        job = scanner._new_job("t", "full", self.tid)
+
+        def disc(value, profile, s, phase, cancel_event=None, **kw):
+            during(job)
+            return {"192.0.2.10": {80: {"masscan"}}}, []
+
+        def nmap(ips, *a, **kw):
+            return {"192.0.2.10": {"ports": [self.port("192.0.2.10", 80)], "vulns": []}}
+        with mock.patch.object(policy, "run_settings", side_effect=lambda st, *a, **k: policy.effective_settings(st, pol)), \
+             mock.patch.object(scanner, "have", side_effect=lambda t: t == "nmap"), \
+             mock.patch.object(scanner, "_fast_discover", side_effect=disc), \
+             mock.patch.object(scanner, "_nmap_detail", side_effect=nmap), \
+             mock.patch.object(scanner, "cdn_classify", return_value={}), \
+             mock.patch.object(scanner.sources, "tool_exe", return_value=None), \
+             mock.patch.object(scanner.enrich, "enrich_host", return_value={"ports": [], "vulns": [], "web": [], "failed": set()}), \
+             mock.patch.object(scanner, "cached_call", return_value={}), \
+             mock.patch.object(cdnranges, "maybe_refresh"), \
+             mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("192.0.2.10", 0))]), \
+             mock.patch("socket.gethostbyname_ex", return_value=("example.com", [], ["192.0.2.10"])), \
+             mock.patch("socket.gethostbyaddr", side_effect=OSError), \
+             mock.patch("socket.socket.connect", side_effect=OSError("no network in tests")), \
+             mock.patch.object(bbot_engine, "TIMEOUT_MIN", 1):
+            self.c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('bbot_timeout', '4')")
+            scanner._worker(job, self.tid, None, "manual", "full", [], False, "ondemand")
+        return job, db.one("SELECT * FROM scans ORDER BY id DESC LIMIT 1")
+
+    def test_the_port_stage_runs_beside_bbot_and_the_scan_waits_for_its_results(self):
+        seen = {}
+
+        def during(_job):
+            for _ in range(50):      # BBOT is already running when the ports are swept
+                if os.path.exists(self.pids) and db.one("SELECT 1 FROM bbot_runs WHERE status='running'"):
+                    seen["beside"] = True
+                    return
+                time.sleep(0.05)
+        _job, scan = self._worker(during)
+        self.assertTrue(seen.get("beside"), "port discovery waited for BBOT")
+        self.assertEqual(scan["status"], "ok", scan)
+        self.assertIn("BBOT reached its 4 s limit on example.com; kept 10 results", scan["message"] or "")
+        self.assertNotIn("DEGRADED", scan["message"] or "")
+        self.assertEqual(db.one("SELECT COUNT(*) n FROM subdomains WHERE source LIKE '%bbot%'")["n"], 5)
+        self.assertEqual(self.changes("new-subdomain"), 0, "the names of a seed's first scan are its baseline")
+        self.assertEqual(db.one("SELECT state FROM ports WHERE ip='192.0.2.10' AND port=80")["state"], "open")
+        self.assertNothingLeft()
+
+    def test_a_scan_that_fails_or_is_cancelled_leaves_no_bbot(self):
+        def wait_started():
+            for _ in range(100):
+                if os.path.exists(self.pids) and len(open(self.pids).read().split()) == 2:
+                    return
+                time.sleep(0.05)
+
+        def boom(_job):
+            wait_started()
+            raise RuntimeError("sweep broke")
+        job, _scan = self._worker(boom)
+        self.assertFalse(job["running"])
+        self.assertNothingLeft()
+        os.remove(self.pids)
+
+        def cancel(job):
+            wait_started()
+            job["cancel_event"].set()
+        job, scan = self._worker(cancel)
+        self.assertFalse(job["running"])
+        self.assertNotEqual(scan["status"], "ok")
+        self.assertNothingLeft()
+
+
+class LimitTests(tsp.DBTestCase):
+    def test_only_the_time_limit_passes_and_is_clamped(self):
+        for raw, want in (("900", "900"), ("999999", "3600"), ("1", "10"), ("x", "900"), ("", "900"), (None, "900")):
+            e = bbot_engine.safe_settings({"bbot_timeout": raw, "bbot_active": "1", "bbot_preset": "kitchen-sink",
+                                           "bbot_modules": "nuclei", "bbot_exclude_modules": "x"})
+            self.assertEqual(e["bbot_timeout"], want)
+            self.assertEqual((e["bbot_active"], e["bbot_modules"], e["bbot_exclude_modules"]), ("0", "", ""))
+            self.assertNotEqual(e["bbot_preset"], "kitchen-sink")
+
+    def test_the_old_default_moves_once_and_a_chosen_value_stays(self):
+        def value():
+            return db.one("SELECT value FROM settings WHERE key='bbot_timeout'")["value"]
+        self.assertEqual(value(), "900")
+        for before, after in (("180", "900"), ("300", "300")):
+            self.c.execute("DELETE FROM settings WHERE key=?", (db._BBOT_LIMIT_MARK,))
+            self.c.execute("UPDATE settings SET value=? WHERE key='bbot_timeout'", (before,))
+            db.init_db()
+            self.assertEqual(value(), after)
+        self.c.execute("UPDATE settings SET value='180' WHERE key='bbot_timeout'")
+        db.init_db()
+        self.assertEqual(value(), "180", "a 180 chosen after the move is the user's own")
+        self.assertNotIn(db._BBOT_LIMIT_MARK, db.get_settings())
+
+    def test_a_profile_carries_its_own_limit(self):
+        from easm import policy
+        base = policy.PROFILES["standard"]
+        pol, errs = policy.validate(dict(base, bbot=True, bbot_minutes=30))
+        self.assertEqual((errs, pol["bbot_minutes"]), ([], 30))
+        self.assertEqual(policy.effective_settings(dict(self.s), pol)["bbot_timeout"], "1800")
+        own = policy.effective_settings(dict(self.s, bbot_timeout="420"), dict(pol, bbot_minutes=0))
+        self.assertEqual(own["bbot_timeout"], "420")
+        for bad in (7, "30", True, -5):
+            self.assertTrue(policy.validate(dict(base, bbot_minutes=bad))[1], bad)
+
+    def test_sister_domains_are_kept_for_reading_only(self):
+        ev = _ev("DNS_NAME", data="sister.example", module="azure_tenant", dist=1, host="sister.example", tags=["affiliate"], id="DNS_NAME:1")
+        other = _ev("DNS_NAME", data="cdn.example", module="dnsresolve", dist=1, host="cdn.example", tags=["affiliate"])
+        p = bbot_engine.parse_events([ev, other])
+        self.assertEqual([(e["type"], e["data"]) for e in p["events"]], [("SISTER_DOMAIN", "sister.example")])
+        self.assertEqual((p["subdomains"], p["hosts"] if "hosts" in p else {}), ({}, {}))
+
+
+class PageStateTests(tsp.DBTestCase):
+    def setUp(self):
+        super().setUp()
+        bbot_engine.ensure_schema()
+        self.on = mock.patch.object(bbot_engine, "_installed", return_value=True)
+        self.on.start()
+        self.addCleanup(self.on.stop)
+
+    def code(self, bbot=True):
+        from easm import policy
+        real = policy.for_run
+        with mock.patch.object(policy, "for_run", side_effect=lambda *a, **k: dict(real(*a, **k), bbot=bbot)):
+            return bbot_engine.page_state()["code"]
+
+    def run_row(self, status, found=0, scan="ok"):
+        sid = self.c.execute("INSERT INTO scans(target_id, kind, status, started_at) VALUES (1,'full',?,?)", (scan, db.iso())).lastrowid
+        self.c.execute("INSERT INTO bbot_runs(scan_id, target_id, seed, status, limit_s, found, started_at) VALUES (?,1,'example.com',?,900,?,?)",
+                       (sid, status, found, db.iso()))
+
+    def test_every_reason(self):
+        self.assertEqual(self.code(), "no_seed")
+        self.add_target("192.0.2.0/28")
+        self.assertEqual(self.code(), "only_ip")
+        self.add_target("example.com")
+        self.assertEqual(self.code(bbot=False), "off")
+        self.assertEqual(self.code(), "not_run")
+        with mock.patch.object(bbot_engine, "_installed", return_value=False):
+            self.assertEqual(self.code(), "not_installed")
+        self.run_row("done")
+        self.assertEqual(self.code(), "nothing")
+        self.run_row("failed")
+        self.assertEqual(self.code(), "failed")
+        self.run_row("limit", 63)
+        self.assertEqual(self.code(), "found")
+        self.run_row("running", scan="interrupted")   # the app restarted during that run
+        self.assertEqual(self.code(), "found")
+        self.run_row("running", scan="running")
+        self.assertEqual(self.code(), "running")
 
 
 if __name__ == "__main__":

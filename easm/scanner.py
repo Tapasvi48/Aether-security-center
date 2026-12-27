@@ -638,6 +638,36 @@ def _run_cancellable(cmd, timeout, cancel_event=None, **kw):
         jobctx.set_cancel(prev)
 
 
+def _run_bbot(cmd, timeout, cancel_event=None):
+    """_run_cancellable for BBOT, whose time limit is a budget and not a fault: a run stopped at it is recorded as a
+    finished command that says so, not as "timed out"."""
+    started = time.time()
+    try:
+        proc = _run_cancellable_inner(cmd, timeout, cancel_event)
+    except subprocess.TimeoutExpired as e:
+        _record_artifact(cmd, started, 0, "Stopped at its time limit (set on Scan Policies). Everything it had found "
+                                          "was kept.\n" + (e.output or ""))
+        raise
+    except ScanCancelled:
+        _record_artifact(cmd, started, None, cancelled=True)
+        raise
+    except (OSError, ValueError) as e:
+        _record_artifact(cmd, started, None, error=e)
+        raise
+    _record_artifact(cmd, started, proc.returncode, proc.stdout or "", proc.stderr or "")
+    return proc
+
+
+class _EitherEvent:
+    """Set when any of its events is: BBOT stops on the scan's cancel and also when the scan ends for another reason."""
+
+    def __init__(self, *events):
+        self.events = [e for e in events if e is not None]
+
+    def is_set(self):
+        return any(e.is_set() for e in self.events)
+
+
 _STRETCH_MARGIN = 120   # seconds the process limit stays above a stretched nmap --host-timeout
 _STRETCH_LOCK = threading.Lock()
 
@@ -3783,6 +3813,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
     net_ran = False
     deep_ran = set()  # deep engines that completed a pass this scan — only they may close their own findings
     total_ips = total_up = total_ports = total_vulns = total_changes = 0
+    bbot = {"ex": None, "fut": None, "stop": threading.Event()}   # BBOT runs beside every stage (see _start_bbot)
     try:
         if not targets:
             raise RuntimeError("No enabled target to scan. Add a target first.")
@@ -4016,8 +4047,9 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         # The internet-database lookups send nothing to the target and the port sweep needs nothing from them (it
         # reads the ports already stored; passive claims are never 'open'), so they run side by side and the
         # sweep no longer waits for them. Both are joined before the active phase, which verifies passive claims.
-        # A domain seed's sub-domain / DNS recon joins them unless BBOT runs (BBOT feeds ports to the active phase).
-        bbot_wanted = "passive" in phases and s.get("bbot_enabled", "0") == "1" and not asset_ips
+        # A domain seed's sub-domain / DNS recon joins them.
+        # BBOT has a switch of its own: a full scan whose profile runs no other passive source still runs it
+        bbot_wanted = ("passive" in phases or mode == "full") and s.get("bbot_enabled", "0") == "1" and not asset_ips
         side = {"ex": None, "futs": []}
         overlap = "passive" in phases and use_nmap and "fast" in phases and bool(active_by_target)
         if overlap:
@@ -4047,6 +4079,13 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         recon_on = (s.get("subfinder_enabled", "1") == "1"
                     and (sources.tool_exe("subfinder") or sources.tool_exe("assetfinder"))) or "crtsh" in passive_sources
 
+        # The recon pass and BBOT store names of the same seed side by side, BBOT every 30 s. On a seed's first run its
+        # names are the baseline, whoever stores them first: none is a "new sub-domain" change.
+        unmapped = {tid for tid in by_target if not db.one("SELECT 1 FROM subdomains WHERE target_id=? LIMIT 1", (tid,))}
+
+        def _store_names(tid, found, scan_id=None):
+            return _store_subdomains(tid, found, None if tid in unmapped else scan_id)
+
         def _recon_pass(report):
             """Name/DNS/takeover recon of the domain seeds. `report(msg)` names the current phase for the timeline."""
             for tid, (t, _ips) in by_target.items():
@@ -4055,7 +4094,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                     continue
                 th_emails, recs = [], []
                 found = enrich.subdomains(t["value"], s, report, th_emails, recs)
-                _store_subdomains(tid, found, sid)
+                _store_names(tid, found, sid)
                 n_id = _store_identities(tid, sid, th_emails)
                 if found:
                     notes.append(f"{len(found)} sub-domains of {t['value']}")
@@ -4073,52 +4112,56 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                         if tk:
                             notes.append(f"{len(tk)} takeover candidate(s)" + (f", {n_new} new" if n_new else ""))
 
-        # ---------------- recon: BBOT (optional engine, off by default; passive unless bbot_active) ------
+        # ---------------- recon: BBOT (optional engine, off by default, passive) ------
+        # It asks public sources about a domain and can take many minutes, so it runs on a thread of its own beside
+        # every later stage and stores what it finds as it goes. Only the end of the scan waits for it (_join_bbot).
         bbot_ran = set()   # bbot_wanted is decided above, with the passive phase
 
-        def _bbot_pass(report):
-            nonlocal bbot_ran
-            if not bbot_wanted:
-                return
+        def _bbot_pass():
             from . import bbot_engine
-            b_notes, bbot_ran, b_errors = bbot_engine.pipeline_step(
-                by_target, s, excl, sid, tgt_of, merge_into, apply_ip, _store_subdomains, store_dns=_store_dns,
-                phase=report, runner=_run_cancellable,
-                cancel_event=STATUS.get("cancel_event"), checkpoint=lambda: _checkpoint(job))
-            notes[:0] = b_notes   # lead the notes: the scan message keeps only the first few
+            cancel = _EitherEvent(STATUS.get("cancel_event"), bbot["stop"])
+
+            def _go_on():
+                if cancel.is_set():
+                    raise ScanCancelled("BBOT stopped with its scan")
+            return bbot_engine.pipeline_step(
+                by_target, s, excl, sid, tgt_of, merge_into, apply_ip, _store_names, store_dns=_store_dns,
+                runner=_run_bbot, cancel_event=cancel, checkpoint=_go_on)
+
+        def _join_bbot():
+            """Wait for BBOT (nothing else is left to do) and take over its notes. A cancel is noticed at once."""
+            nonlocal bbot_ran
+            if bbot["fut"] is None:
+                return
+            if not bbot["fut"].done():
+                STATUS.update(phase="BBOT · still searching public sources, the other stages are done")
+            while not bbot["fut"].done():
+                _checkpoint(job)
+                wait([bbot["fut"]], timeout=0.5)
+            try:
+                b_notes, bbot_ran, b_errors = bbot["fut"].result()
+            except ScanCancelled:
+                raise
+            except Exception as e:  # noqa: BLE001 - BBOT failing must not lose the scan's own results
+                degraded.append(f"BBOT: {str(e)[:120]}")
+                return
+            # the scan message keeps only the first few notes: a run cut at its limit leads, the rest follow
+            cut = [n for n in b_notes if n.startswith("BBOT reached")]
+            notes[:0] = cut
+            notes.extend(n for n in b_notes if n not in cut)
             degraded.extend(b_errors)
 
         def _quiet(_m):
             return None
 
-        if overlap and recon_on and not bbot_wanted:
+        if bbot_wanted:
+            bbot["ex"] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"easm-bbot-{sid}")
+            bbot["fut"] = bbot["ex"].submit(_bbot_pass)
+        if overlap and recon_on:
             # sub-domain / DNS / takeover recon writes only its own tables: it runs beside the port sweep too
             side["futs"].append(side["ex"].submit(_recon_pass, _quiet))
-        elif "passive" in phases and (recon_on or bbot_wanted):
-            if recon_on and bbot_wanted:
-                # The two name-harvesting passes are independent and both are dominated by external-API latency: run
-                # one after the other and a passive scan of a domain pays subfinder + crt.sh (84 s measured) plus
-                # BBOT's own minutes in series. Together the phase costs the slower of the two.
-                STATUS.update(phase="passive recon · sub-domains + BBOT (in parallel)")
-                ex = ThreadPoolExecutor(max_workers=2)
-                futs = [ex.submit(_recon_pass, _quiet), ex.submit(_bbot_pass, _quiet)]
-                try:
-                    for f in futs:
-                        try:
-                            f.result()
-                        except ScanCancelled:
-                            raise
-                        except Exception as e:  # noqa: BLE001 - one pass failing must not lose the other's results
-                            degraded.append(f"passive recon: {str(e)[:120]}")
-                finally:
-                    # never wait for the other pass on a cancel — it may be mid-subprocess
-                    ex.shutdown(wait=False, cancel_futures=True)
-            else:
-                rep = lambda m: STATUS.update(phase=m)
-                if recon_on:
-                    _recon_pass(rep)
-                if bbot_wanted:
-                    _bbot_pass(rep)
+        elif "passive" in phases and recon_on:
+            _recon_pass(lambda m: STATUS.update(phase=m))
 
         discovered = {}  # ip -> set of ports found by the fast phase
         scoped = bool(asset_ips)  # a per-asset scan (from Assets / IP Addresses) scans ONLY the chosen IPs
@@ -5294,6 +5337,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                 STATUS.update(phase=f"identifying unknown services · {len(pend)} host(s)")
                 wait(pend, timeout=int(s.get("ident_host_timeout") or 120) + 90)
             idpass["pool"].shutdown(wait=False, cancel_futures=True)
+        _join_bbot()   # before the diff: what it found belongs to this scan
         # ---------------- final apply: baseline diff (close ports, fix vulns, raise changes + alerts) ----------------
         # Only what this scan actually measured may close anything:
         #   * ports close only on hosts an active engine re-measured successfully (not excluded, nmap
@@ -5475,6 +5519,11 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                                       scan_id=sid, s=s)
         except Exception as e:  # noqa: BLE001 - attribution is context; it must never fail the scan
             logging.getLogger("easm.scanner").warning("attribution refresh failed: %s", e)
+        try:
+            from . import identities   # the addresses inside the DNS / certificate / registration records just stored
+            identities.collect(list(by_target), sid)
+        except Exception as e:  # noqa: BLE001 - a listing must never fail the scan
+            logging.getLogger("easm.scanner").warning("listing e-mail identities failed: %s", e)
         for tid in by_target:
             c.execute("UPDATE targets SET last_scan_at=?, last_scan_id=? WHERE id=?", (db.iso(), sid, tid))
         total_ips = scope_total
@@ -5516,6 +5565,12 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         c.commit()
         STATUS.update(message=str(e)[:300])
     finally:
+        # no BBOT process outlives its scan, however the scan ended (procutil needs a few seconds to end the group)
+        bbot["stop"].set()
+        if bbot["fut"] is not None and not bbot["fut"].done():
+            wait([bbot["fut"]], timeout=15)
+        if bbot["ex"] is not None:
+            bbot["ex"].shutdown(wait=False, cancel_futures=True)
         STATUS.update(running=False, phase="done")
 
 

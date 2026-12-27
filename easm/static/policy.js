@@ -201,7 +201,7 @@
       const box = "inline-flex items-center gap-2.5 h-9 pl-3 pr-2 rounded-lg border border-border text-[12.5px] font-medium text-fg2";
       const controls = keys.includes("ports")
         ? `<span class="${box} pr-3">All 65,535 TCP ports</span>${p.engines.includes("masscan") ? `<label class="${box}" title="masscan --rate: at least ${sweepTime(rateOf(p))} per address">Rate<input type="number" data-rate data-cad="${cad}" min="${RATE.min}" max="${RATE.max}" step="100" value="${rateOf(p)}" ${canEdit ? "" : "disabled"} aria-label="masscan packets per second" class="h-7 w-[84px] rounded-md border border-border bg-surface px-2 text-[12.5px] tnum text-fg outline-none focus:border-accent"/>packets/s</label>` : ""}`
-        : (keys.includes("udp") && p.udp ? `<label class="${box}">Ports${control(cad, "udp_scope")}</label>` : "") + keys.map((k) => `<label class="inline-flex items-center gap-2.5 h-9 pl-3 pr-2 rounded-lg border border-border text-[12.5px] font-medium text-fg2">${keys.length > 1 ? esc({ web: "Web / TLS", katana: "Crawl", screenshots: "Home pages", mirror: "Site mirror", verify: "Enabled", nmap_mode: "Nmap mode" }[k] || byKey[k].label) : (isOn(p, k) ? "Enabled" : "Disabled")}${control(cad, k)}</label>`).join("");
+        : (keys.includes("udp") && p.udp ? `<label class="${box}">Ports${control(cad, "udp_scope")}</label>` : "") + (keys.includes("bbot") && p.bbot ? `<label class="${box}" title="How long BBOT may search one domain. It runs beside the other stages. What it found is kept when the limit is reached.">Time limit${control(cad, "bbot_minutes")}</label>` : "") + keys.map((k) => `<label class="inline-flex items-center gap-2.5 h-9 pl-3 pr-2 rounded-lg border border-border text-[12.5px] font-medium text-fg2">${keys.length > 1 ? esc({ web: "Web / TLS", katana: "Crawl", screenshots: "Home pages", mirror: "Site mirror", verify: "Enabled", nmap_mode: "Nmap mode" }[k] || byKey[k].label) : (isOn(p, k) ? "Enabled" : "Disabled")}${control(cad, k)}</label>`).join("");
       const testOf = (k, t) => TEST_OF[t] || (k === "mirror" || k === "screenshots" ? "screenshot" : Object.values(GROUPS).includes(k) ? SRC_TEST[t] || t : t);
       const tools = stageTools(sg);
       const cards = tools.map(([k, t, label, selectable, what]) => toolCard(cad, k, t, label, selectable, selectable ? (p[k] || []).includes(t) : isOn(p, k), testOf(k, t), { what, noCmd: Object.values(GROUPS).includes(k) })).join("");
@@ -272,6 +272,7 @@
       if (!step) return "";
       if (step.type === "bool") return sw(!!p[key] && !step.removed, `${data} aria-label="${esc(step.label)}"`, dis || !!step.removed);
       if (step.type === "choice") return `<select ${data} class="${sel}" ${dis ? "disabled" : ""} aria-label="${esc(step.label)}">${Object.entries(step.choices || {}).map(([k, l]) => `<option value="${k}" ${p[key] === k ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+      if (step.type === "minutes") return `<select ${data} data-num="1" class="${sel}" ${dis ? "disabled" : ""} aria-label="${esc(step.label)}"><option value="0">Default (${Math.round((Number(st.bbot_timeout) || 900) / 6) / 10} min)</option>${step.choices.map((m) => `<option value="${m}" ${p[key] === m ? "selected" : ""}>${m} min</option>`).join("")}</select>`;
       if (step.type === "deep") return `<select ${data} class="${sel}" ${dis ? "disabled" : ""} aria-label="Deep scan">${Object.entries(DEEP).map(([k, l]) => `<option value="${k}" ${p.deep === k ? "selected" : ""}>${l}</option>`).join("")}</select>`;
       return sw(p[key].length > 0, `${data} data-group="1" aria-label="${esc(step.label)}"`, dis);
     };
@@ -537,7 +538,7 @@
         } else p[k] = inp.checked;
         settle(p, k, byKey); paint();
       });
-      v.querySelectorAll("select[data-step]").forEach((s) => s.onchange = () => { const p = work[s.dataset.cad]; p[s.dataset.step] = s.value; settle(p, s.dataset.step, byKey); paint(); });
+      v.querySelectorAll("select[data-step]").forEach((s) => s.onchange = () => { const p = work[s.dataset.cad]; p[s.dataset.step] = s.dataset.num ? Number(s.value) : s.value; settle(p, s.dataset.step, byKey); paint(); });
       v.querySelectorAll("input[data-rate]").forEach((i) => i.onchange = () => { setRate(work[i.dataset.cad], i.value); paint(); });
       v.querySelectorAll("button[data-tstep]").forEach((b) => b.onclick = () => {
         const p = work[b.dataset.cad], k = b.dataset.tstep, t = b.dataset.tool;

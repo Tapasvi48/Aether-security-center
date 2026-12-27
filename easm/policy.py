@@ -66,6 +66,7 @@ UDP_SCOPES = ("common", "all")
 UDP_SCOPE_LABEL = {"common": "Common ports", "all": "All 65,535 ports"}
 RATE_MIN, RATE_MAX = 10, 100000   # masscan --rate a policy may name (0 = Settings -> fast_rate)
 DEEP_CHOICES = ("off", "due", "on")
+BBOT_MINUTES = (5, 10, 15, 30, 60)   # BBOT's time limit per domain a policy may name (0 = Settings -> bbot_timeout)
 
 # step key → how the UI shows it. `type`: bool | ports | tools | deep
 STEPS = [
@@ -119,6 +120,9 @@ STEPS = [
      "what": "Extra public-source search for a domain seed: code repositories, container images, mobile apps, open "
              "storage, sister domains and people. Sends nothing to your hosts. Its callback (interactsh) code is deleted "
              "from the image. Does nothing for an IP address."},
+    {"key": "bbot_minutes", "label": "BBOT time limit", "type": "minutes", "choices": list(BBOT_MINUTES), "sub_of": "bbot",
+     "what": "How long BBOT may search one domain. It runs beside the other stages and what it found is kept when the "
+             "limit is reached. 0 uses the limit in Settings (15 minutes)."},
     {"key": "deep", "label": "Deep scan (Nessus / OpenVAS)", "type": "deep",
      "what": "off · when due (Settings: first-scan / every-14-days deep toggles) · on every run of this policy."},
 ]
@@ -189,7 +193,7 @@ PROFILES = {
                "web": ["httpx", "tlsx", "sslscan"], "screenshots": True, "mirror": False, "identity": True, "bbot": False,
                "deep": "off", "reputation_feeds": [], "osint_sources": []},
 }
-PROFILES = {k: {**PROFILES[k], "udp_scope": "common", "masscan_rate": 0} for k in PROFILE_ORDER}   # the order the console lists them in
+PROFILES = {k: {**PROFILES[k], "udp_scope": "common", "masscan_rate": 0, "bbot_minutes": 0} for k in PROFILE_ORDER}   # the order the console lists them in
 # The UDP ports Medium probes (when Settings → udp_major_ports is empty): the 20 UDP services most often exposed,
 # telecom GTP and SIP included.
 MEDIUM_UDP_PORTS = (53, 67, 69, 111, 123, 137, 161, 162, 500, 514, 520, 623, 1434, 1900, 2123, 2152, 4500, 5060, 5353, 11211)
@@ -379,7 +383,7 @@ def validate(pol):
         return None, ["policy must be an object"]
     # the per-source choices came later: a policy (or API caller) without them runs every source, as before
     pol = {**{k: list(TOOL_STEPS[k]) for k in ("reputation_feeds", "osint_sources")}, "nmap_mode": "standard",
-           "udp_scope": "common", "masscan_rate": 0, **pol}
+           "udp_scope": "common", "masscan_rate": 0, "bbot_minutes": 0, **pol}
     if pol.get("ports") in _OLD_PORT_CHOICES:
         pol["ports"] = "full"
     if "screenshots" not in pol and "mirror" in pol:   # added later: a policy without it keeps what `mirror` did
@@ -409,6 +413,10 @@ def validate(pol):
     if isinstance(rate, bool) or not isinstance(rate, int) or not (rate == 0 or RATE_MIN <= rate <= RATE_MAX):
         errs.append(f"masscan_rate must be a whole number {RATE_MIN}-{RATE_MAX} (0 = the rate in Settings)")
     out["masscan_rate"] = rate
+    mins = pol["bbot_minutes"]
+    if isinstance(mins, bool) or mins not in (0, *BBOT_MINUTES):
+        errs.append("bbot_minutes must be one of " + ", ".join(str(m) for m in BBOT_MINUTES) + " (0 = the limit in Settings)")
+    out["bbot_minutes"] = mins
     if pol["deep"] not in DEEP_CHOICES:
         errs.append("deep must be one of " + ", ".join(DEEP_CHOICES))
     out["deep"] = pol["deep"]
@@ -643,6 +651,8 @@ def effective_settings(s, pol, profile=None):
     # one switch: on = the passive free modules, whatever the older BBOT settings hold (egress.py keeps callbacks out)
     gate(pol.get("bbot"), "bbot_enabled")
     e.update(bbot_preset="aether-free", bbot_active="0", bbot_modules="", bbot_exclude_modules="")
+    if pol.get("bbot_minutes"):
+        e["bbot_timeout"] = str(pol["bbot_minutes"] * 60)
     e["policy_sweep"] = pol["ports"]
     e["policy_deep"] = pol["deep"]
     e["policy_identity"] = "1" if pol["identity"] else "0"
@@ -734,7 +744,7 @@ def overview(s=None):
         "meta": meta(), "seeds": seeds, "week_days": WEEK_DAYS,
         "weekly_enabled": s.get("weekly_scan_enabled") == "1",
         "commands": _commands(pols, s),
-        "settings": {k: s.get(k) for k in ("full_sweep_days", "warm_top_ports", "bbot_enabled", "bbot_active", "scan_rate_pps", "fast_rate",
+        "settings": {k: s.get(k) for k in ("full_sweep_days", "warm_top_ports", "bbot_enabled", "bbot_active", "bbot_timeout", "scan_rate_pps", "fast_rate",
                                            "masscan_wait", "full_sweep_one_stage_max", "full_sweep_one_stage_secs", "full_sweep_max_minutes",
                                            "auto_scan_minutes", "first_scan_deep", "deep_scan_biweekly", "deep_scan_engine")},
     }

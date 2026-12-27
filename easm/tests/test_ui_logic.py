@@ -205,7 +205,7 @@ class LogicApiTests(unittest.TestCase):
         d = self.get("identities")
         self.assertEqual(d["total"], 522)
         self.assertEqual(d["privileged"], 2)
-        self.assertTrue(d["truncated"])
+        self.assertEqual((len(d["rows"]), d["truncated"]), (522, False))   # column filters need every row
         self.assertTrue(all(r["privileged"] == (1 if r["name"].split("@")[0].lower() in ("admin", "root") else 0) for r in d["rows"]))
         a = self.get("overview")["assets"]
         self.assertEqual((a["identities"], a["identities_privileged"]), (522, 2))

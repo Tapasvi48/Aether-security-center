@@ -88,6 +88,8 @@ def _options(st):
         return [{"value": k, "label": DEEP_LABEL[k]} for k in policy.DEEP_CHOICES]
     if st["type"] == "choice":
         return [{"value": k, "label": v} for k, v in st["choices"].items()]
+    if st["type"] == "minutes":
+        return [{"value": 0, "label": "Default"}] + [{"value": m, "label": f"{m} min"} for m in st["choices"]]
     return []
 
 

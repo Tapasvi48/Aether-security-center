@@ -133,9 +133,10 @@ Change them through the settings API as an admin, e.g.
   cached for a day, and the next scan picks up whatever the budget did not reach. Set 0 to skip NVD entirely.
 - **Deep re-check interval** (`deep_recheck_hours`, default 12) — how long a host's last deep measurement stays
   valid. See the incremental deep pass below. Set 0 to run the slow engines on every scan.
-- **BBOT time budget** (`bbot_timeout`, default 180 s per seed) — BBOT is recursive, so it has no natural end;
-  this is the wall clock. BBOT writes each event as it finds it, so a run stopped at the budget keeps everything
-  it had already answered, and the scan says so as a note rather than a failure.
+- **BBOT time limit** (`bbot_timeout`, default 900 s per domain, 3600 at most; a scan profile can name its own on
+  the BBOT card) — BBOT is recursive, so it has no natural end; this is the wall clock. It runs beside every other
+  stage, stores what it has every 30 s, and only the end of the scan waits for it. A run stopped at the limit keeps
+  everything it found, and the scan says so as a note rather than a failure.
 
 Built-in speed behaviour:
 

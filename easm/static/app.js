@@ -374,7 +374,7 @@ const NAV = [
   ["certificates", "Certificates", "Inventory", "certificate", "SSL certificates observed on external hosts."],
   ["screenshots", "Screenshots", "Inventory", "camera", "Site mirror of every web service — each page with its screenshot and the HTML it served."],
   ["technologies", "Technologies", "Inventory", "stack", "Web servers, frameworks, CMS and libraries across the surface — with the assets that expose them."],
-  ["identities", "Identities", "Inventory", "users-three", "E-mail identities from OSINT recon and accounts from imported breach data — no directory source."],
+  ["identities", "Identities", "Inventory", "users-three", "E-mail addresses found in public sources, web pages, DNS records and certificates, and accounts from imported breach data."],
   ["vulns", "Vulnerabilities", "Risk", "warning", "Findings from passive and active scans, ranked by risk."],
   ["takeover", "Takeover Risk", "Risk", "link-break", "Dangling sub-domains that point at claimable third-party services."],
   ["events", "Events", "Risk", "eye", "Alerts and deviations in one stream — open and closed."],
@@ -1768,7 +1768,7 @@ function openQRow(a) {
   return asIpPanel(val);
 }
 function openIdentityPanel(r) {
-  const recon = "Identities come from external reconnaissance only — e-mail addresses harvested from public sources during a scan, and accounts from imported breach data. This deployment has no directory (AD), agent or endpoint integration, so it never reports a local account, an MFA state or a department.";
+  const recon = "Identities come from external reconnaissance only — e-mail addresses in public sources, scanned web pages, DNS records and certificates, and accounts from imported breach data. This deployment has no directory (AD), agent or endpoint integration, so it never reports a local account, an MFA state or a department.";
   const body = `<div class="rounded-xl border p-3.5 mb-4" style="border-color:#e4e6eb;background:#f9fafb">
       <div class="flex items-start gap-2 text-[12.5px]" style="color:#3c4048">${ph("binoculars", "text-[15px] shrink-0 mt-0.5")}<span>${esc(recon)}</span></div></div>
     ${dprop("Name", `<span class="font-medium">${esc(r.name)}</span>`)}
@@ -1779,7 +1779,7 @@ function openIdentityPanel(r) {
     ${dprop("First seen", dform(r.first))}
     ${dprop("Last seen", dform(r.last))}
     <div class="mt-4 text-[15px] font-semibold" style="color:#17181c">Evidence</div>
-    <div class="text-[12.5px] mt-1" style="color:#6b7280">Collected by the source named above — link it to a scanned asset to confirm it belongs to your surface.</div>`;
+    ${(r.ev || []).map((x) => `<div class="text-[12.5px] mt-1 break-words" style="color:#3c4048">${esc(x)}</div>`).join("") || `<div class="text-[12.5px] mt-1" style="color:#6b7280">Collected by the source named above.</div>`}`;
   slideOver({ eyebrow: "Identity", icon: "identification-card", title: r.name || "Identity", body });
 }
 async function openDomainPanel(r) {
@@ -2553,7 +2553,6 @@ const QP_EXTRA = {
   qips: ["IP Version", "VirusTotal", "Public?", "Cloud Provider"],
   qdoms: ["Registrar", "Organization"],
   qsvc: ["ASN", "Hostname", "Response", "First Seen"],
-  qids: ["Type", "Target", "First Seen"],
   qcerts: ["Common Name", "Key Size", "Signature Algorithm", "Protocol", "Testing Status", "Severity", "First Discovered"],
 };
 async function qpage(v, key, title, wfType, heads, sortCol, fetch_, rowHtml, emptyMsg) {
