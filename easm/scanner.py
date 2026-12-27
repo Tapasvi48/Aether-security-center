@@ -2408,7 +2408,11 @@ def _nmap_identify(ip, rec, s, cancel_event=None):
 
 
 def _has_net_raw():
-    """True when this process may open raw sockets (root, or CAP_NET_RAW in its effective capabilities)."""
+    """True when this process may open raw sockets (root, or CAP_NET_RAW in its effective capabilities).
+    EASM_NET_RAW=1 / 0 pins the answer (the unit tests pin 1, so they expect the same commands as root or not)."""
+    pin = os.environ.get("EASM_NET_RAW", "").strip()
+    if pin in ("0", "1"):
+        return pin == "1"
     if os.geteuid() == 0:
         return True
     try:
