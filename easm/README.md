@@ -2,6 +2,7 @@
 
 > Production deployment (console + remote scanners from Docker images): [docs/deployment.md](docs/deployment.md).
 > Behind Zscaler, or want the console on plain `https://your-domain` (443): [docs/zscaler-and-https.md](docs/zscaler-and-https.md).
+> Laptop console + read-only mirror on an air-gapped VM (one image, push over the VPN): [docs/vm-mirror.md](docs/vm-mirror.md).
 > Only want this folder? See "Get only the code you need" in the [repository README](../README.md).
 
 A **standalone website** (its own backend, SQLite database and port — default **8770**) that scans the external IP space you

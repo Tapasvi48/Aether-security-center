@@ -16,6 +16,7 @@ Now:
 
 HTTP statuses (404, 429, 5xx) are the callers' business: they mean the service answered.
 """
+import os
 import threading
 import time
 from urllib.parse import urlsplit
@@ -70,7 +71,9 @@ def blocked(host):
 
 
 def check(url):
-    """Raise Blocked when the URL's service is backing off."""
+    """Raise Blocked when the URL's service is backing off, or always on the VM mirror (no outside lookups there)."""
+    if os.environ.get("EASM_ROLE", "").strip().lower() == "mirror":
+        raise Blocked("this console is a read-only mirror: it makes no outside lookups")
     why = blocked(host_of(url))
     if why:
         raise Blocked(why)

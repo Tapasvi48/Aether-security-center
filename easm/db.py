@@ -577,6 +577,8 @@ SECRET_SETTINGS = frozenset({
     "sso_client_secret",
     # the central console's scanner token used by the sync (easm/sync.py)
     "sync_token",
+    # the VM mirror's token used by the laptop's state push (easm/mirror.py)
+    "vm_mirror_token",
 })
 SECRET_MASK = "********"
 

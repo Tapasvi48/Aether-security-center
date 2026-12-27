@@ -49,6 +49,14 @@ services:
       EASM_SYNC_TOKEN: ${EASM_SYNC_TOKEN:-}
       EASM_CENTRAL_CA: ${EASM_CENTRAL_CA:-}          # CA of the VM console's certificate, e.g. /certs/vm-ca.crt
       EASM_EXTRA_CA_FILE: ${EASM_EXTRA_CA_FILE:-}    # Zscaler root CA on a corporate laptop, e.g. /certs/zscaler-root.crt
+      # Push this console's whole state to the read-only mirror on the VM (docker-compose.vm.yml, EASM_ROLE=mirror):
+      # its URL over the VPN and its mirror token. Empty = no mirror. See easm/docs/vm-mirror.md
+      EASM_MIRROR_URL: ${EASM_MIRROR_URL:-}
+      EASM_MIRROR_TOKEN: ${EASM_MIRROR_TOKEN:-}
+      EASM_MIRROR_CA: ${EASM_MIRROR_CA:-}            # CA of the VM's HTTPS certificate, e.g. /certs/vm-console-ca.crt
+      EASM_MIRROR_INSECURE: ${EASM_MIRROR_INSECURE:-0}
+      EASM_MIRROR_SECONDS: ${EASM_MIRROR_SECONDS:-300}
+      EASM_MIRROR_NAME: ${EASM_MIRROR_NAME:-laptop console}   # how the banner on the VM names this console
 
 volumes:
   easm-data:

@@ -1,5 +1,9 @@
 # Scanning from a laptop, results on the VM console
 
+> **Air-gapped VM that should only show the laptop's console?** Run the read-only mirror instead: the VM shows the
+> laptop's whole state (pushed after every scan and every 5 minutes) and runs no tools. Steps and exact commands:
+> [vm-mirror.md](vm-mirror.md). The scan-by-scan sync below is for a VM that is a full console of its own.
+
 ## Get the code
 
 ```
