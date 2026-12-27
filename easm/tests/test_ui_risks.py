@@ -313,6 +313,70 @@ class RisksApiTests(unittest.TestCase):
         a = self.get("/api/easm/risks/f%3Ahttp%2Fmisconfig%2Fopen-redirect/assets")
         self.assertEqual(a["total"], 1)
 
+    def _every_kind(self):
+        """One risk of every kind the backend can list, awkward ids and names included."""
+        odd = "X's \"odd\" <id> | a/b?c=1&d#e%"
+        self.vuln("198.18.1.1", 443, "nikto-999-a1b2c3", "medium", name="Hostname '203.0.113.9' does not match certificate names "
+                  "(CN: gw.example.net, SAN: gw.example.net)")
+        self.vuln("198.18.1.1", 443, odd, "low", name="it's <b>\"open\"</b> & more")
+        self.vuln("198.18.1.1", 443, "CVE-2021-44228", "critical")
+        self.vuln("198.18.1.1", 443, "http/misconfig/open-redirect", "medium", status="fixed")
+        self.vuln("198.18.1.2", 443, "", "high", name="Directory '/backup/' can be browsed")
+        self.vuln("198.18.1.3", 443, None, "low", name="No id at all")
+        self.vuln("198.18.1.4", 443, "CVE-2019-0211", "high")
+        self.c.execute("UPDATE vulns SET source='internetdb' WHERE vuln_id='CVE-2019-0211'")
+        self.c.execute("UPDATE vulns SET info=? WHERE vuln_id='CVE-2021-44228'", (json.dumps({"matched": "https://198.18.1.1/x"}),))
+        for i, svc in enumerate(ui_risks.SERVICES):
+            self.port(f"198.18.1.{20 + i}", svc[3][0])
+        self.port("198.18.1.5", 443, "https", tls={"subject": "CN=a.example", "self_signed": True, "expires": _iso(-3), "grade": "F",
+                                                   "protocols": ["TLSv1.0"], "sig_algo": "sha1-with-rsa", "key": "RSA 1024"})
+        self.port("198.18.1.6", 443, "https", tls={"subject": "CN=b.example", "issuer": "R11", "expires": _iso(12)})
+        self.web("198.18.1.7", 80, "http", 200, "Router admin", missing=list(ui_risks._HEADERS))
+        self.web("198.18.1.8", 443, "https", 200, "Index of /", missing=["strict-transport-security"])
+        self.web("198.18.1.9", 443, "https", 200, "Welcome to nginx!")
+        for conf in ("confirmed", "potential"):
+            self.c.execute("""INSERT INTO takeovers(target_id, host, cname, service, severity, confidence, state, first_seen, last_seen)
+                              VALUES(1,?,?,'Heroku','high',?,'open',?,?)""", (conf + ".example", "x.herokuapp.com", conf, _iso(-9), _iso(0)))
+        self.c.commit()
+        return odd
+
+    def test_every_listed_risk_opens_a_detail(self):
+        from urllib.parse import quote
+        odd = self._every_kind()
+        rows = self.get("/api/easm/risks", status="all", evidence="all")["rows"]
+        keys = {x["key"] for x in rows}
+        want = {"svc:" + s[0] for s in ui_risks.SERVICES} | set(ui_risks.CERT_CHECKS) | set(ui_risks.WEB_CHECKS) | set(ui_risks.DNS_CHECKS)
+        self.assertEqual(want - keys, set())
+        self.assertTrue({"f:" + odd, "f:noid:No id at all", "f:noid:Directory '/backup/' can be browsed"} <= keys)
+        for x in rows:
+            path = f"/api/easm/risks/{quote(x['key'], safe='')}"     # what encodeURIComponent sends
+            d = self.get(path + "/detail")                          # default evidence: a passive-only risk still opens
+            self.assertEqual((d["risk"]["key"], d["risk"]["name"]), (x["key"], x["name"]))
+            self.assertTrue(d["risk"]["description"] and d["risk"]["remediation"], x["key"])
+            a = self.get(path + "/assets", status="all", evidence=d["evidence_kind"])
+            self.assertGreater(a["total"], 0, x["key"])
+            self.assertTrue(a["rows"][0]["asset"], x["key"])
+        self.assertEqual(self.client.get("/api/easm/risks/f%3ANOPE/detail").status_code, 404)
+
+    def test_detail_says_who_reported_it_and_what_was_seen(self):
+        self._every_kind()
+        d = self.get("/api/easm/risks/f:CVE-2021-44228/detail")
+        self.assertEqual(d["sources"], [{"source": "nmap", "n": 1}])
+        self.assertEqual([(e["ip"], e["text"]) for e in d["evidence"]], [("198.18.1.1", "https://198.18.1.1/x")])
+        m = self.get("/api/easm/risks/f:nikto-999-a1b2c3/detail")["risk"]
+        self.assertEqual(m["category"], "certificate")
+        self.assertIn("203.0.113.9", m["what"])
+        self.assertIn("issued for names", m["description"])      # an address is never on a public certificate
+
+    def test_passive_findings_are_counted_apart(self):
+        self._every_kind()
+        d = self.get("/api/easm/risks")
+        self.assertNotIn("f:CVE-2019-0211", self.byk(d))
+        self.assertEqual(d["summary"]["evidence"], {"active": {"risks": 5, "findings": 5}, "passive": {"risks": 1, "findings": 1}})
+        self.assertEqual([x["key"] for x in self.get("/api/easm/risks", evidence="passive")["rows"]], ["f:CVE-2019-0211"])
+        # the counts follow the page's filters
+        self.assertEqual(self.get("/api/easm/risks", severity="critical")["summary"]["evidence"]["passive"]["risks"], 0)
+
     def test_csv_cells_never_start_a_formula(self):
         self.vuln("198.18.1.1", 443, "X-1", "low", name="=HYPERLINK(\"x\")")
         self.c.commit()
