@@ -119,6 +119,27 @@ def totals(where="1=1", params=(), alias="v"):
     return {"active": int(r.get("n_active") or 0), "passive": int(r.get("n_passive") or 0), "all": int(r.get("n_all") or 0)}
 
 
+_SPLIT = (("total", "1"), ("critical", "v.severity='critical'"), ("high", "v.severity='high'"),
+          ("medium", "v.severity='medium'"), ("low", "v.severity='low'"),
+          ("info", "COALESCE(v.severity,'') NOT IN ('critical','high','medium','low')"), ("kev", "v.kev=1"),
+          ("likely", "(COALESCE(v.kev,0)=0 AND COALESCE(v.epss,0)>=0.5)"))
+# the status a link to the Vulnerabilities page needs to list exactly the open findings counted here
+OPEN_STATUS_PARAM = "|".join(OPEN_STATUSES)
+
+
+def split(where="1=1", params=(), joins=""):
+    """Open findings of `vulns v` side by side: {"active": {total, critical .. info, kev, likely, hosts}, "passive":
+    {the same}}. Each finding is in exactly one of the two; they are never added up."""
+    from . import db
+    cols = ", ".join(f"SUM(CASE WHEN {expr} THEN 1 ELSE 0 END) {k}" for k, expr in _SPLIT)
+    out = {k: {**{c: 0 for c, _ in _SPLIT}, "hosts": 0} for k in ("active", "passive")}
+    for r in db.rows(f"""SELECT CASE WHEN {active_evidence_sql('v')} THEN 'active' ELSE 'passive' END evidence, {cols},
+                         COUNT(DISTINCT v.ip) hosts FROM vulns v {joins} WHERE {open_sql('v')} AND {where} GROUP BY 1""", tuple(params)):
+        side = r.pop("evidence")
+        out[side] = {k: int(n or 0) for k, n in r.items()}
+    return out
+
+
 def is_active(row):
     """Python twin of `active_evidence_sql` for one row (source, confidence)."""
     return evidence.classify(row.get("source")) == "active" or str(row.get("confidence") or "") in ("confirmed", "likely")

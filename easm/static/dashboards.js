@@ -27,12 +27,13 @@
     findings_new: "#e05252", findings_fixed: "#3fa34d", certs: "#d4a72c", other: "#57a6e8" };
   const RISKC = { critical: "#dc2626", high: "#ea580c", medium: "#d4a72c", low: "#8a94a6" };
   // routes whose lists take the seed / ASN / country scope
-  const SCOPED = new Set(["qips", "qservices", "vulns", "certificates", "webexposure", "assets"]);
+  const SCOPED = new Set(["qips", "qservices", "vulns", "certificates", "webexposure", "assets", "changes"]);
 
+  // widgets show the top rows of a list that has its own filters (View all), so their headers carry no filter buttons;
   // widget tables keep each cell on one line (the console-wide table style lets long cells break anywhere)
   if (!document.getElementById("dw-css")) {
     const st = document.createElement("style"); st.id = "dw-css";
-    st.textContent = "#view table.dw-table td,#view table.dw-table th{overflow-wrap:normal;word-break:normal}#view table.dw-table th::after{display:none}";
+    st.textContent = "#view table.dw-table td,#view table.dw-table th{overflow-wrap:normal;word-break:normal}#view table.dw-table th::after{display:none}#view table.dw-table th,#view table.dw-table td{padding:8px 6px}#view table.dw-table tr>:first-child{padding-left:4px}#view table.dw-table tr>:last-child{padding-right:4px}";
     document.head.appendChild(st);
   }
   const pct = (n, t) => (t ? Math.round((n / t) * 1000) / 10 : 0);
@@ -40,7 +41,8 @@
   let SCOPE = {};
   const link = (route, params) => {
     const all = Object.assign({}, params || {}, SCOPED.has(route) ? SCOPE : {});
-    if (route === "vulns" && all.evidence == null) all.evidence = "all";   // the dashboards count every open finding
+    // the dashboards count confirmed open findings (open + in progress); passive ones have their own number and link
+    if (route === "vulns") { if (all.evidence == null) all.evidence = "active"; if (all.status == null) all.status = "open|in-progress"; }
     const q = qs(all);
     return "#" + route + (q ? "?" + q : "");
   };
@@ -56,12 +58,20 @@
       <div class="flex items-start justify-between gap-3 mb-3"><div class="min-w-0"><h3 class="text-[14px] font-semibold text-fg leading-tight">${o.title}</h3>${o.sub ? `<div class="text-[11.5px] text-muted mt-0.5 truncate">${o.sub}</div>` : ""}</div>${viewAll(o.href, o.hrefLabel)}</div>
       <div class="flex-1 min-h-0">${o.isEmpty ? empty(o.emptyMsg, o.emptyIcon) : o.body}</div></section>`;
   const canvas = (id, h) => `<div class="relative" style="height:${h || 220}px"><canvas id="${id}" role="img" aria-label="chart"></canvas></div>`;
-  /* KPI tile (Rapid7-style coloured number tile) */
-  const KPI = (cls, label, value, href, sub, title) => `<a href="${href || "#"}" title="${esc(title || label)}" class="tile ${cls} !min-h-[112px] !p-4 group relative block hover:shadow-md transition-shadow min-w-0">
-      <div class="flex items-start justify-between gap-2"><div class="t-lbl font-medium leading-snug" style="font-size:13px;opacity:1">${label}</div>
+  const PASS_TIP = "Passive: databases such as Shodan InternetDB report it for the address; our scan has not confirmed it";
+  const passive = (n, params) => (n ? { n, href: link("vulns", Object.assign({}, params, { evidence: "passive" })) } : null);
+  /* KPI tile (Rapid7-style coloured number tile). `pas` = { n, href }: the passive count, a second link on the tile */
+  const KPI = (cls, label, value, href, sub, title, pas) => `<div class="tile ${cls} !min-h-[112px] !p-4 group relative hover:shadow-md transition-shadow min-w-0">
+      <div class="flex items-start justify-between gap-2"><a href="${href || "#"}" title="${esc(title || label)}" class="t-lbl font-medium leading-snug after:absolute after:inset-0 after:content-['']" style="font-size:13px;opacity:1">${label}</a>
         <span class="shrink-0 opacity-0 group-hover:opacity-80 transition-opacity">${ph("arrow-up-right", "text-[13px]")}</span></div>
-      <div class="mt-auto"><div class="t-num leading-none truncate" style="font-size:32px">${typeof value === "number" ? fmt(value) : esc(value == null ? "—" : String(value))}</div>
-        ${sub ? `<div class="text-[11.5px] mt-1.5 truncate" style="opacity:.85">${sub}</div>` : ""}</div></a>`;
+      <div class="mt-auto pt-1.5"><div class="t-num leading-none truncate" style="font-size:32px">${typeof value === "number" ? fmt(value) : esc(value == null ? "—" : String(value))}</div>
+        ${pas ? `<a href="${pas.href}" title="${PASS_TIP}" class="relative z-[1] block w-fit text-[11.5px] mt-1.5 tnum whitespace-nowrap hover:underline" style="opacity:.85">+ ${fmt(pas.n)} passive</a>` : ""}
+        ${sub ? `<div class="text-[11.5px] ${pas ? "mt-0.5" : "mt-1.5"} truncate" style="opacity:.85" title="${esc(String(sub).replace(/<[^>]*>/g, ""))}">${sub}</div>` : ""}</div></div>`;
+  /* the quieter passive part under a "Confirmed findings by severity" chart, with its own severity split */
+  const passiveSplit = (p) => `<div class="mt-3 pt-2.5 border-t border-border/70 text-[12px]">
+      <div class="flex items-baseline gap-1.5 min-w-0"><a href="${link("vulns", { evidence: "passive" })}" class="shrink-0 text-fg2 hover:text-accent hover:underline" title="${PASS_TIP}"><b class="tnum font-semibold">${fmt((p || {}).total || 0)}</b> passive</a><span class="text-[11.5px] text-muted truncate" title="${PASS_TIP}">not confirmed by our scan</span></div>
+      ${p && p.total ? `<div class="flex flex-wrap gap-x-3 gap-y-1 mt-1">${SEVS.filter((k) => p[k]).map((k) => `<a href="${link("vulns", { severity: k, evidence: "passive" })}" class="inline-flex items-center gap-1.5 text-muted hover:text-fg"><span class="size-2 rounded-full opacity-60 ${SEVT[k]}"></span>${SEVL[k]} <span class="tnum text-fg2">${fmt(p[k])}</span></a>`).join("")}</div>` : ""}</div>`;
+  const noConfirmed = `<div class="text-[12.5px] text-muted py-6 text-center">No confirmed findings in this scope.</div>`;
   const kpiRow = (tiles) => `<div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">${tiles.join("")}</div>`;
   /* clickable horizontal bar list: [{label, n, href, color, right, title}] */
   const bars = (items, total, opt = {}) => {
@@ -75,7 +85,7 @@
     }).join("")}</div>`;
   };
   const th = (t, cls) => `<th class="py-2 px-2 first:pl-0 last:pr-0 text-[11px] font-semibold uppercase tracking-wide text-muted whitespace-nowrap ${cls || "text-left"}">${t}</th>`;
-  const table = (heads, rows) => `<div class="overflow-x-auto -mx-1 px-1"><table data-tu-nobar class="dw-table w-full text-[12.5px]"><thead><tr class="border-b border-border">${heads.join("")}</tr></thead>
+  const table = (heads, rows) => `<div class="overflow-x-auto -mx-1 px-1"><table data-tu-nobar data-native-filters="1" class="dw-table w-full text-[12.5px]"><thead><tr class="border-b border-border">${heads.join("")}</tr></thead>
       <tbody class="divide-y divide-border/70">${rows.join("")}</tbody></table></div>`;
   const td = (h, cls) => `<td class="py-2 px-2 first:pl-0 last:pr-0 ${cls || ""}">${h}</td>`;
   const sevDot = (s) => `<span class="inline-block size-2 rounded-full ${SEVT[s] || "bg-borderStrong"}"></span>`;
@@ -93,10 +103,10 @@
       onHover: (e, els) => { if (e.native && e.native.target) e.native.target.style.cursor = els.length && hrefs ? "pointer" : "default"; },
       plugins: { legend: { display: false }, tooltip: { callbacks: { label: (x) => ` ${x.label}: ${fmt(x.raw)}${unit ? " " + unit : ""} (${total ? Math.round((x.raw / total) * 100) : 0}%)` } } } });
   };
-  const donutBlock = (id, items, total, centerLabel) => `<div class="flex items-center gap-4 min-w-0">
-      <div class="relative shrink-0" style="width:136px;height:136px"><canvas id="${id}" role="img" aria-label="${esc(centerLabel)}"></canvas>
+  const donutBlock = (id, items, total, centerLabel, noPct) => `<div class="flex items-center gap-3 min-w-0">
+      <div class="relative shrink-0" style="width:112px;height:112px"><canvas id="${id}" role="img" aria-label="${esc(centerLabel)}"></canvas>
         <div class="absolute inset-0 grid place-items-center pointer-events-none text-center"><div><div class="text-[20px] font-semibold tnum leading-none">${fmt(total)}</div><div class="text-[10.5px] text-muted mt-1">${esc(centerLabel)}</div></div></div></div>
-      <div class="flex-1 min-w-0 space-y-1">${items.map((x) => `<a ${x.href ? `href="${x.href}"` : ""} class="flex items-center gap-2 text-[12.5px] rounded-md px-1.5 py-1 ${x.href ? "hover:bg-surface2" : ""}"><span class="size-2.5 rounded-full shrink-0" style="background:${x.color}"></span><span class="truncate text-fg2">${x.label}</span><span class="ml-auto tnum font-medium text-fg">${fmt(x.n)}</span><span class="tnum text-[11px] text-muted w-9 text-right shrink-0">${pct(x.n, total)}%</span></a>`).join("")}</div></div>`;
+      <div class="flex-1 min-w-0 space-y-1">${items.map((x) => `<a ${x.href ? `href="${x.href}"` : ""} class="flex items-center gap-2 text-[12.5px] rounded-md px-1.5 py-1 ${x.href ? "hover:bg-surface2" : ""}"><span class="size-2.5 rounded-full shrink-0" style="background:${x.color}"></span><span class="truncate text-fg2">${x.label}</span><span class="ml-auto tnum font-medium text-fg">${fmt(x.n)}</span>${noPct ? "" : `<span class="tnum text-[11px] text-muted w-9 text-right shrink-0">${pct(x.n, total)}%</span>`}</a>`).join("")}</div></div>`;
   const stacked = (id, labels, sets, hrefFn, opt = {}) => chart(id, "bar", { labels, datasets: sets.map((s) => ({ label: s.label, data: s.data, backgroundColor: s.color, borderRadius: 3, maxBarThickness: opt.thick || 28, stack: opt.unstacked ? undefined : "s" })) }, {
     onClick: (e, els) => { if (els.length && hrefFn) go(hrefFn(els[0].index, els[0].datasetIndex)); },
     plugins: { legend: { display: false }, tooltip: { mode: "index", intersect: false } },
@@ -119,14 +129,14 @@
   const T = {};
 
   T.summary = (d) => {
-    const K = d.kpis || {};
+    const K = d.kpis || {}, P = (d.findings || {}).passive || {};
     const html = kpiRow([
-      KPI("tile-slate", "External IPs", K.external_ips, link("qips"), `+${fmt(K.new_ips_30d)} new in 30 days`),
+      KPI("tile-slate", "External IPs", K.external_ips, link("qips"), K.new_ips_30d ? `+${fmt(K.new_ips_30d)} new in 30 days` : "none new in 30 days"),
       KPI("tile-slate", "Network services", K.services, link("qservices"), `${fmt(K.risky_services)} risky (risk ≥ 80)`),
       KPI("tile-slate", "Web services", K.web_services, link("webexposure"), "HTTP / HTTPS endpoints"),
       KPI("tile-slate", "Certificates", K.certificates, link("certificates"), `${fmt(K.certs_expiring)} expired / ≤ 30 d`),
       KPI("tile-r7blue", "Host names", K.hostnames, "#dashboards?" + qs(Object.assign({ tab: "certs" }, SCOPE)), `in ${plural(K.domains || 0, "registered domain")}`),
-      KPI("tile-r7dark", "Open findings", K.open_findings, link("vulns"), `${fmt(K.critical_high)} crit / high · ${fmt(K.kev)} KEV`),
+      KPI("tile-r7dark", "Confirmed", K.open_findings, link("vulns"), `${fmt(K.critical_high)} crit / high · ${fmt(K.kev)} KEV`, "Open findings measured by our own scan", passive(P.total)),
     ]);
     const types = d.assets_by_type || [], typesTotal = types.reduce((a, t) => a + (t.n || 0), 0);
     const typeHref = { ips: link("qips"), services: link("qservices"), web: link("webexposure"), certs: link("certificates"), hostnames: "#dashboards?" + qs(Object.assign({ tab: "certs" }, SCOPE)), domains: "#dashboards?" + qs(Object.assign({ tab: "certs" }, SCOPE)) };
@@ -142,12 +152,12 @@
     const top = d.top_hosts || [];
     return html + `<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-4 mt-4">
       ${W({ title: "Assets by type", sub: "Everything the surface exposes", span: "xl:col-span-4", isEmpty: !typesTotal, emptyIcon: "stack", emptyMsg: "No assets discovered in this scope yet.",
-        body: donutBlock("dw-types", types.map((t, i) => ({ label: esc(t.label), n: t.n, color: PAL[i % PAL.length], href: typeHref[t.key] })), typesTotal, "assets") })}
+        body: donutBlock("dw-types", types.map((t, i) => ({ label: esc(t.label), n: t.n, color: PAL[i % PAL.length], href: typeHref[t.key] })), typesTotal, "assets", true) })}
       ${W({ title: "Network services by risk", sub: "Risk score ≥ 90 · 80–89 · 40–79 · < 40", href: link("qservices", { risky: 1 }), hrefLabel: "Risky services", span: "xl:col-span-4", isEmpty: !riskTotal, emptyIcon: "plugs-connected", emptyMsg: "No network services in this scope yet.",
         body: canvas("dw-risk", 196) + legend(risk.map((r) => [RISKC[r.key], `${RL[r.key]} <span class="tnum text-muted">${fmt(r.n)}</span>`, riskHref(r.key)])) })}
-      ${W({ title: "Open findings by severity", sub: "Every open finding, all engines", href: link("vulns"), span: "md:col-span-2 xl:col-span-4", isEmpty: !sevTotal, emptyIcon: "shield-check", emptyMsg: "No open findings in this scope.",
-        body: donutBlock("dw-sev", sev.map((s) => ({ label: SEVL[s.key], n: s.n, color: SEVC[s.key], href: link("vulns", { severity: s.key }) })), sevTotal, "open") })}
-      ${W({ title: "New findings per week", sub: "By severity, when first seen (last 12 weeks)", href: link("vulns", { status: "all", sort: "first_seen", dir: "desc" }), span: "md:col-span-2 xl:col-span-8", isEmpty: !fwTotal, emptyMsg: "No findings were first seen in the last 12 weeks.",
+      ${W({ title: "Open findings by severity", sub: "Confirmed; passive below", href: link("vulns"), span: "md:col-span-2 xl:col-span-4", isEmpty: !sevTotal && !P.total, emptyIcon: "shield-check", emptyMsg: "No open findings in this scope.",
+        body: (!sevTotal ? noConfirmed : donutBlock("dw-sev", sev.map((s) => ({ label: SEVL[s.key], n: s.n, color: SEVC[s.key], href: link("vulns", { severity: s.key }) })), sevTotal, "confirmed")) + passiveSplit(P) })}
+      ${W({ title: "New findings per week", sub: "Confirmed, seen after a host's first scan (last 12 weeks)", href: link("vulns", { status: "all", sort: "first_seen", dir: "desc" }), span: "md:col-span-2 xl:col-span-8", isEmpty: !fwTotal, emptyMsg: "No new findings in the last 12 weeks. What a host's first scan finds is not counted as new.",
         body: canvas("dw-fweek", 230) + legend(SEVS.map((s) => [SEVC[s], SEVL[s], link("vulns", { severity: s, status: "all" })])) })}
       ${W({ title: "Assets by seed", sub: "Live IP addresses per seed", href: link("assets", { tab: "seeds" }), hrefLabel: "Seeds", span: "xl:col-span-4", isEmpty: !seeds.length, emptyIcon: "crosshair", emptyMsg: "No seeds yet — add a domain, IP range or ASN.",
         body: bars(seeds.slice(0, 8).map((s, i) => ({ label: esc(s.label || "No seed"), n: s.n, href: s.id != null ? link("qips", { target: s.id }) : "", color: "bg-accent", right: `${pct(s.n, hostsTot)}%` }))) })}
@@ -158,8 +168,8 @@
       ${W({ title: "Network services trend", sub: "Open services by first-seen date (30 days)", href: link("qservices", { sort: "first_seen", dir: "desc" }), span: "md:col-span-2 xl:col-span-4", isEmpty: !(tr.values || []).some((x) => x),
         body: canvas("dw-strend", 210) })}
       ${W({ title: "Riskiest hosts", sub: "Highest host risk, then critical findings", href: link("qips", { sort: "risk", dir: "desc" }), span: "md:col-span-2 xl:col-span-12", isEmpty: !top.length, emptyIcon: "monitor",
-        body: table([th("Address"), th("Host name"), th("ASN"), th("Country"), th("Open ports", "text-right"), th("Open findings", "text-right"), th("Critical", "text-right"), th("Risk", "text-right")],
-          top.map((h) => `<tr class="hover:bg-surface2/60">${td(hostA(h.ip))}${td(`<span class="block truncate max-w-[260px] text-fg2" title="${esc(h.hostname || "")}">${esc(h.hostname || "—")}</span>`)}${td(`<span class="font-mono text-fg2">${esc(h.asn || "—")}</span>`)}${td(esc(h.country || "—"), "text-fg2")}${td(fmt(h.ports), "text-right tnum")}${td(fmt(h.findings), "text-right tnum")}${td(h.critical ? `<span class="text-crit font-semibold">${fmt(h.critical)}</span>` : "0", "text-right tnum")}${td(riskPill(h.risk || 0), "text-right")}</tr>`)) })}
+        body: table([th("Address"), th("Host name"), th("ASN"), th("Country"), th("Open ports", "text-right"), th("Confirmed", "text-right"), th("Passive", "text-right"), th("Critical", "text-right"), th("Risk", "text-right")],
+          top.map((h) => `<tr class="hover:bg-surface2/60">${td(hostA(h.ip))}${td(`<span class="block truncate max-w-[260px] text-fg2" title="${esc(h.hostname || "")}">${esc(h.hostname || "—")}</span>`)}${td(`<span class="font-mono text-fg2">${esc(h.asn || "—")}</span>`)}${td(esc(h.country || "—"), "text-fg2")}${td(fmt(h.ports), "text-right tnum")}${td(fmt(h.findings), "text-right tnum")}${td(fmt(h.passive), "text-right tnum text-muted")}${td(h.critical ? `<span class="text-crit font-semibold">${fmt(h.critical)}</span>` : "0", "text-right tnum")}${td(riskPill(h.risk || 0), "text-right")}</tr>`)) })}
     </div>`;
   };
   T.summary.after = (d) => {
@@ -178,14 +188,14 @@
   };
 
   T.vulns = (d) => {
-    const K = d.kpis || {};
+    const K = d.kpis || {}, P = (d.findings || {}).passive || {};
     const html = kpiRow([
-      KPI("tile-r7blue", "Open findings", K.open, link("vulns"), `on ${plural(K.hosts || 0, "host")} · ${fmt(K.cves)} distinct CVEs`),
-      KPI("tile-salmon", "Critical", K.critical, link("vulns", { severity: "critical" }), "open, every engine"),
-      KPI("tile-salmon", "High", K.high, link("vulns", { severity: "high" }), "open, every engine"),
-      KPI("tile-r7dark", "Known exploited (KEV)", K.kev, link("vulns", { exploit: "kev" }), "CISA KEV catalogue"),
-      KPI("tile-r7blue", "Likely exploited", K.likely, link("vulns", { exploit: "likely" }), "EPSS ≥ 50%, not in KEV"),
-      KPI("tile-slate", "Mean age of open findings", K.mean_age_days == null ? "—" : `${fmt(K.mean_age_days)} d`, link("vulns", { sort: "first_seen", dir: "asc" }), "days since first seen"),
+      KPI("tile-r7blue", "Confirmed", K.open, link("vulns"), `on ${plural(K.hosts || 0, "host")} · ${plural(K.cves || 0, "CVE")}`, "Open findings measured by our own scan", passive(P.total)),
+      KPI("tile-salmon", "Critical", K.critical, link("vulns", { severity: "critical" }), "", "", passive(P.critical, { severity: "critical" })),
+      KPI("tile-salmon", "High", K.high, link("vulns", { severity: "high" }), "", "", passive(P.high, { severity: "high" })),
+      KPI("tile-r7dark", "Known exploited (KEV)", K.kev, link("vulns", { exploit: "kev" }), "CISA KEV catalogue", "", passive(P.kev, { exploit: "kev" })),
+      KPI("tile-r7blue", "Likely exploited", K.likely, link("vulns", { exploit: "likely" }), "EPSS ≥ 50%, not in KEV", "", passive(P.likely, { exploit: "likely" })),
+      KPI("tile-slate", "Mean age", K.mean_age_days == null ? "—" : `${fmt(K.mean_age_days)} d`, link("vulns", { sort: "first_seen", dir: "asc" }), "days since first seen"),
     ]);
     const sev = d.by_severity || [], sevTotal = sev.reduce((a, b) => a + b.n, 0);
     const ex = d.exploitability || [], exTotal = ex.reduce((a, b) => a + b.n, 0);
@@ -197,28 +207,28 @@
     const wk = d.weekly || { labels: [], opened: [], fixed: [] };
     const epss = (x) => x == null ? "—" : `${(x * 100).toFixed(x >= 0.1 ? 0 : 1)}%`;
     return html + `<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-4 mt-4">
-      ${W({ title: "Open findings by severity", sub: `${fmt(sevTotal)} open · KEV share per severity`, href: link("vulns"), span: "xl:col-span-4", isEmpty: !sevTotal, emptyIcon: "shield-check", emptyMsg: "No open findings in this scope.",
-        body: donutBlock("dw-vsev", sev.map((s) => ({ label: `${SEVL[s.key]}${s.kev ? ` <span class="text-[10.5px] text-crit">· ${fmt(s.kev)} KEV</span>` : ""}`, n: s.n, color: SEVC[s.key], href: link("vulns", { severity: s.key }) })), sevTotal, "open") })}
-      ${W({ title: "Exploitability", sub: "Known exploited, then EPSS probability bands", href: link("vulns", { sort: "epss", dir: "desc" }), span: "xl:col-span-4", isEmpty: !exTotal,
+      ${W({ title: "Open findings by severity", sub: "Confirmed; passive below", href: link("vulns"), span: "xl:col-span-4", isEmpty: !sevTotal && !P.total, emptyIcon: "shield-check", emptyMsg: "No open findings in this scope.",
+        body: (!sevTotal ? noConfirmed : donutBlock("dw-vsev", sev.map((s) => ({ label: `${SEVL[s.key]}${s.kev ? ` <span class="text-[10.5px] text-crit">· ${fmt(s.kev)} KEV</span>` : ""}`, n: s.n, color: SEVC[s.key], href: link("vulns", { severity: s.key }) })), sevTotal, "confirmed", true)) + passiveSplit(P) })}
+      ${W({ title: "Exploitability", sub: "Confirmed: KEV, then EPSS", href: link("vulns", { sort: "epss", dir: "desc" }), span: "xl:col-span-4", isEmpty: !exTotal,
         body: bars(ex.map((e) => ({ label: esc(e.label), n: e.n, href: exHref[e.key] || link("vulns", { exploit: "no", sort: "epss", dir: "desc" }), color: exColor[e.key], right: `${pct(e.n, exTotal)}%` }))) })}
-      ${W({ title: "Findings by source", sub: "Engine that reported the finding", href: link("vulns"), span: "md:col-span-2 xl:col-span-4", isEmpty: !src.length, emptyIcon: "plug",
+      ${W({ title: "Findings by source", sub: "Engine that confirmed the finding", href: link("vulns"), span: "md:col-span-2 xl:col-span-4", isEmpty: !src.length, emptyIcon: "plug",
         body: bars(src.slice(0, 8).map((s, i) => ({ label: esc(s.source), n: s.n, href: link("vulns", { source: s.source }), color: "bg-accent", right: `${pct(s.n, srcTotal)}%` }))) + (src.length ? `<div class="text-[11px] text-muted mt-2">A finding confirmed by two engines counts under both.</div>` : "") })}
-      ${W({ title: "Top CVEs by affected assets", sub: "Open CVEs ranked by hosts affected", href: link("vulns", { cve: "only" }), span: "md:col-span-2 xl:col-span-8", isEmpty: !cves.length, emptyIcon: "bug", emptyMsg: "No open CVEs in this scope.",
+      ${W({ title: "Top CVEs by affected assets", sub: "Confirmed open CVEs, most hosts first", href: link("vulns", { cve: "only" }), span: "md:col-span-2 xl:col-span-8", isEmpty: !cves.length, emptyIcon: "bug", emptyMsg: "No open CVEs in this scope.",
         body: table([th("CVE"), th("Name"), th("Severity"), th("CVSS", "text-right"), th("EPSS", "text-right"), th("Hosts", "text-right")],
-          cves.map((c) => `<tr class="hover:bg-surface2/60">${td(`<a href="${link("vulns", { cve_id: c.id })}" class="font-mono text-[12px] text-accent hover:underline whitespace-nowrap">${esc(c.id)}</a>`)}${td(`<span class="flex items-center gap-1 min-w-0">${c.kev ? kevTag() : ""}<span class="truncate max-w-[300px] text-fg2" title="${esc(c.name || "")}">${esc(c.name || "—")}</span></span>`)}${td(sevPill(c.severity))}${td(c.cvss != null ? (+c.cvss).toFixed(1) : "—", "text-right tnum")}${td(epss(c.epss), "text-right tnum text-fg2")}${td(`<span class="font-semibold">${fmt(c.hosts)}</span>`, "text-right tnum")}</tr>`)) })}
+          cves.map((c) => `<tr class="hover:bg-surface2/60">${td(`<a href="${link("vulns", { cve_id: c.id })}" class="font-mono text-[12px] text-accent hover:underline whitespace-nowrap">${esc(c.id)}</a>`)}${td(`<span class="flex items-center gap-1 min-w-0">${c.kev ? kevTag() : ""}<span class="truncate max-w-[210px] text-fg2" title="${esc(c.name || "")}">${esc(c.name || "—")}</span></span>`)}${td(sevPill(c.severity))}${td(c.cvss != null ? (+c.cvss).toFixed(1) : "—", "text-right tnum")}${td(epss(c.epss), "text-right tnum text-fg2")}${td(`<span class="font-semibold">${fmt(c.hosts)}</span>`, "text-right tnum")}</tr>`)) })}
       ${W({ title: "Open findings by age", sub: "Days since first seen, by severity", href: link("vulns", { sort: "first_seen", dir: "asc" }), hrefLabel: "Oldest first", span: "xl:col-span-4", isEmpty: !ageTotal,
         body: canvas("dw-age", 220) + legend(SEVS.map((s) => [SEVC[s], SEVL[s]])) })}
       ${W({ title: "Oldest open critical & high findings", sub: "Longest exposure first", href: link("vulns", { severity: "critical|high", sort: "first_seen", dir: "asc" }), span: "md:col-span-2 xl:col-span-7", isEmpty: !oldest.length, emptyIcon: "shield-check", emptyMsg: "No open critical or high findings.",
         body: table([th("Finding"), th("Asset"), th("Severity"), th("First seen"), th("Age", "text-right")],
-          oldest.map((o) => `<tr class="hover:bg-surface2/60">${td(`<a href="${link("vulns", { open: o.id, cve_id: /^CVE-/i.test(o.vuln_id) ? o.vuln_id : "" })}" class="block truncate max-w-[300px] text-fg hover:text-accent" title="${esc(o.name || o.vuln_id)}"><span class="font-mono text-[11.5px] text-muted mr-1">${esc(o.vuln_id)}</span>${esc(o.name || "")}</a>`)}${td(hostA(o.ip, o.port ? `<span class="text-muted text-[12px]">:${o.port}</span>` : ""), "whitespace-nowrap")}${td(sevPill(o.severity))}${td(dshort(o.first_seen), "text-fg2 whitespace-nowrap")}${td(`<span class="font-semibold ${o.age_days > 90 ? "text-crit" : o.age_days > 30 ? "text-serious" : ""}">${fmt(o.age_days)} d</span>`, "text-right tnum")}</tr>`)) })}
+          oldest.map((o) => `<tr class="hover:bg-surface2/60">${td(`<a href="${link("vulns", { open: o.id, cve_id: /^CVE-/i.test(o.vuln_id) ? o.vuln_id : "" })}" class="block truncate max-w-[210px] text-fg hover:text-accent" title="${esc(o.vuln_id)} ${esc(o.name || "")}"><span class="font-mono text-[11.5px] text-muted mr-1 whitespace-nowrap">${esc(o.vuln_id)}</span>${esc(o.name || "")}</a>`)}${td(hostA(o.ip, o.port ? `<span class="text-muted text-[12px]">:${o.port}</span>` : ""), "whitespace-nowrap")}${td(sevPill(o.severity))}${td(dshort(o.first_seen), "text-fg2 whitespace-nowrap")}${td(`<span class="font-semibold ${o.age_days > 90 ? "text-crit" : o.age_days > 30 ? "text-serious" : ""}">${fmt(o.age_days)} d</span>`, "text-right tnum")}</tr>`)) })}
       ${W({ title: "Opened vs fixed per week", sub: "First seen vs last seen before the fix (12 weeks)", href: link("vulns", { status: "fixed" }), hrefLabel: "Fixed findings", span: "md:col-span-2 xl:col-span-5", isEmpty: !(wk.opened || []).some((x) => x) && !(wk.fixed || []).some((x) => x),
         body: canvas("dw-wk", 220) + legend([["#e05252", "Opened"], ["#3fa34d", "Fixed", link("vulns", { status: "fixed" })]]) })}
-      ${W({ title: "Most-affected hosts", sub: "Open critical and high findings per host", href: link("qips", { severity: "critical|high" }), span: "xl:col-span-6", isEmpty: !hosts.length, emptyIcon: "monitor",
-        body: table([th("Address"), th("Host name"), th("Critical", "text-right"), th("High", "text-right"), th("KEV", "text-right"), th("Open", "text-right")],
-          hosts.map((h) => `<tr class="hover:bg-surface2/60">${td(hostA(h.ip))}${td(`<span class="block truncate max-w-[200px] text-fg2">${esc(h.hostname || "—")}</span>`)}${td(h.critical ? `<span class="text-crit font-semibold">${fmt(h.critical)}</span>` : "0", "text-right tnum")}${td(fmt(h.high), "text-right tnum")}${td(fmt(h.kev), "text-right tnum")}${td(fmt(h.n), "text-right tnum font-medium")}</tr>`)) })}
-      ${W({ title: "Top non-CVE checks", sub: "Misconfigurations and exposures, worst first", href: link("vulns", { cve: "none" }), span: "xl:col-span-6", isEmpty: !checks.length, emptyIcon: "list-checks", emptyMsg: "No open non-CVE checks.",
+      ${W({ title: "Most-affected hosts", sub: "Confirmed findings per host, passive beside them", href: link("qips", { severity: "critical|high" }), span: "xl:col-span-7", isEmpty: !hosts.length, emptyIcon: "monitor",
+        body: table([th("Address"), th("Host name"), th("Critical", "text-right"), th("High", "text-right"), th("KEV", "text-right"), th("Confirmed", "text-right"), th("Passive", "text-right")],
+          hosts.map((h) => `<tr class="hover:bg-surface2/60">${td(hostA(h.ip))}${td(`<span class="block truncate max-w-[130px] text-fg2" title="${esc(h.hostname || "")}">${esc(h.hostname || "—")}</span>`)}${td(h.critical ? `<span class="text-crit font-semibold">${fmt(h.critical)}</span>` : "0", "text-right tnum")}${td(fmt(h.high), "text-right tnum")}${td(fmt(h.kev), "text-right tnum")}${td(fmt(h.n), "text-right tnum font-medium")}${td(fmt(h.passive), "text-right tnum text-muted")}</tr>`)) })}
+      ${W({ title: "Top non-CVE checks", sub: "Misconfigurations and exposures, worst first", href: link("vulns", { cve: "none" }), span: "xl:col-span-5", isEmpty: !checks.length, emptyIcon: "list-checks", emptyMsg: "No open non-CVE checks.",
         body: table([th("Check"), th("Severity"), th("Hosts", "text-right")],
-          checks.map((c) => `<tr class="hover:bg-surface2/60">${td(`<a href="${link("vulns", { q: c.id, cve: "none" })}" class="block truncate max-w-[360px] text-fg hover:text-accent" title="${esc(c.name || c.id)}"><span class="font-mono text-[11.5px] text-muted mr-1">${esc(c.id)}</span>${esc(c.name || "")}</a>`)}${td(sevPill(c.severity))}${td(`<span class="font-semibold">${fmt(c.hosts)}</span>`, "text-right tnum")}</tr>`)) })}
+          checks.map((c) => `<tr class="hover:bg-surface2/60">${td(`<a href="${link("vulns", { q: c.id, cve: "none" })}" class="block truncate max-w-[240px] text-fg hover:text-accent" title="${esc(c.name || c.id)}"><span class="font-mono text-[11.5px] text-muted mr-1">${esc(c.id)}</span>${esc(c.name || "")}</a>`)}${td(sevPill(c.severity))}${td(`<span class="font-semibold">${fmt(c.hosts)}</span>`, "text-right tnum")}</tr>`)) })}
     </div>`;
   };
   T.vulns.after = (d) => {
@@ -372,13 +382,15 @@
   T.changes = (d) => {
     const K = d.kpis || {};
     const fl = Object.fromEntries(FAMS(d).map((f) => [f.key, f.label]));
+    const fk = Object.fromEntries(FAMS(d).map((f) => [f.key, (f.kinds || []).join("|")]));
+    const chg = (k) => link("changes", { kind: fk[k], after_first: 1 });   // the changes a tile counted, no others
     const html = kpiRow([
-      KPI("tile-r7blue", "New hosts", K.hosts_new, link("qips", { new30: 1 }), "first seen or back online"),
-      KPI("tile-slate", "Hosts gone", K.hosts_down, "#events", "stopped answering"),
-      KPI("tile-r7blue", "New ports", K.ports_new, link("qservices", { new: 1 }), "opened since the baseline"),
-      KPI("tile-slate", "Closed ports", K.ports_closed, "#events", "no longer answering"),
-      KPI("tile-salmon", "New findings", K.findings_new, link("vulns", { first_days: 30 }), `${fmt(K.findings_fixed)} fixed`),
-      KPI("tile-r7dark", "Certificate changes", K.certs, "#events", `${fmt(K.open)} of ${fmt(K.total)} changes still open`),
+      KPI("tile-r7blue", "New hosts", K.hosts_new, chg("hosts_new"), "first seen or back online"),
+      KPI("tile-slate", "Hosts gone", K.hosts_down, chg("hosts_down"), "stopped answering"),
+      KPI("tile-r7blue", "New ports", K.ports_new, chg("ports_new"), "after the first scan"),
+      KPI("tile-slate", "Closed ports", K.ports_closed, chg("ports_closed"), "no longer answering"),
+      KPI("tile-salmon", "New findings", K.findings_new, chg("findings_new"), `after first scan · ${fmt(K.findings_fixed)} fixed`),
+      KPI("tile-r7dark", "Certificate changes", K.certs, chg("certs"), `${fmt(K.open)} of ${fmt(K.total)} changes still open`),
     ]);
     const scans = d.scans || [], recent = d.recent || [], hosts = d.top_hosts || [], L = d.latest;
     const daily = d.daily || { labels: [], series: {} };
@@ -398,7 +410,7 @@
         body: bars(hosts.map((h) => ({ label: `<span class="font-mono">${esc(h.ip)}</span>${h.hostname ? ` <span class="text-muted">${esc(h.hostname)}</span>` : ""}`, plain: h.ip, n: h.n, href: link("qips", { q: h.ip }), color: "bg-accent" }))) })}
       ${W({ title: "Scan history", sub: "Recent scans with what they found", href: "#dashboard", hrefLabel: "Scan Console", span: "md:col-span-2 xl:col-span-12", isEmpty: !scans.length, emptyIcon: "broadcast", emptyMsg: "No scans yet.",
         body: table([th("Scan"), th("Seed"), th("Started"), th("Duration"), th("Status"), th("Hosts up", "text-right"), th("Ports", "text-right"), th("Findings", "text-right"), th("Changes", "text-right")],
-          scans.slice().reverse().map((s) => `<tr class="hover:bg-surface2/60">${td(`<a href="#scanrun?scan=${s.id}" class="font-medium text-accent hover:underline">#${s.id}</a> <span class="text-muted text-[11.5px]">${esc(s.kind || "")}${s.profile ? " · " + esc(s.profile) : ""}</span>`, "whitespace-nowrap")}${td(esc(s.seed || "All seeds"), "text-fg2")}${td(`<span title="${esc(s.started_at || "")}">${dshort(s.started_at)} · ${esc(rel(s.started_at))}</span>`, "text-fg2 whitespace-nowrap")}${td(dur(s.duration_s), "text-fg2 whitespace-nowrap")}${td(`<span class="inline-flex items-center gap-1 text-[12px] ${s.status === "ok" ? "text-good" : s.status === "error" ? "text-crit" : "text-fg2"}">${ph(s.status === "ok" ? "check-circle" : s.status === "error" ? "x-circle" : "circle-notch", "text-[13px]")}${esc(s.status === "ok" ? "Finished" : s.status === "error" ? "Failed" : s.status || "—")}</span>`)}${td(fmt(s.ips_up), "text-right tnum")}${td(fmt(s.ports_found), "text-right tnum")}${td(fmt(s.vulns_found), "text-right tnum")}${td(`<span class="font-semibold">${fmt(s.total_changes)}</span>`, "text-right tnum")}</tr>`)) })}
+          scans.slice().reverse().map((s) => `<tr class="hover:bg-surface2/60">${td(`<a href="#scanrun?scan=${s.id}" class="font-medium text-accent hover:underline">#${s.id}</a> <span class="text-muted text-[11.5px]">${esc(s.kind || "")}${s.profile ? " · " + esc(s.profile) : ""}</span>`, "whitespace-nowrap")}${td(esc(s.seed || "All seeds"), "text-fg2")}${td(`<span title="${esc(s.started_at || "")}">${dshort(s.started_at)} · ${esc(rel(s.started_at))}</span>`, "text-fg2 whitespace-nowrap")}${td(dur(s.duration_s), "text-fg2 whitespace-nowrap")}${td(`<span class="inline-flex items-center gap-1 text-[12px] ${s.status === "ok" ? "text-good" : s.status === "error" ? "text-crit" : "text-fg2"}">${ph(s.status === "ok" ? "check-circle" : s.status === "error" ? "x-circle" : "circle-notch", "text-[13px]")}${esc(s.status === "ok" ? "Finished" : s.status === "error" ? "Failed" : s.status || "—")}</span>`)}${td(fmt(s.ips_up), "text-right tnum")}${td(fmt(s.ports_found), "text-right tnum")}${td(`${fmt(s.vulns_found)}${s.vulns_found_all > s.vulns_found ? ` <span class="text-muted" title="${PASS_TIP}">+ ${fmt(s.vulns_found_all - s.vulns_found)} passive</span>` : ""}`, "text-right tnum whitespace-nowrap")}${td(`<span class="font-semibold">${fmt(s.total_changes)}</span>`, "text-right tnum")}</tr>`)) })}
       ${W({ title: "Logbook", sub: "Most recent changes across the surface", href: "#events", hrefLabel: "All events", span: "md:col-span-2 xl:col-span-12", isEmpty: !recent.length, emptyIcon: "notebook", emptyMsg: "No changes recorded yet.",
         body: table([th("When"), th("Change"), th("Asset"), th("Detail"), th("Severity"), th("Scan", "text-right")],
           recent.map((c) => `<tr class="hover:bg-surface2/60 ${c.acknowledged ? "opacity-60" : ""}">${td(`<span title="${esc(c.at || "")}">${esc(rel(c.at))}</span>`, "text-fg2 whitespace-nowrap")}${td(fbadge(c.family))}${td(c.ip ? hostA(c.ip, c.port ? `<span class="text-muted text-[12px]">:${c.port}</span>` : "") : "—", "whitespace-nowrap")}${td(`<span class="block truncate max-w-[420px] text-fg2" title="${esc(c.detail || "")}">${esc(c.detail || c.kind || "")}</span>`)}${td(sevPill(c.severity || "info"))}${td(c.scan_id ? `<a href="#scanrun?scan=${c.scan_id}" class="text-accent hover:underline">#${c.scan_id}</a>` : "—", "text-right")}</tr>`)) })}

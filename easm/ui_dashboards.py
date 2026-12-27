@@ -6,6 +6,10 @@ host_where / service_where / finding_where, the certificate loader of the Certif
 of the Web exposure page), so a widget never says 708 while its list shows 928. A scope filter (seed `target`, `asn`,
 `country`; several values joined with |) narrows every widget, and the page carries it into every link.
 
+Findings are counted confirmed (active) by default; `findings` on the Summary and Vulnerabilities tabs gives confirmed and
+passive side by side (vulnview.split), never added together. "New" leaves out what a host's first scan found
+(easm/firstscan.py).
+
 Read-only. Endpoints:
     GET /api/easm/dashboards/tabs/{tab}     tab = summary | vulns | risky | apps | certs | changes
 All aggregation is in SQL over the whole inventory (no per-row lookups); a tab answers in a few tens of milliseconds on
@@ -17,13 +21,21 @@ from datetime import timedelta
 
 from fastapi import APIRouter, HTTPException, Request
 
-from . import db, evidence, vulnview
+from . import db, evidence, firstscan, vulnview
 from .ui_explorer import NOT_TELCO, SEV_RANK, Where, _host_filters, _multi, finding_where, host_where, service_where
+from .ui_overview import after_first_scan
 
 router = APIRouter()
 
 RISKY_MIN = 80          # a "risky" service: the same threshold as #qservices?risky=1 and the asset lists
 TABS = ("summary", "vulns", "risky", "apps", "certs", "changes")
+# a host is new when it was first seen after its seed's first full scan ended: that scan finds all its hosts at once
+_HOST_AFTER_SEED = """COALESCE(h.first_seen > (SELECT MIN(s.finished_at) FROM scans s WHERE s.status='ok'
+    AND COALESCE(s.kind,'') NOT IN ('engine-retry','nessus','openvas','passive') AND COALESCE(s.asset_ips,'') IN ('','[]')
+    AND s.finished_at>=COALESCE((SELECT t.created_at FROM targets t WHERE t.id=h.target_id),'')
+    AND (s.target_id=h.target_id OR (s.target_id IS NULL AND (COALESCE(s.target_ids,'') IN ('','[]')
+         OR EXISTS (SELECT 1 FROM json_each(s.target_ids) j WHERE j.value=h.target_id))))), 0)"""
+OPEN = vulnview.OPEN_STATUS_PARAM   # open findings: open + in progress, as easm/vulnview.py defines them
 SEVS = ("critical", "high", "medium", "low", "info")
 _SEV_CASE = "CASE WHEN v.severity IN ('critical','high','medium','low') THEN v.severity ELSE 'info' END"
 
@@ -171,7 +183,7 @@ def tab_summary(sc, kind="active"):
     hs, hp = host_where(sc).sql()
     ss, sp = service_where(sc).sql()
     svc_from = "FROM ports p LEFT JOIN hosts h ON h.ip=p.ip"
-    fw, _st = finding_where(dict(sc, vuln_evidence=kind))
+    fw, _st = finding_where(dict(sc, status=OPEN, vuln_evidence=kind))
     fs, fp = fw.sql()
     f_from = "FROM vulns v LEFT JOIN hosts h ON h.ip=v.ip"
     ws, wp = _ip_scope(sc, "w.ip")
@@ -188,9 +200,9 @@ def tab_summary(sc, kind="active"):
     _vt = vulnview.totals(_vs, _vp)
     kpis = {
         "external_ips": _n(f"SELECT COUNT(*) FROM hosts h WHERE {hs}", hp),
-        "new_ips_30d": _n(f"SELECT COUNT(*) FROM hosts h WHERE {hs} AND h.first_seen>=?", hp + [month_ago]),
+        "new_ips_30d": _n(f"SELECT COUNT(*) FROM hosts h WHERE {hs} AND h.first_seen>=? AND {_HOST_AFTER_SEED}", hp + [month_ago]),
         "services": _n(f"SELECT COUNT(*) {svc_from} WHERE {ss}", sp),
-        "new_services": _n(f"SELECT COUNT(*) {svc_from} WHERE {ss} AND p.baselined=0", sp),
+        "new_services": _n(f"SELECT COUNT(*) {svc_from} WHERE {ss} AND {firstscan.new_sql('p')}", sp),
         "risky_services": (risk_bands["critical"] or 0) + (risk_bands["high"] or 0),
         "web_services": _n(f"SELECT COUNT(*) FROM web w WHERE {ws}", wp),
         "open_findings": sum(sev.values()),
@@ -222,21 +234,25 @@ def tab_summary(sc, kind="active"):
         {"key": "domains", "label": "Domains", "n": kpis["domains"]},
     ]
     # new findings per week by severity (every status, so a finding fixed since still counts in the week it appeared)
+    # what a host's first scan found is not new (easm/firstscan.py)
     weeks = _weeks(12)
     fa, fap = finding_where(dict(sc, status="open|in-progress|fixed|accepted", vuln_evidence=kind))[0].sql()
     wi, wip = _week_index(weeks, "v.first_seen")
     series = {k: [0] * len(weeks) for k in SEVS}
-    for r in db.rows(f"SELECT {wi} w, {_SEV_CASE} s, COUNT(*) n {f_from} WHERE {fa} AND v.first_seen>=? GROUP BY 1, 2",
+    for r in db.rows(f"SELECT {wi} w, {_SEV_CASE} s, COUNT(*) n {f_from} WHERE {fa} AND v.first_seen>=? "
+                     f"AND {firstscan.after_sql('v.first_seen')} GROUP BY 1, 2",
                      wip + fap + [weeks[0][1]]):
         if r["w"] is not None:
             series[r["s"]][r["w"]] += r["n"]
     top_hosts = db.rows(f"""SELECT h.ip, h.hostname, h.risk, h.asn, h.country,
                               (SELECT COUNT(*) FROM ports p WHERE p.ip=h.ip AND p.state='open') ports,
                               (SELECT COUNT(*) FROM vulns v WHERE v.ip=h.ip AND {vulnview.sql(kind, 'v')}) findings,
-                              (SELECT COUNT(*) FROM vulns v WHERE v.ip=h.ip AND v.severity='critical' AND {vulnview.sql(kind, 'v')}) critical
+                              (SELECT COUNT(*) FROM vulns v WHERE v.ip=h.ip AND v.severity='critical' AND {vulnview.sql(kind, 'v')}) critical,
+                              (SELECT COUNT(*) FROM vulns v WHERE v.ip=h.ip AND {vulnview.sql('passive', 'v')}) passive
                             FROM hosts h WHERE {hs} ORDER BY h.risk DESC, critical DESC, findings DESC, h.ip_num LIMIT 8""", hp)
     return {
         "kpis": kpis,
+        "findings": vulnview.split(_vs, _vp),
         "assets_by_type": by_type,
         "assets_by_seed": by_seed,
         "assets_by_asn": by_asn, "no_asn": no_asn,
@@ -257,7 +273,7 @@ def _engine(token):
 
 
 def tab_vulns(sc, kind="active"):
-    fw, _st = finding_where(dict(sc, vuln_evidence=kind))
+    fw, _st = finding_where(dict(sc, status=OPEN, vuln_evidence=kind))
     fs, fp = fw.sql()
     f_from = "FROM vulns v LEFT JOIN hosts h ON h.ip=v.ip"
     tot = db.one(f"""SELECT COUNT(*) n, COUNT(DISTINCT v.ip) hosts, SUM(v.kev=1) kev,
@@ -322,8 +338,16 @@ def tab_vulns(sc, kind="active"):
                      wip2 + fap + [weeks[0][1]]):
         if r["w"] is not None:
             fixed[r["w"]] += r["n"]
-    vt = vulnview.totals(_ip_scope(sc, "v.ip")[0], _ip_scope(sc, "v.ip")[1])
+    vs, vp = _ip_scope(sc, "v.ip")
+    vt = vulnview.totals(vs, vp)
+    if top_hosts:   # passive findings of the same hosts, beside their confirmed ones
+        ips = [r["ip"] for r in top_hosts]
+        pas = {r["ip"]: r["n"] for r in db.rows(f"""SELECT v.ip, COUNT(*) n FROM vulns v WHERE {vulnview.sql('passive', 'v')}
+                                                    AND v.ip IN ({','.join('?' * len(ips))}) GROUP BY v.ip""", ips)}
+        for r in top_hosts:
+            r["passive"] = pas.get(r["ip"], 0)
     return {
+        "findings": vulnview.split(vs, vp),
         "totals": vt,
         "kpis": {"open": tot["n"] or 0, "open_active": vt["active"], "open_all": vt["all"], "hosts": tot["hosts"] or 0, "kev": tot["kev"] or 0, "likely": tot["likely"] or 0,
                  "cves": tot["cves"] or 0, "critical": sev["critical"]["n"], "high": sev["high"]["n"],
@@ -587,6 +611,8 @@ def tab_certs(sc):
 # ------------------------------------------------------------------ Changes (logbook)
 def tab_changes(sc):
     cs, cp = _ip_scope(sc, "c.ip")
+    late, lp = after_first_scan(cs, cp)      # what a host's first scan found is not a change (#changes?after_first=1)
+    cs, cp = f"{cs} AND {late}", [*cp, *lp]
     fam_labels = {k: lab for k, lab, _ in _CHANGE_FAMILIES}
     scans = db.rows("""SELECT id, kind, status, profile, started_at, finished_at, ips_total, ips_up, ports_found, vulns_found, vulns_found_all,
                          target_id FROM scans ORDER BY COALESCE(started_at,'') DESC, id DESC LIMIT 12""")
@@ -611,10 +637,11 @@ def tab_changes(sc):
         except (TypeError, ValueError):
             s["duration_s"] = None
     latest = next((s for s in scans if s["status"] in ("ok", "done", "finished", "completed") and s.get("finished_at")), None)
-    totals = {}
+    totals, fam_kinds = {}, {}
     for r in db.rows(f"SELECT c.kind, COUNT(*) n FROM changes c WHERE {cs} GROUP BY c.kind", cp):
         f = change_family(r["kind"])
         totals[f] = totals.get(f, 0) + r["n"]
+        fam_kinds.setdefault(f, []).append(r["kind"])
     days = 30
     base = db.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
     daily = {k: [0] * days for k, _l, _x in _CHANGE_FAMILIES}
@@ -631,7 +658,7 @@ def tab_changes(sc):
     top_hosts = db.rows(f"""SELECT c.ip, MAX(h.hostname) hostname, COUNT(*) n FROM changes c LEFT JOIN hosts h ON h.ip=c.ip
                             WHERE {cs} AND c.at>=? GROUP BY c.ip ORDER BY n DESC, c.ip LIMIT 8""", cp + [db.iso(base)])
     return {
-        "families": [{"key": k, "label": lab} for k, lab, _ in _CHANGE_FAMILIES],
+        "families": [{"key": k, "label": lab, "kinds": sorted(fam_kinds.get(k, [])) or list(ks)} for k, lab, ks in _CHANGE_FAMILIES],
         "latest": {"scan": latest["id"], "started_at": latest["started_at"], "finished_at": latest["finished_at"],
                    "changes": latest["changes"], "total": latest["total_changes"]} if latest else None,
         "kpis": {"total": sum(totals.values()), "open": open_n, **{k: totals.get(k, 0) for k in fam_labels}},
