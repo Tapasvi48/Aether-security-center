@@ -4532,7 +4532,8 @@ const VIEWS = {
           ${toggleRow('verify_major_ports', 'Always check the major ports', 'Verification also probes 22, 80, 443, 3389 and the other well-known service ports on every live host, so a missed packet in the sweep never hides them.')}
           ${toggleRow('mapcidr_enabled', 'Split large ranges', 'Ranges bigger than the discovery shard size are swept as parallel shards.')}
           ${toggleRow('artifacts_enabled', 'Scan artifacts', 'Record every command a scan runs — the exact arguments, exit code, duration and output — for the Scan Artifacts page. Off: nothing is recorded (already stored commands stay until they age out or are deleted).')}</div>
-        <div>${selRow('deep_scan_engine', 'Deep vulnerability engine', [['openvas', 'OpenVAS / Greenbone'], ['nessus', 'Nessus'], ['nessus,openvas', 'Both'], ['off', 'Off']], 'Used when a policy runs a deep scan. Credentials are on Connectors.')}</div></div>`;
+        <div>${selRow('deep_scan_engine', 'Deep vulnerability engine', [['openvas', 'OpenVAS / Greenbone'], ['nessus', 'Nessus'], ['nessus,openvas', 'Both'], ['off', 'Off']], 'Used when a policy runs a deep scan. Credentials are on Connectors.')}
+          ${selRow('tcp_scan_method', 'TCP scan method', [['auto', 'Auto (raw, connect where raw fails)'], ['raw', 'Raw SYN (masscan + nmap -sS)'], ['connect', 'Connect (nmap -sT)']], 'Raw SYN is fastest but needs a network that carries raw packets. Docker Desktop on Windows / Mac does not: there every port looked closed. Auto uses connect there, and switches to connect when a scan finds a raw sweep missed ports. Connect skips masscan; the packet-rate limit still applies.')}</div></div>`;
 
     // Health check: every engine, data source and integration probed in one go. Alert channels are left out on purpose:
     // their test sends a real sample alert, so they are tested one by one on Connectors.

@@ -268,6 +268,8 @@ def _ran_engines(settings, mode):
     if "fast" in phases and s.get("fast_enabled") == "1":
         choice = str(s.get("tcp_discovery_engine") or "masscan").lower()
         chosen = {"naabu", "masscan"} if choice == "both" else {choice}
+        if scanner.tcp_scan_method(s)[0] == "connect":
+            chosen.discard("masscan")   # a connect scan sweeps with nmap -sT: masscan does not run
         found = {e for e in chosen if _installed(e)}
         ran |= found or ({"nmap"} if _installed("nmap") else set())
         if _installed("nmap"):

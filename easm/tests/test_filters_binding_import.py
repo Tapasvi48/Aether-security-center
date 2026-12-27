@@ -182,6 +182,7 @@ class RangeFullSweep(Base):
         with mock.patch.object(scanner, "have", side_effect=lambda t: t in ("nmap", "masscan")), \
              mock.patch.object(scanner, "_fast_discover", side_effect=fake_disc), \
              mock.patch.object(scanner, "_nmap_detail", return_value={}), \
+             mock.patch.object(scanner, "_connect_probe", return_value=set()), \
              mock.patch.object(scanner, "_nmap_udp", return_value={}), \
              mock.patch.object(scanner, "_run_nuclei", return_value=({}, set())), \
              mock.patch.object(scanner, "cdn_classify", return_value={}), \

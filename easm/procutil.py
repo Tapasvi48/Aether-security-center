@@ -79,9 +79,16 @@ def _stop(proc):
     return out, err
 
 
-def run_bounded(cmd, timeout, input=None, cancel_event=None, **kw):  # noqa: A002 - mirrors subprocess.run
+def run_bounded(cmd, timeout, input=None, cancel_event=None, stop_when=None, **kw):  # noqa: A002 - mirrors subprocess.run
     """subprocess.run(cmd, input=..., capture_output=True, text=True, timeout=timeout) that ends the tool's whole
-    process group on timeout or cancel. Raises subprocess.TimeoutExpired (with the partial output) or Cancelled."""
+    process group on timeout or cancel. Raises subprocess.TimeoutExpired (with the partial output) or Cancelled.
+
+    `stop_when(stderr_so_far) -> bool`: read the tool's output as it comes and end the tool (SIGTERM to its group)
+    once this says its work is done although the process has not exited. The run then returns a CompletedProcess with
+    returncode 0 and what it printed. Used for masscan, whose receive thread can block for ever after the sweep and
+    its --wait are over (_masscan_done in scanner.py)."""
+    if stop_when is not None:
+        return _run_watched(cmd, timeout, input, cancel_event, stop_when, **kw)
     from . import egress
     # a banned tool never starts; a ProjectDiscovery tool always gets -duc (nuclei also -ni) and never an interactsh /
     # update / cloud switch; every tool starts without ProjectDiscovery cloud credentials (egress.py)
@@ -110,3 +117,88 @@ def run_bounded(cmd, timeout, input=None, cancel_event=None, **kw):  # noqa: A00
         if time.monotonic() >= deadline:
             out, err = _stop(proc)
             raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err)
+
+
+def _run_watched(cmd, timeout, input, cancel_event, stop_when, **kw):  # noqa: A002
+    """run_bounded with output read by two threads while the tool runs, so stop_when can look at stderr."""
+    import threading
+    from . import egress
+    cmd = egress.guard_argv(cmd)
+    kw["env"] = egress.tool_env(kw.get("env"))
+    kw.pop("capture_output", None)
+    kw.pop("text", None)
+    stdin = subprocess.PIPE if input is not None else kw.pop("stdin", subprocess.DEVNULL)
+    proc = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            start_new_session=True, **kw)
+    bufs = {"out": [], "err": []}
+    lock = threading.Lock()
+
+    def pump(pipe, key):
+        try:
+            while True:
+                chunk = os.read(pipe.fileno(), 65536)
+                if not chunk:
+                    break
+                with lock:
+                    bufs[key].append(chunk)
+        except (OSError, ValueError):
+            pass
+
+    readers = [threading.Thread(target=pump, args=(proc.stdout, "out"), daemon=True),
+               threading.Thread(target=pump, args=(proc.stderr, "err"), daemon=True)]
+    for t in readers:
+        t.start()
+    if input is not None:
+        try:
+            proc.stdin.write(input.encode() if isinstance(input, str) else input)
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+
+    def text(key):
+        with lock:
+            return b"".join(bufs[key]).decode("utf-8", "replace")
+
+    def finish(rc):
+        for t in readers:
+            t.join(DRAIN_SECONDS)
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+        return subprocess.CompletedProcess(cmd, rc, text("out"), text("err"))
+
+    def end_group():
+        _signal_group(proc, signal.SIGTERM)
+        try:
+            proc.wait(timeout=GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            _signal_group(proc, signal.SIGKILL)
+            try:
+                proc.wait(timeout=DRAIN_SECONDS)
+            except subprocess.TimeoutExpired:
+                pass
+
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    while True:
+        try:
+            rc = proc.wait(timeout=POLL_SECONDS)
+            return finish(rc)
+        except subprocess.TimeoutExpired:
+            pass
+        if cancel_event is not None and cancel_event.is_set():
+            end_group()
+            finish(None)
+            raise Cancelled("Cancelled during a scan step")
+        try:
+            done = bool(stop_when(text("err")))
+        except Exception:  # noqa: BLE001 - a broken check must not stop the tool early
+            done = False
+        if done:
+            end_group()
+            return finish(0)
+        if time.monotonic() >= deadline:
+            end_group()
+            res = finish(None)
+            raise subprocess.TimeoutExpired(cmd, timeout, output=res.stdout, stderr=res.stderr)

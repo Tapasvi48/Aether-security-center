@@ -301,6 +301,9 @@ DEFAULT_SETTINGS = {
     "full_sweep_max_minutes": "60",        # time limit for one unit's all-port sweep of live hosts; hosts that do not fit wait for
                                            # the next scan (noted, not stamped as swept). 0 = no limit
     "tcp_discovery_engine": "masscan",     # one engine by default (masscan: fastest raw SYN sweep); naabu or both are optional
+    "tcp_scan_method": "auto",             # auto | raw | connect. raw = masscan + nmap -sS (SYN packets); connect = nmap -sT full
+                                           # connections, masscan skipped. auto = raw, except under Docker Desktop / WSL2 (its network
+                                           # drops raw SYNs: every port looked closed) or after a raw sweep missed ports a connect check found
     "discovery_shard_ips": "65536",        # split a single range seed larger than this into shards swept in parallel (0 = never shard)
     "udp_enabled": "1",                    # phase 3b: UDP service discovery + version via nmap -sU on the UDP port set
     "udp_ports": "",                       # extra UDP ports to probe (comma list); always probes the built-in major + telecom UDP set

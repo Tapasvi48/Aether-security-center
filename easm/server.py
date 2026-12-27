@@ -4274,6 +4274,7 @@ _NUM_SETTINGS = {
 _ENUM_SETTINGS = {
     "sso_provider": ("entra", "adfs", "okta", "keycloak", "oidc"),
     "tcp_discovery_engine": ("masscan", "naabu", "both"),
+    "tcp_scan_method": ("auto", "raw", "connect"),
     "alert_min_vuln_severity": ("critical", "high", "medium", "low", "info"),
     "ticket_auto_system": ("jira", "servicenow"),
     "ticket_auto_min_severity": ("critical", "high", "medium", "low"),

@@ -49,6 +49,7 @@ def _use_fresh_db():
 class DBTestCase(unittest.TestCase):
     def setUp(self):
         _use_fresh_db()
+        scanner._RAW_STATE["unreliable"] = None   # a test that proved raw scanning unreliable must not leak it
         self.c = db.get_conn()
         self.s = db.get_settings()
         self.s.update({"alert_new_port": "1", "alert_new_vuln": "1", "alert_new_host": "1",
@@ -823,6 +824,8 @@ class WorkerIntegrationTests(DBTestCase):
             mock.patch.object(scanner, "_fast_discover", side_effect=self._disc),
             mock.patch.object(scanner, "_nmap_detail", side_effect=self._detail),
             mock.patch.object(scanner, "cached_call", return_value={}),
+            # the connect cross-check of a silent raw verify sends real packets: here it finds what the fake host has
+            mock.patch.object(scanner, "_connect_probe", side_effect=lambda ip, ports, s, ce=None: set()),
         ]
         for p in self.patches:
             p.start()
@@ -885,6 +888,33 @@ class WorkerIntegrationTests(DBTestCase):
         self.assertEqual(self.changes("host_down"), 1)
         self.assertEqual(self.state(self.IP, 80), "closed")
         self.assertEqual(db.one("SELECT risk FROM hosts")["risk"], 0, "an offline host keeps no exposure score")
+
+    def test_a_raw_verify_that_sees_nothing_does_not_close_known_ports(self):
+        """Docker Desktop / a VPN that drops raw SYNs: discovery and the -sS verify see nothing, but a connect check
+        finds the host's known ports. The host is verified again with -sT and keeps its ports; later scans use connect."""
+        tid = self.add_target(self.IP)
+        self.scan(tid)
+        self.assertEqual(self.state(self.IP, 22), "open")
+        methods = []
+
+        def detail(value, ports, profile, s, phase, cancel_event=None, retries=1, errors=None):
+            methods.append(scanner.tcp_scan_method(s)[0])
+            return {} if methods[-1] == "raw" else self._detail(value, ports, profile, s, phase, cancel_event, retries, errors)
+        blind = lambda *a, **k: ({}, "masscan")   # noqa: E731 - the raw sweep sees nothing
+        with mock.patch.object(scanner, "_has_net_raw", return_value=True), \
+                mock.patch.object(scanner, "_nmap_detail", side_effect=detail), \
+                mock.patch.object(scanner, "_fast_discover", side_effect=blind), \
+                mock.patch.object(scanner, "_connect_probe",
+                                  side_effect=lambda ip, ports, s, ce=None: set(ports) & self.open_ports) as probe:
+            r = self.scan(tid)
+            self.scan(tid)
+            self.scan(tid)
+        self.assertEqual(methods[0], "raw")
+        self.assertEqual(set(methods[1:]), {"connect"})
+        self.assertEqual(probe.call_count, 1)                    # one check; the process uses connect afterwards
+        self.assertIn("raw SYN scanning missed open ports", r["message"])
+        self.assertEqual(self.state(self.IP, 22), "open")
+        self.assertEqual(self.state(self.IP, 80), "open")
 
     def test_new_seed_on_populated_db_is_silent_baseline(self):
         other = self.add_target("45.33.32.1")

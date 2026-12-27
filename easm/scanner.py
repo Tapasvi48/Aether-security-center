@@ -22,6 +22,7 @@ import logging
 from urllib.parse import urlparse
 import math
 import os
+import platform
 import re
 import shutil
 import socket
@@ -694,9 +695,38 @@ def rate_stretch_note(job):
             f"(up to {st['max_to']} s instead of {st['max_from']} s)")
 
 
+_MASSCAN_WAIT_RX = re.compile(r"100\.00% done, waiting (-?\d+)-secs")
+MASSCAN_OVERDUE_SECS = 2   # masscan is ended this many seconds after its own --wait ran out
+
+
+def _masscan_done(err):
+    """True once masscan's progress line says the sweep is sent and its --wait is over by MASSCAN_OVERDUE_SECS.
+
+    masscan 1.3.2 with libpcap 1.10 (TPACKET_V3) can hang there for ever: its receive thread blocks until one more
+    packet reaches the interface, which on a quiet container interface never happens. Measured in the scan image:
+    a sweep of 4 ports on a host with one open still ran at "waiting -16-secs" when it was killed after 20 s, and a
+    sweep with nothing open ran to the lane's time limit (600 s for one address) - and the kill lost the open ports
+    it had already found, because its -oL output to a pipe is block-buffered (fixed with stdbuf -oL)."""
+    last = None
+    for m in _MASSCAN_WAIT_RX.finditer(err[-4000:] if err else ""):
+        last = m
+    return last is not None and int(last.group(1)) <= -MASSCAN_OVERDUE_SECS
+
+
+def _masscan_argv(cmd):
+    """masscan with its stdout line-buffered (stdbuf -oL), so a run that has to be ended keeps every line it found."""
+    if os.path.basename(str(cmd[0])) == "masscan" and shutil.which("stdbuf"):
+        return ["stdbuf", "-oL", *cmd]
+    return cmd
+
+
 def _run_cancellable_inner(cmd, timeout, cancel_event=None, **kw):
     """Run one tool in its own process group (procutil.run_bounded): a timeout or a cancel ends the tool AND every
-    helper it started. A plain subprocess.run killed only the tool itself and left its helpers running as orphans."""
+    helper it started. A plain subprocess.run killed only the tool itself and left its helpers running as orphans.
+    masscan is watched while it runs and ended once its sweep and --wait are over (_masscan_done)."""
+    if cmd and os.path.basename(str(cmd[0])) == "masscan" and "stop_when" not in kw:
+        kw["stop_when"] = _masscan_done
+        cmd = _masscan_argv(cmd)
     cmd = _sandbox_cmd(cmd)
     try:
         return procutil.run_bounded(cmd, timeout, cancel_event=cancel_event, **kw)
@@ -767,8 +797,8 @@ def _nmap_cmd(ip_or_net, profile):
     #   --min-parallelism 10 → keep the packet queue busy across a whole CIDR.
     #   --max-rtt-timeout 3s → cap retransmit-time accounting so dead space is dropped sooner.
     host_to = int(s.get("host_timeout") or _HOST_TIMEOUT.get(profile, 120))
-    cmd = ["nmap", "-sV", "-Pn", "-T4", "--open", "-oX", "-", "--host-timeout", f"{host_to}s",
-           *_probe_rate_flags(s),
+    cmd = ["nmap", *(["-sT"] if tcp_scan_method(s)[0] == "connect" else []), "-sV", "-Pn", "-T4", "--open", "-oX", "-",
+           "--host-timeout", f"{host_to}s", *_probe_rate_flags(s),
            "--max-retries", "1", "--min-parallelism", "10", "--max-rtt-timeout", "3s"]
     if profile != "thorough":
         cmd += ["--version-light"]
@@ -1688,14 +1718,17 @@ def _single_host(shard):
     return shard.count(".") == 3 and "-" not in shard and "/" not in shard and " " not in shard
 
 
-def _disc_cmd(engine, shard, full, plist, rate, exclude=None, listfile=None, wait=None):
+def _disc_cmd(engine, shard, full, plist, rate, exclude=None, listfile=None, wait=None, method=None):
     """The discovery command one lane runs — shared by the scan and the Scan Policies preview. `listfile` is naabu's
     target file for a multi-address shard; masscan returns None when the shard holds no address (a name only).
     `rate` is this lane's packets/s (its share of scan_rate_pps); `wait` is masscan's --wait (Settings ->
-    masscan_wait, default 5 s)."""
+    masscan_wait, default 5 s). `method` = tcp_scan_method: "connect" gives nmap -sT and naabu -s c, and no masscan
+    command at all (masscan only sends raw SYNs); None / "raw" keeps -sS when root."""
     rate = str(max(1, int(float(rate))))
     if engine == "naabu":
         cmd = ["naabu", "-silent", "-c", "100", "-rate", rate, "-warm-up-time", "1", "-retries", "1"]
+        if method == "connect":
+            cmd += ["-s", "c"]
         cmd += ["-p", "-"] if full else ["-p", plist]
         cmd += ["-host", shard] if _single_host(shard) else ["-list", listfile or "<targets.txt>"]
         if exclude and exclude.tool_list(ranges=False):
@@ -1705,7 +1738,7 @@ def _disc_cmd(engine, shard, full, plist, rate, exclude=None, listfile=None, wai
         # masscan speaks addresses only — given a host name it exits rc=1 in ~10 ms (measured). naabu, which
         # does resolve names, covers names when it runs as a lane.
         addrs = [t for t in shard.split() if db.parse_scope(t)[0] in ("ip", "cidr", "range")]
-        if not addrs:
+        if not addrs or method == "connect":
             return None
         # --retries 0 (masscan's default, stated): one SYN per port; nmap re-checks what it finds
         cmd = ["masscan", *addrs, "-p", "1-65535" if full else plist, "--rate", rate, "--retries", "0",
@@ -1714,7 +1747,7 @@ def _disc_cmd(engine, shard, full, plist, rate, exclude=None, listfile=None, wai
             cmd += ["--exclude", exclude.tool_list()]
         return cmd
     # -n: no reverse DNS for every address; -sS when root: half-open SYN, the fastest nmap sweep
-    cmd = ["nmap", *(["-sS"] if os.geteuid() == 0 else []), "-n", "-Pn", "-T4", "--open", "-oX", "-", "--min-rate", rate,
+    cmd = ["nmap", *_tcp_flag(method), "-n", "-Pn", "-T4", "--open", "-oX", "-", "--min-rate", rate,
            "--max-rate", rate, "--max-retries", "1", "--min-parallelism", "10", "--max-rtt-timeout", "1s"]
     cmd += ["-p-"] if full else ["-p", plist]
     if exclude and exclude.tool_list(ranges=False):
@@ -1862,6 +1895,12 @@ def _fast_discover_run(value, profile, s, phase, cancel_event=None, ports=None, 
     engines = [e for e in wanted if have(e)]
     if not engines:   # neither chosen engine present → fall back to nmap's quick pass so discovery still runs
         engines = [e for e in ("naabu", "masscan", "nmap") if have(e) and (e != "nmap" or s.get("nmap_enabled") == "1")]
+    method, method_why = tcp_scan_method(s)
+    if method == "connect" and "masscan" in engines:
+        # masscan only sends raw SYN packets: a connect scan sweeps with nmap -sT (naabu, when chosen, with -s c)
+        engines = [e for e in engines if e != "masscan"]
+        if not engines and have("nmap") and s.get("nmap_enabled") == "1":
+            engines = ["nmap"]
     if engines and all(e == "masscan" for e in engines):
         # masscan speaks literals only (`_disc_cmd` drops every host name), so a masscan-only pipeline would sweep
         # nothing at all for a domain seed: the scan reported 0 ports and 0 hosts and left the domain panel empty.
@@ -1947,7 +1986,7 @@ def _fast_discover_run(value, profile, s, phase, cancel_event=None, ports=None, 
                 # independent chance and nmap re-verifies whatever either finds, so one retry is enough here.
                 if not _single_host(shard):
                     listfile = _tmp_list(shard)
-                cmd = _disc_cmd("naabu", shard, full, plist, per_engine_rate, exclude, listfile)
+                cmd = _disc_cmd("naabu", shard, full, plist, per_engine_rate, exclude, listfile, method=method)
                 out, _complete = lane(cmd)
                 for line in out.splitlines():
                     if ":" in line:
@@ -1962,17 +2001,21 @@ def _fast_discover_run(value, profile, s, phase, cancel_event=None, ports=None, 
                     return {}
                 nmap_ok = have("nmap") and s.get("nmap_enabled") == "1"
                 mfail = []
-                out, _complete = lane(mcmd, failed=mfail if nmap_ok else None)
+                route_why = _masscan_route_problem(mcmd) if nmap_ok else None
+                if route_why:
+                    out = ""   # masscan would send these probes out of the wrong interface: nmap sweeps instead
+                else:
+                    out, _complete = lane(mcmd, failed=mfail if nmap_ok else None)
                 for line in out.splitlines():
                     parts = line.split()
                     if len(parts) >= 4 and parts[0] == "open":
                         found.setdefault(parts[3], set()).add(int(parts[2]))
-                if mfail:
-                    # masscan could not run (no raw socket, no usable interface / router MAC): sweep this shard with
-                    # nmap instead, and say once in the scan notes why
+                if mfail or route_why:
+                    # masscan could not run (no raw socket, no usable interface / router MAC) or would send out of the
+                    # wrong interface: sweep this shard with nmap instead, and say once in the scan notes why
                     if notes is not None:
-                        notes.append(masscan_rc_reason(mfail[0]))
-                    ncmd = _disc_cmd("nmap", shard, full, plist, per_engine_rate, exclude)
+                        notes.append(route_why or masscan_rc_reason(mfail[0]))
+                    ncmd = _disc_cmd("nmap", shard, full, plist, per_engine_rate, exclude, method=method)
                     nout, ncomplete = lane(ncmd)
                     if _nmap_xml_complete(nout):
                         for ip, rec in _parse_nmap(nout).items():
@@ -1980,7 +2023,7 @@ def _fast_discover_run(value, profile, s, phase, cancel_event=None, ports=None, 
                     elif ncomplete and errors is not None:
                         errors.append("nmap: returned incomplete XML")
             else:  # nmap's quick top-port pass is one of the parallel fast engines
-                cmd = _disc_cmd("nmap", shard, full, plist, per_engine_rate, exclude)
+                cmd = _disc_cmd("nmap", shard, full, plist, per_engine_rate, exclude, method=method)
                 out, complete = lane(cmd)
                 if not _nmap_xml_complete(out):
                     if complete:
@@ -2016,7 +2059,164 @@ def _fast_discover_run(value, profile, s, phase, cancel_event=None, ports=None, 
                 for port in ports:
                     merged.setdefault(ip, {}).setdefault(port, set()).add(engine)
     source_list = ",".join(engines)
+    if method == "raw" and not merged:
+        # a raw sweep that found nothing on any address: on a network that drops raw SYNs (Docker Desktop, some VPN
+        # clients) that is what every scan sees. A short connect check on a few of the addresses tells the two apart;
+        # when it finds ports the raw sweep missed, this process switches to connect and the sweep is done again.
+        hit = _raw_check(value, s, cancel_event, exclude, phase)
+        if hit:
+            n = sum(len(v) for v in hit.values())
+            why = (f"a raw SYN sweep found no open port where a connect check found {n} on "
+                   f"{', '.join(sorted(hit)[:3])}")
+            mark_raw_unreliable(why)
+            if notes is not None:
+                notes.append(f"raw SYN scanning missed open ports here ({why}): this scan and later ones use TCP "
+                             "connect scans (nmap -sT); set Settings -> tcp_scan_method to choose")
+            if errors is not None:
+                # this scan closes nothing on its silence: sweeps it ran before the switch were raw and may be blind
+                errors.append("raw SYN sweep missed ports a connect check found; swept again with nmap -sT")
+            return _fast_discover_run(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)
+    elif method == "raw" and merged:
+        job = _job_for_event(cancel_event)
+        if job is not None:
+            job["raw_seen"] = True
     return merged, source_list
+
+
+def _tcp_ports_of(recs, ip):
+    """The TCP ports an nmap result reports open on one address."""
+    return {p["port"] for p in ((recs or {}).get(ip) or {}).get("ports") or [] if (p.get("proto") or "tcp") == "tcp"}
+
+
+def _connect_probe(ip, ports, s, cancel_event=None):
+    """The ports of `ports` a connect scan (nmap -sT) finds open on one address; empty on any failure."""
+    if not ports or not have("nmap"):
+        return set()
+    try:
+        proc = _run_cancellable(_connect_cmd([ip], ports, s), RAW_CHECK_TIMEOUT, cancel_event)
+    except ScanCancelled:
+        raise
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return set()
+    if not _nmap_xml_complete(proc.stdout):
+        return set()
+    return _tcp_ports_of(_parse_nmap(proc.stdout), ip)
+
+
+def _raw_check_targets(value, exclude=None, n=None):
+    """[(ip, known open tcp ports)] for a connect check: addresses of this sweep with ports open from earlier scans
+    first, then the first addresses of the scope."""
+    addrs = _expand_addrs(value, 4096) or []
+    addrs = [a for a in addrs if not (exclude and exclude.excluded(a))]
+    if not addrs:
+        return []
+    known = {}
+    try:
+        for i in range(0, len(addrs), 500):
+            ch = addrs[i:i + 500]
+            for r in db.rows(f"SELECT ip, port FROM ports WHERE proto='tcp' AND state IN ('open','unverified') "
+                             f"AND ip IN ({','.join('?' * len(ch))})", ch):
+                known.setdefault(r["ip"], set()).add(int(r["port"]))
+    except Exception:  # noqa: BLE001 - the check still runs on the first addresses
+        known = {}
+    order = [a for a in addrs if a in known] + [a for a in addrs if a not in known]
+    return [(a, known.get(a, set())) for a in order[:n or RAW_CHECK_ADDRS]]
+
+
+def _connect_cmd(ips, ports, s):
+    """nmap -sT over these addresses and ports, at the discovery rate (the connect check of a raw sweep)."""
+    rate = str(max(1, ratebudget.discovery_rate(s)))
+    return (["nmap", "-sT", "-n", "-Pn", "-T4", "--open", "-oX", "-", "--max-rate", rate, "--max-retries", "1",
+             "--max-rtt-timeout", "1s", "--host-timeout", f"{RAW_CHECK_TIMEOUT - 20}s",
+             "-p", ",".join(str(p) for p in sorted(ports))] + list(ips))
+
+
+def _raw_check(value, s, cancel_event=None, exclude=None, phase=None):
+    """{ip: {ports}} a connect check (nmap -sT, the top 100 + major ports + the ports open from earlier scans) finds on
+    up to RAW_CHECK_ADDRS addresses of a raw sweep that found nothing; {} when it finds nothing, cannot run, or this
+    scan already ran RAW_CHECK_PER_SCAN of them or saw a raw sweep answer."""
+    if not have("nmap") or s.get("nmap_enabled") != "1":
+        return {}
+    job = _job_for_event(cancel_event)
+    if job is not None:
+        if job.get("raw_seen") or int(job.get("raw_checks") or 0) >= RAW_CHECK_PER_SCAN:
+            return {}
+        job["raw_checks"] = int(job.get("raw_checks") or 0) + 1
+    picks = _raw_check_targets(value, exclude)
+    if not picks:
+        return {}
+    ports = set(top_tcp_ports(100)) | set(tcp_major_ports(s))
+    for _ip, kp in picks:
+        ports |= set(kp)
+    if phase is not None:
+        phase(f"fast ports · connect check of an empty raw sweep · {len(picks)} address(es)")
+    try:
+        proc = _run_cancellable(_connect_cmd([ip for ip, _k in picks], ports, s), RAW_CHECK_TIMEOUT, cancel_event)
+    except ScanCancelled:
+        raise
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return {}
+    if not _nmap_xml_complete(proc.stdout):
+        return {}
+    out = {}
+    for ip, rec in _parse_nmap(proc.stdout).items():
+        got = {p["port"] for p in rec.get("ports") or [] if (p.get("proto") or "tcp") == "tcp"}
+        if got and not (exclude and exclude.excluded(ip)):
+            out[ip] = got
+    return out
+
+
+_ROUTE_CACHE = {}   # address -> (when, the source address the kernel picks to reach it)
+_DEFAULT_PROBE = "198.51.100.1"   # any address the default route covers (TEST-NET-2; a UDP connect sends nothing)
+
+
+def _route_src(addr):
+    """The local address the kernel would send from to reach `addr` (a UDP connect() picks the route and sends no
+    packet), or None when there is no route."""
+    hit = _ROUTE_CACHE.get(addr)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    src = None
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.connect((addr, 9))
+            src = sk.getsockname()[0]
+    except (OSError, ValueError):
+        src = None
+    _ROUTE_CACHE[addr] = (time.time(), src)
+    return src
+
+
+def _masscan_route_problem(mcmd, route_src=None):
+    """One plain line when masscan would send this sweep out of the wrong interface, else None.
+
+    masscan always sends through the interface of the default route, from that interface's address; it does not look
+    up the route of each target. Measured on a host whose default route is eth0 with a lab network on a second
+    interface: masscan sent the probes for 10.77.0.2 out of eth0, missed 22 and 8443, and reported 80 and 443 "open"
+    from whatever answered on eth0. A target the kernel reaches from another source address (a split-tunnel VPN, a
+    second network) is swept by nmap, which follows the routing table. In a container on a bridge network there is
+    one interface and nothing changes."""
+    look = route_src or _route_src
+    addrs = []
+    for tok in mcmd[1:]:
+        if str(tok).startswith("-"):
+            break
+        kind, data, _n = db.parse_scope(tok)
+        if kind == "ip":
+            addrs.append(str(tok))
+        elif kind == "cidr" and getattr(data, "version", 4) == 4:
+            addrs.append(str(data.network_address + (data.num_addresses // 2 if data.num_addresses > 1 else 0)))
+        elif kind == "range":
+            addrs.append(str(data[0]))
+    default = look(_DEFAULT_PROBE)
+    if not default or not addrs:
+        return None
+    for a in addrs[:3]:
+        src = look(a)
+        if src and src != default and not src.startswith("127."):
+            return (f"masscan sends only through the default-route interface (from {default}), but {a} is reached "
+                    f"from {src} (a VPN or a second network): discovery used nmap, which follows the routing table")
+    return None
 
 
 def _check_rc(engine, proc):
@@ -2069,15 +2269,17 @@ def _nmap_detail_cmd(value, ports, profile, s, retries=1):
     host_to = int(s.get("host_timeout") or _HOST_TIMEOUT.get(profile, 120))
     cmd = ["nmap", "-sV", "-Pn", "-T4", "--open", "-oX", "-", "--host-timeout", f"{host_to}s", *_probe_rate_flags(s),
            "--max-retries", str(retries), "--max-rtt-timeout", "3s"]
-    if os.geteuid() == 0:   # raw sockets: an explicit SYN scan gives nmap -O the probes it needs
-        cmd.insert(1, "-sS")
+    method = tcp_scan_method(s)[0]
+    # raw sockets: an explicit SYN scan gives nmap -O the probes it needs; a connect scan (Docker Desktop, no raw
+    # right, or Settings -> tcp_scan_method) uses -sT and runs no OS fingerprint, whose probes are raw packets too
+    cmd[1:1] = _tcp_flag(method)
     # OS fingerprint (device/OS detection): only on the already-small live-host set, so it adds little time.
     # Needs raw sockets (root / NET_RAW) — the container runs as root, so this is available in the sandbox.
     # nmap mode (Scan Policies): fast = light versions, vulnerability scripts only, no OS guess · standard = light
     # versions, safe default scripts + vulnerability scripts, one OS guess · thorough = full version probes, longer
     # script time. Measured on 4 slow ports: full version probing 115 s, light 11 s.
     mode = (s.get("nmap_mode") or ("thorough" if profile == "thorough" else "standard")).lower()
-    if s.get("os_detect_enabled", "1") == "1" and mode != "fast":
+    if s.get("os_detect_enabled", "1") == "1" and mode != "fast" and method != "connect":
         # No --osscan-limit: that flag makes nmap skip OS detection unless it sees an open *and* a closed port, and a
         # host behind a default-deny firewall has no closed ports to offer — so the flag silently disabled
         # fingerprinting on exactly the hosts we care about. The live-host set is small, so the probe cost is bounded.
@@ -2167,7 +2369,7 @@ def _nmap_ident_cmd(ip, ports, s):
     the port sends. Only these few ports."""
     host_to = int(s.get("ident_host_timeout") or 120)
     vi = str(s.get("ident_version_intensity") or "5")
-    cmd = ["nmap", *(["-sS"] if os.geteuid() == 0 else []), "-sV", "--version-intensity", vi, "-Pn", "-T4", "--open",
+    cmd = ["nmap", *_tcp_flag(tcp_scan_method(s)[0]), "-sV", "--version-intensity", vi, "-Pn", "-T4", "--open",
            "-oX", "-", "--host-timeout", f"{host_to}s", "--max-retries", "1", "--max-rate", str(ratebudget.probe_rate(s)),
            "-p", ",".join(str(p) for p in sorted(set(ports))),
            "--script", "banner,ssl-cert", "--script-timeout", "20s", ip]
@@ -2217,6 +2419,112 @@ def _has_net_raw():
         return False
 
 
+# ------------------------------------------------------------------ TCP scan method: raw SYN or full connect
+# Docker Desktop (Windows / Mac, and Docker Desktop for Linux) runs containers in a small VM (linuxkit kernel, or the
+# WSL2 kernel on Windows) whose traffic leaves through Docker Desktop's own user-space network stack. That stack
+# carries TCP connections, so connect() works - also over the laptop's VPN - but it does not carry raw SYN packets
+# reliably: masscan and nmap -sS from a bridged container see every port of every target silent. The scan then
+# reported "no open port" everywhere. tcp_scan_method = auto | raw | connect (Settings): connect runs nmap -sT for
+# discovery and verification and skips masscan (it can only send raw SYNs).
+TCP_SCAN_METHODS = ("auto", "raw", "connect")
+DOCKER_DESKTOP_NET = _ipa.ip_network("192.168.65.0/24")   # Docker Desktop's internal network (host.docker.internal)
+RAW_CHECK_PER_SCAN = 3       # connect checks one scan may run on empty raw sweeps
+RAW_CHECK_ADDRS = 3          # addresses one connect check probes
+RAW_CHECK_TIMEOUT = 120      # seconds one connect check may take
+_RAW_STATE = {"unreliable": None}   # why raw scanning was found unreliable in this process (None: not found so)
+_RAW_LOCK = threading.Lock()
+_DD_CACHE = {}
+
+
+def _resolve_quick(name, secs=1.5):
+    """IPv4 address of `name`, or None when it does not resolve within `secs` (an air-gapped VM's resolver can hang)."""
+    box = {}
+
+    def look():
+        try:
+            box["ip"] = socket.gethostbyname(name)
+        except (OSError, UnicodeError):
+            pass
+    t = threading.Thread(target=look, daemon=True)
+    t.start()
+    t.join(secs)
+    return box.get("ip")
+
+
+def docker_desktop_reason(release=None, resolve=None):
+    """One plain phrase when this process runs inside Docker Desktop (or another VM whose user-space network stack
+    does not carry raw packets), else None. Cached for the process; `release` / `resolve` are for tests."""
+    if release is None and resolve is None:
+        pin = os.environ.get("EASM_DOCKER_DESKTOP", "").strip()
+        if pin in ("0", "1"):   # 1 = treat this machine as Docker Desktop, 0 = never (overrides the detection)
+            return "Docker Desktop (EASM_DOCKER_DESKTOP=1)" if pin == "1" else None
+        if "v" in _DD_CACHE:
+            return _DD_CACHE["v"]
+    rel = (release if release is not None else platform.uname().release or "").lower()
+    why = None
+    if "linuxkit" in rel:
+        why = f"Docker Desktop (linuxkit kernel {rel})"
+    elif "microsoft" in rel or "wsl" in rel:
+        why = f"Docker Desktop on Windows / WSL2 (kernel {rel})"
+    else:
+        ip = (resolve or _resolve_quick)("host.docker.internal")
+        try:
+            if ip and _ipa.ip_address(ip) in DOCKER_DESKTOP_NET:
+                why = f"Docker Desktop (host.docker.internal is {ip})"
+        except ValueError:
+            pass
+    if release is None and resolve is None:
+        _DD_CACHE["v"] = why
+    return why
+
+
+def mark_raw_unreliable(why):
+    """Remember for this process that raw SYN scans miss what connect() finds; later sweeps and nmap runs of every
+    scan use connect (until the process restarts or tcp_scan_method is set to raw)."""
+    with _RAW_LOCK:
+        first = _RAW_STATE["unreliable"] is None
+        _RAW_STATE["unreliable"] = why
+    if first:
+        logging.getLogger("easm.scanner").warning("raw SYN scanning unreliable here (%s): switching to connect scans", why)
+    return first
+
+
+def tcp_scan_method(s=None):
+    """('raw' | 'connect', reason). raw = masscan and nmap -sS (half-open SYN, needs raw sockets); connect = nmap -sT
+    (full TCP connections). Settings -> tcp_scan_method: auto (default) picks raw unless this is Docker Desktop /
+    WSL2, the process has no raw-socket right, or a scan already proved raw misses ports here."""
+    s = s or {}
+    choice = str(s.get("tcp_scan_method") or "auto").strip().lower()
+    if choice == "connect":
+        return "connect", "TCP scan method is set to connect"
+    if not _has_net_raw():
+        return "connect", "no raw-socket permission (root or NET_RAW)"
+    if choice == "raw":
+        return "raw", "TCP scan method is set to raw"
+    if _RAW_STATE["unreliable"]:
+        return "connect", _RAW_STATE["unreliable"]
+    dd = docker_desktop_reason()
+    if dd:
+        return "connect", f"{dd}: its network does not carry raw SYN packets reliably"
+    return "raw", ""
+
+
+def _tcp_flag(method):
+    """The nmap TCP scan-type flag for a method: -sT for connect, -sS for raw when root (nmap's default otherwise)."""
+    if method == "connect":
+        return ["-sT"]
+    return ["-sS"] if os.geteuid() == 0 else []
+
+
+def tcp_method_note(s=None):
+    """One scan note when this scan runs connect scans, else None."""
+    method, why = tcp_scan_method(s)
+    if method != "connect" or not _has_net_raw():
+        return None   # no raw-socket right: masscan_problem says so (nmap falls back to connect scans by itself)
+    return (f"TCP connect scan ({why}): masscan skipped (it only sends raw SYN packets); "
+            "discovery and verification used nmap -sT")
+
+
 def masscan_problem(s=None):
     """None when masscan can run port discovery here; else one plain line saying why not (for the scan notes)."""
     s = s or {}
@@ -2227,7 +2535,7 @@ def masscan_problem(s=None):
     if not _has_net_raw():
         return ("masscan cannot send packets without root or the NET_RAW capability "
                 "(cap_add: [NET_RAW, NET_ADMIN] in the compose file): port discovery used nmap")
-    return None
+    return None   # a connect scan by choice or detection: tcp_method_note says why masscan did not run
 
 
 def masscan_rc_reason(err):
@@ -3829,6 +4137,9 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         # masscan missing from the image (its package could not be downloaded at build time), or present but unable
         # to send packets: discovery then runs on nmap's own quick pass, which works but is slower on large ranges
         notes.append(masscan_why)
+    method_note = tcp_method_note(s) if any(p in phases for p in ("fast", "active")) and use_nmap else None
+    if method_note:
+        notes.append(method_note)
     nessus_failed = False
     degraded = []     # honest-status notes: engines that failed, so this scan is not a complete measurement
     excl = Exclusions(s)
@@ -4670,6 +4981,22 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             lost packet. Ports it could not identify get a second look in the background (_ident_bg)."""
             errs = []
             r1 = _nmap_detail(ip, pset, profile, s, lambda m: None, STATUS.get("cancel_event"), errors=errs)
+            if not errs and known_p and not _tcp_ports_of(r1, ip) and tcp_scan_method(s)[0] == "raw":
+                # a raw (-sS) verify that sees none of the ports this host had open: before its silence closes them,
+                # the same ports get one connect check. When connect finds them, raw scanning is unreliable here:
+                # the host is verified again with -sT, and every later nmap / sweep of this process uses connect.
+                hit = _connect_probe(ip, known_p, s, STATUS.get("cancel_event"))
+                if hit:
+                    why = (f"nmap -sS saw none of {ip}'s known open ports, a connect check found "
+                           f"{', '.join(str(p) for p in sorted(hit)[:5])}")
+                    mark_raw_unreliable(why)
+                    with _apply_lock:
+                        note = (f"raw SYN scanning missed open ports here ({why}): this scan and later ones use TCP "
+                                "connect scans (nmap -sT); set Settings -> tcp_scan_method to choose")
+                        if not any(n.startswith("raw SYN scanning missed") for n in notes):
+                            notes.append(note)
+                    errs = []
+                    r1 = _nmap_detail(ip, pset, profile, s, lambda m: None, STATUS.get("cancel_event"), errors=errs)
             nmode = (s.get("nmap_mode") or ("thorough" if profile == "thorough" else "standard")).lower()
             if r1 and nmode != "fast" and s.get("nmap_identify_unknown", "1") == "1" and have("nmap"):
                 # the service shown must be one nmap identified: an unknown 5060 is sent SIP OPTIONS (and the rest of
@@ -5417,6 +5744,8 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         if can_discover and "fast" in phases:
             choice = (s.get("tcp_discovery_engine") or "both").lower()
             chosen = {"naabu", "masscan"} if choice == "both" else {choice}
+            if tcp_scan_method(s)[0] == "connect":
+                chosen.discard("masscan")   # a connect scan sweeps with nmap -sT: masscan did not run
             ran |= {e for e in chosen if have(e)} or ({"nmap"} if use_nmap else set())
         if use_nmap and "active" in phases:
             ran |= {"nmap", "discovery", "active", "telecom"}
@@ -6011,8 +6340,12 @@ def command_preview(pol, s=None, profile=None):
         full = pol["ports"] == "full"
         if full:
             one_max = s.get("full_sweep_one_stage_max") or "256"
+            method = tcp_scan_method(s)[0]
             for e in engines:
-                add("ports", e, _disc_cmd(e, rng, True, None, per, wait=mwait),
+                cmd_ = _disc_cmd(e, rng, True, None, per, wait=mwait, method=method)
+                if cmd_ is None:   # connect scan: masscan only sends raw SYNs, nmap -sT sweeps instead
+                    e, cmd_ = "nmap", _disc_cmd("nmap", rng, True, None, per, method=method)
+                add("ports", e, cmd_,
                     f"all 65,535 ports: one pass for a single address (at least {round(full_sweep_secs_per_addr(s))} s at "
                     f"{rate:,} packets/s), and for a range of up to {one_max} addresses when it is short enough")
             if s.get("full_sweep_live_only", "1") == "1":

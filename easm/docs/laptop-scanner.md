@@ -105,6 +105,21 @@ If the VPN drops or the VM is restarting, the result is kept on the laptop and s
   Results through Zscaler describe Zscaler where it intercepts. A scanner outside the proxy (for example on the VM,
   `deploy/scanner/docker-compose.same-host.yml`) gives the faithful picture.
 
+## Ports: raw SYN or TCP connect (Docker Desktop)
+
+masscan and `nmap -sS` send raw SYN packets. Docker Desktop on Windows and Mac runs the container in a small VM whose
+traffic leaves through Docker Desktop's own network stack: TCP connections get through (also over the laptop's VPN),
+raw SYN packets do not, so every port looked closed. Settings -> **TCP scan method**:
+
+- `auto` (default): raw SYN on Linux; TCP connect (`nmap -sT`, masscan skipped) when the container runs under Docker
+  Desktop or WSL2, or once a scan sees a raw sweep come back empty where a short connect check finds open ports. The
+  scan message says which was used and why. `EASM_DOCKER_DESKTOP=1` / `0` overrides the detection.
+- `raw`: always masscan + `nmap -sS`. `connect`: always `nmap -sT` (no OS fingerprint, it needs raw packets).
+
+Connect scans keep the packet-rate limit (`scan_rate_pps`, nmap `--max-rate`). A target the kernel routes through
+another interface than the default route (a split-tunnel VPN) is swept by nmap, because masscan only sends out of the
+default route's interface.
+
 ## Tools: the ProjectDiscovery fast stack, nothing that can call back
 
 The rule (Dec 24): the fast stack is in (nuclei, httpx, tlsx, dnsx, subfinder, katana), and no callback can happen,
