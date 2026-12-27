@@ -10,6 +10,8 @@ GET /api/easm/host/{ip}/detail
                   and the riskiest few of each
     history       a logbook: the change feed for this address plus what the stored rows prove (host, port, finding
                   and web service first seen, ports last seen before they closed, certificate expiry, scans)
+    first_scan    the host's first completed scan: what it already had then is the starting point, not "new"
+    new           ports / findings that first appeared after that scan and were not accepted since
     commands      the scan artifacts (exact commands) that targeted this address or a range holding it
     counts        tab badges
 
@@ -19,9 +21,9 @@ Nothing here writes to the database."""
 import ipaddress
 import json
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
-from . import db
+from . import db, evidence, firstscan, vulnview
 from .ui_certweb import cert_from
 
 router = APIRouter()
@@ -235,25 +237,54 @@ def _passive_sources(ip):
     return out
 
 
-def _history(ip, h, ports, vulns, web, certs, scans):
+# change-feed kinds that only say "this exists now"
+_ARRIVALS = {"new_host", "new_port", "port_open", "new_vuln", "vuln", "vuln_confirmed", "web_new"}
+
+
+def _first_scan(ip, ports, vulns):
+    """The host's first scan by the rule every page shares (easm/firstscan.py): {id, at, started_at, ports, vulns}.
+    id / at are None while it has not finished: then nothing counts as new yet."""
+    end = db.one(f"SELECT {firstscan.end_sql('h')} at, h.target_id tid FROM hosts h WHERE h.ip=?", (ip,)) or {}
+    at = end.get("at")
+    s = db.one("""SELECT id, started_at FROM scans WHERE status='ok' AND finished_at=? AND (target_id=? OR target_id IS NULL)
+                  ORDER BY COALESCE(kind,'') IN ('engine-retry','nessus'), id LIMIT 1""", (at, end.get("tid"))) if at else None
+    s = s or {}
+    return {"id": s.get("id"), "at": at, "started_at": s.get("started_at"),
+            "ports": sum(1 for p in ports if not p["after_first"] and (p.get("state") == "open" or (
+                p.get("state") == "closed" and evidence.classify(p.get("source")) == "active"))),
+            "vulns": sum(1 for v in vulns if not v["after_first"] and vulnview.is_active(v))}
+
+
+def _history(ip, h, ports, vulns, web, certs, scans, first):
     ev = []
-    changes = db.rows("SELECT id, at, port, kind, severity, detail, scan_id, acknowledged FROM changes WHERE ip=? ORDER BY id DESC LIMIT ?",
+    changes = db.rows(f"""SELECT c.id, c.at, c.port, c.kind, c.severity, c.detail, c.scan_id, c.acknowledged, {firstscan.after_sql('c.at')} after_first
+                          FROM changes c JOIN hosts h ON h.ip=c.ip WHERE c.ip=? ORDER BY c.id DESC LIMIT ?""",
                       (ip, _HISTORY_MAX))
     have = set()
     for c in changes:
         k = str(c.get("kind") or "").lower().replace("-", "_")
+        if k in _ARRIVALS and (not c["after_first"] or (first["id"] and c.get("scan_id") == first["id"])):
+            continue   # part of the first scan: told once, by the first_scan event
         have.add((k, c.get("port")))
         ev.append({"at": c["at"], "kind": k or "change", "source": "change", "id": c["id"], "port": c.get("port"),
                    "severity": c.get("severity") or "", "detail": c.get("detail") or "", "scan_id": c.get("scan_id"),
                    "acknowledged": bool(c.get("acknowledged"))})
     has_new_host = any(k == "new_host" for k, _ in have)
-    if h.get("first_seen") and not has_new_host:
+    counts = f"{_n(first['ports'], 'port')}, {_n(first['vulns'], 'finding')}"
+    if first["at"]:
+        ev.append({"at": first["at"], "kind": "first_scan", "source": "scan", "scan_id": first["id"], "port": None, "severity": "",
+                   "detail": f"First scan: {counts}"})
+    elif h.get("first_seen"):
+        ev.append({"at": h["first_seen"], "kind": "first_scan", "source": "observed", "port": None, "severity": "",
+                   "detail": f"First seen with {counts}"})
+    # known before its first scan started (a passive source, a cancelled scan): that is an event of its own
+    if h.get("first_seen") and first["at"] and h["first_seen"] < (first["started_at"] or first["at"]) and not has_new_host:
         ev.append({"at": h["first_seen"], "kind": "new_host", "source": "observed", "port": None, "severity": "",
                    "detail": f"First seen{(' as ' + h['hostname']) if h.get('hostname') else ''}"})
     for p in ports:
         label = f"{p['port']}/{p.get('proto') or 'tcp'}"
         svc = " ".join(x for x in (p.get("service"), p.get("product"), p.get("version")) if x)
-        if p.get("first_seen") and ("new_port", p["port"]) not in have and ("port_open", p["port"]) not in have:
+        if p["after_first"] and ("new_port", p["port"]) not in have and ("port_open", p["port"]) not in have:
             ev.append({"at": p["first_seen"], "kind": "new_port", "source": "observed", "port": p["port"], "severity": "",
                        "detail": f"{label} {svc}".strip(), "state": p.get("state")})
         if p.get("state") == "closed" and p.get("last_seen") and ("port_closed", p["port"]) not in have and ("closed_port", p["port"]) not in have:
@@ -261,16 +292,16 @@ def _history(ip, h, ports, vulns, web, certs, scans):
                        "detail": f"{label} last answered here"})
     vkeys = {(k, port) for k, port in have if k in ("new_vuln", "vuln", "vuln_confirmed")}
     for v in vulns:
-        if v.get("first_seen") and ("new_vuln", v.get("port")) not in vkeys:
+        if v["after_first"] and ("new_vuln", v.get("port")) not in vkeys:
             ev.append({"at": v["first_seen"], "kind": "new_vuln", "source": "observed", "port": v.get("port"),
                        "severity": v.get("severity") or "", "detail": f"{v.get('vuln_id') or ''} {v.get('name') or ''}".strip(),
-                       "vuln": v.get("id")})
+                       "vuln": v.get("id"), "evidence": vulnview.row_kind(v)})
         if v.get("status") == "fixed" and v.get("last_seen"):
             ev.append({"at": v["last_seen"], "kind": "vuln_fixed", "source": "observed", "port": v.get("port"),
                        "severity": v.get("severity") or "", "detail": f"{v.get('vuln_id') or ''} last seen before it was marked fixed".strip(),
                        "vuln": v.get("id")})
     for w in web:
-        if w.get("first_seen"):
+        if w["after_first"]:
             ev.append({"at": w["first_seen"], "kind": "web_new", "source": "observed", "port": w["port"], "severity": "",
                        "detail": f"{w.get('scheme') or 'http'}://{ip}:{w['port']} {('· ' + w['title']) if w.get('title') else ''}".strip()})
     for c in certs:
@@ -282,9 +313,9 @@ def _history(ip, h, ports, vulns, web, certs, scans):
                        "future": c["days"] >= 0})
     for s in scans:
         at = s.get("finished_at") or s.get("started_at")
-        if at:
+        if at and s["id"] != first["id"]:
             ev.append({"at": at, "kind": "scan", "source": "scan", "scan_id": s["id"], "port": None, "severity": "",
-                       "detail": f"{(s.get('kind') or 'scan').title()} scan #{s['id']} {s.get('status') or ''}".strip(),
+                       "detail": f"{(s.get('kind') or 'scan').title()} scan #{s['id']} {'finished' if s.get('status') == 'ok' else s.get('status') or ''}".strip(),
                        "tool": s.get("tool") or ""})
     ev.sort(key=lambda e: _ts(e["at"]), reverse=True)
     return ev[:_HISTORY_MAX]
@@ -319,25 +350,30 @@ def _scans_for(ip, h, ports, vulns, web, commands_scan_ids):
 
 
 @router.get("/api/easm/host/{ip}/detail")
-def host_detail_extra(ip: str, evidence: str = "active"):
+def host_detail_extra(ip: str, request: Request):
     """Asset page extras. counts.vulns_open / by_severity / kev count the open findings of ?evidence=active (default)
     | passive | all (easm/vulnview.py); vulns_open_active / vulns_open_all are always given. History lists every
     finding except retired version-only CVEs."""
-    from . import vulnview
-    kind = vulnview.kind({"evidence": evidence})
+    kind = vulnview.kind(dict(request.query_params))
     h = db.one("SELECT ip, ip_num, target_id, hostname, asn, asn_holder, org, first_seen, last_seen, last_scan_id FROM hosts WHERE ip=?", (ip,))
     if not h:
         raise HTTPException(404, "Unknown host")
-    ports = db.rows("SELECT port, proto, service, product, version, state, tls, risk, first_seen, last_seen, last_scan_id FROM ports WHERE ip=? ORDER BY port", (ip,))
-    vulns = db.rows(f"""SELECT id, port, vuln_id, name, severity, status, kev, first_seen, last_seen, last_scan_id, source, confidence
-                       FROM vulns WHERE ip=? AND vuln_id NOT LIKE 'telco-exposure-%' AND status<>'{vulnview.RETIRED}'""", (ip,))
-    web = db.rows("SELECT port, scheme, title, tls, first_seen, last_seen, last_scan_id FROM web WHERE ip=? ORDER BY port", (ip,))
+    ports = db.rows(f"""SELECT p.port, p.proto, p.service, p.product, p.version, p.state, p.tls, p.risk, p.source, p.first_seen, p.last_seen, p.last_scan_id,
+                        {firstscan.after_sql('p.first_seen')} after_first, {firstscan.new_sql('p')} is_new
+                        FROM ports p JOIN hosts h ON h.ip=p.ip WHERE p.ip=? ORDER BY p.port""", (ip,))
+    vulns = db.rows(f"""SELECT v.id, v.port, v.vuln_id, v.name, v.severity, v.status, v.kev, v.first_seen, v.last_seen, v.last_scan_id,
+                        v.source, v.confidence, {firstscan.after_sql('v.first_seen')} after_first, {firstscan.new_sql('v')} is_new
+                        FROM vulns v JOIN hosts h ON h.ip=v.ip
+                        WHERE v.ip=? AND v.vuln_id NOT LIKE 'telco-exposure-%' AND v.status<>'{vulnview.RETIRED}'""", (ip,))
+    web = db.rows(f"""SELECT w.port, w.scheme, w.title, w.tls, w.first_seen, w.last_seen, w.last_scan_id, {firstscan.after_sql('w.first_seen')} after_first
+                      FROM web w JOIN hosts h ON h.ip=w.ip WHERE w.ip=? ORDER BY w.port""", (ip,))
     certs = _certificates(ip, ports, web)
     related = _related(ip, h, certs)
     hostnames = _hostnames(ip, h, certs)
     commands = _commands(ip, hostnames)
     scans = _scans_for(ip, h, ports, vulns, web, [s["scan_id"] for s in commands["scans"]])
-    history = _history(ip, h, ports, vulns, web, certs, scans)
+    first = _first_scan(ip, ports, vulns)
+    history = _history(ip, h, ports, vulns, web, certs, scans, first)
     open_all = [v for v in vulns if vulnview.is_open(v)]
     open_act = [v for v in open_all if vulnview.is_active(v)]
     open_v = {"active": open_act, "all": open_all, "passive": [v for v in open_all if not vulnview.is_active(v)]}[kind]
@@ -359,4 +395,6 @@ def host_detail_extra(ip: str, evidence: str = "active"):
     for c in certs:
         c.pop("issuer_raw", None)
     return {"ip": ip, "hostnames": hostnames, "certificates": certs, "related": related, "history": history,
-            "commands": commands, "scans": scans, "counts": counts, "passive_sources": _passive_sources(ip)}
+            "commands": commands, "scans": scans, "counts": counts, "first_scan": first, "passive_sources": _passive_sources(ip),
+            "new": {"ports": [f"{p['port']}/{p.get('proto') or 'tcp'}" for p in ports if p.get("state") == "open" and p["is_new"]],
+                    "vulns": [v["id"] for v in vulns if vulnview.is_open(v) and v["is_new"]]}}

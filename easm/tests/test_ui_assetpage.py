@@ -93,6 +93,19 @@ class AssetPageApiTests(unittest.TestCase):
                           VALUES(?,?,'tcp',?,?,?,?,?,?,?)""",
                        (ip, port, service, state, tls if isinstance(tls, str) or tls is None else json.dumps(tls), risk, _iso(first), _iso(0), scan))
 
+    def scan(self, sid, target_id, start, end, kind="full", status="ok", asset_ips="[]"):
+        self.c.execute("INSERT INTO scans(id, target_id, kind, status, started_at, finished_at, asset_ips) VALUES(?,?,?,?,?,?,?)",
+                       (sid, target_id, kind, status, _iso(start), _iso(end) if end is not None else None, asset_ips))
+
+    def vuln(self, ip, port, vid, first, source="nuclei", status="open", baselined=0):
+        self.c.execute("""INSERT INTO vulns(ip, port, vuln_id, name, severity, status, baselined, first_seen, last_seen, source)
+                          VALUES(?,?,?,?,'high',?,?,?,?,?)""", (ip, port, vid, vid, status, baselined, _iso(first), _iso(0), source))
+        return self.c.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+    def change(self, ip, port, kind, at, scan):
+        self.c.execute("INSERT INTO changes(at, ip, port, kind, severity, detail, scan_id) VALUES(?,?,?,?,'medium',?,?)",
+                       (_iso(at), ip, port, kind, f"{kind} {port}", scan))
+
     def artifact(self, ip, tool, cmd, scan=1):
         self.c.execute("""INSERT INTO scan_artifacts(scan_id, ip, phase, tool, command, exit_code, duration_ms, output, created_at)
                           VALUES(?,?,?,?,?,0,1200,'out',?)""", (scan, ip, "stage", tool, cmd, _iso(0)))
@@ -103,6 +116,8 @@ class AssetPageApiTests(unittest.TestCase):
     def seed_surface(self):
         self.target(1, "10.1.0.0/22", "Edge")
         self.target(2, "10.9.0.0/24", "Other")
+        # the first scan ended 40 days ago (what was there then is the starting point), scan 1 is the latest one
+        self.scan(9, 1, -60, -40)
         self.c.execute("INSERT INTO scans(id, target_id, kind, status, tool, started_at, finished_at) VALUES(1,1,'full','ok','masscan+nmap',?,?)", (_iso(-1), _iso(-1, 1)))
         self.host("10.1.0.5", risk=80, hostname="edge.example")
         self.host("10.1.0.6", risk=50)
@@ -193,13 +208,76 @@ class AssetPageApiTests(unittest.TestCase):
         self.assertIn(("vuln_fixed", 22), kinds)
         self.assertIn(("web_new", 9443), kinds)
         self.assertIn(("cert_expiring", 443), kinds)
-        self.assertIn(("new_host", None), kinds)
+        self.assertIn(("first_scan", None), kinds)
         self.assertTrue(any(e["kind"] == "scan" and e["scan_id"] == 1 for e in h))
         self.assertFalse(any("not mine" in (e.get("detail") or "") for e in h))
         self.assertFalse(any("telco-exposure" in (e.get("detail") or "") for e in h))
         ats = [e["at"] for e in h]
         self.assertEqual(ats, sorted(ats, reverse=True))
         self.assertTrue(next(e for e in h if e["kind"] == "cert_expiring" and e["port"] == 443)["future"])
+
+    # ------------------------------------------------------------ first scan: a starting point, not a list of news
+    def test_first_scan_is_one_event_and_later_items_are_new(self):
+        ip = "10.3.0.1"
+        self.target(1, "10.3.0.0/24")
+        self.scan(1, 1, -20, -19)          # before the address answered: not its first scan
+        self.scan(2, 1, -10, -8)           # the first scan of this host
+        self.scan(3, 1, -3, -2)
+        self.host(ip, first=-10)
+        self.port(ip, 22, first=-10)
+        self.port(ip, 443, first=-9)       # a later phase of the same first scan
+        self.port(ip, 8080, first=-3)      # the third scan found this one
+        old = self.vuln(ip, 443, "CVE-2024-1", -8)
+        new = self.vuln(ip, 8080, "CVE-2024-2", -3)
+        self.vuln(ip, 443, "CVE-2019-1", -9, source="internetdb")          # a passive claim is not one of "our" findings
+        # the seed was scanned before, so the scanner also wrote a change row for everything it met here
+        self.change(ip, None, "new_host", -10, 2)
+        self.change(ip, 22, "new_port", -10, 2)
+        self.change(ip, 443, "new_vuln", -8, 2)
+        self.change(ip, 8080, "new_port", -3, 3)
+        self.c.commit()
+        d = self.get(ip).json()
+        self.assertEqual((d["first_scan"]["id"], d["first_scan"]["ports"], d["first_scan"]["vulns"]), (2, 2, 1))
+        self.assertEqual(d["new"], {"ports": ["8080/tcp"], "vulns": [new]})
+        self.assertNotIn(old, d["new"]["vulns"])
+        first = [e for e in d["history"] if e["kind"] == "first_scan"]
+        self.assertEqual([e["detail"] for e in first], ["First scan: 2 ports, 1 finding"])
+        arrivals = sorted((e["kind"], e["port"]) for e in d["history"] if e["kind"] in ui_assetpage._ARRIVALS)
+        self.assertEqual(arrivals, [("new_port", 8080), ("new_vuln", 8080)])
+        self.assertFalse(any(e["kind"] == "scan" and e["scan_id"] == 2 for e in d["history"]))   # not told twice
+
+    def test_nothing_is_new_before_a_scan_has_finished(self):
+        ip = "10.3.0.2"
+        self.target(1, "10.3.0.0/24")
+        self.scan(1, 1, -5, -4, status="cancelled")
+        self.scan(2, 1, 0, None, status="running")
+        self.host(ip, first=-5)
+        self.port(ip, 22, first=-5)
+        self.port(ip, 80, first=0)
+        self.change(ip, 80, "new_port", 0, 2)
+        self.c.commit()
+        d = self.get(ip).json()
+        self.assertIsNone(d["first_scan"]["at"])
+        self.assertEqual(d["new"], {"ports": [], "vulns": []})
+        self.assertFalse(any(e["kind"] in ui_assetpage._ARRIVALS for e in d["history"]))
+        first = [e["detail"] for e in d["history"] if e["kind"] == "first_scan"]
+        self.assertEqual(len(first), 1)
+        self.assertIn("2 ports, 0 findings", first[0])
+
+    def test_first_scan_ignores_scans_of_other_addresses(self):
+        ip = "10.3.0.3"
+        self.target(1, "10.3.0.0/24")
+        self.scan(2, 1, -7, -6, asset_ips='["10.3.0.99"]')
+        self.scan(3, 1, -5, -4, asset_ips=json.dumps([ip]))
+        self.host(ip, first=-9)
+        self.port(ip, 22, first=-5)
+        self.port(ip, 25, first=-1)
+        self.c.execute("UPDATE ports SET baselined=1 WHERE port=25")       # accepted by the operator: no longer new
+        self.port(ip, 26, first=-1)
+        self.c.commit()
+        d = self.get(ip).json()
+        self.assertEqual(d["first_scan"]["id"], 3)
+        self.assertEqual(d["new"]["ports"], ["26/tcp"])
 
     def test_commands_hit_host_range_and_hostname_only(self):
         self.seed_surface()
