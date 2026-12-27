@@ -67,11 +67,26 @@
     if (typeof viewStale === "function" && viewStale(v)) return;
     const seeds = tg.rows || [];
     const counts = q.counts || {};
+    const auto = q.auto || {};
+    const seedName = st.seed ? (seeds.find((s) => String(s.id) === String(st.seed)) || {}).value || "This seed" : "";
+    // one line on the automatic check, and an empty state that says why the list is empty
+    const autoLine = `Checked automatically after each scan · ${auto.running ? `<span class="text-fg2">checking ${auto.waiting > 1 ? fmt(auto.waiting) + " seeds" : "now"}…</span>`
+      : auto.last_checked ? `last checked <span class="text-fg2" title="${esc(dshort(auto.last_checked))}">${esc(rel(auto.last_checked))}</span>` : "not checked yet"}`;
+    const emptyMsg = () => {
+      if (st.status !== "pending") return ["Nothing in this list."];
+      if (auto.running) return ["Checking now. Related domains and addresses appear here when the check ends."];
+      if (!auto.seeds && seeds.length) return [seedName ? `${seedName} is turned off, so it is not checked by itself. Turn it on, or use “Check again”.` : "Every seed is turned off. Turn one on and scan it: related domains and addresses are proposed here after the scan.", ["Go to Seeds", "#attacksurface?tab=seeds"]];
+      if (!auto.seeds) return ["No seeds yet. Add a seed and scan it: related domains and addresses are proposed here after the scan.", ["Go to Seeds", "#attacksurface?tab=seeds"]];
+      if (!auto.scanned) return [`${seedName || "No seed"} has ${seedName ? "not " : ""}been scanned yet. Related domains and addresses are proposed here after the first scan.`, ["Go to Seeds", "#attacksurface?tab=seeds"]];
+      if (!auto.checked) return ["Not checked yet. This runs by itself after the next scan, or use “Check again” now."];
+      if (st.kind) return [`No ${st.kind === "ip" ? "IP addresses" : "domains"} waiting for review.`];
+      return [`Nothing waiting for review. ${seedName ? `${seedName} was` : `${fmt(auto.checked)} scanned seed${auto.checked === 1 ? " was" : "s were"}`} checked and no new related domain or address was found.`];
+    };
     const pill = (c) => { const k = CONF[c.confidence] || CONF.low; return `<span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium tnum" style="background:${k[0]};color:${k[1]}">${c.score}<span class="capitalize">· ${esc(c.confidence)}</span></span>`; };
     const reasonList = (c) => (c.reasons || []).map((r) => `<li class="flex items-start gap-2 py-1"><span class="text-muted mt-0.5">${ph(PIVOT_ICON[r.pivot] || "dot", "text-[13px]")}</span>
         <span class="min-w-0"><span class="font-medium text-[#17181c]">${esc(r.label)}</span> <span class="text-[11.5px] text-muted tnum">+${Math.round(r.weight * 100)}</span><br><span class="text-[12.5px] text-[#3c4048]">${esc(r.detail)}</span></span></li>`).join("");
     const actions = (c) => c.status === "pending"
-      ? `<div class="flex items-center gap-1.5 justify-end flex-wrap">
+      ? `<div class="flex items-center gap-1.5 justify-end whitespace-nowrap">
           <button data-at-own="${c.id}" class="h-8 px-3 rounded-md text-[12.5px] font-medium text-white inline-flex items-center gap-1.5" style="background:#2b4bf2">${ph("seal-check", "text-[13px]")}Owned</button>
           <button data-at-set="third-party" data-id="${c.id}" class="btn btn-ghost h-8 px-2.5 text-[12.5px]">Third-party</button>
           <button data-at-set="out-of-scope" data-id="${c.id}" class="btn btn-ghost h-8 px-2.5 text-[12.5px]">Out of scope</button></div>`
@@ -82,34 +97,33 @@
     const rows = (q.rows || []).map((c) => {
       const open = st.open.has(c.id);
       return `<tr class="border-b border-border/50 align-top">
-        <td class="pl-5 pr-2 py-3"><button data-at-toggle="${c.id}" class="text-left"><span class="font-mono text-[13px] text-[#17181c]">${esc(c.value)}</span>
-          <span class="block text-[11.5px] text-muted mt-0.5">${(c.reasons || []).length} reason${(c.reasons || []).length === 1 ? "" : "s"} · ${open ? "hide" : "show"}</span></button>
-          ${open ? `<ul class="mt-2 max-w-[640px]">${reasonList(c)}</ul>` : ""}</td>
-        <td class="px-2 py-3 text-fg2 capitalize">${c.kind === "ip" ? "IP address" : "Domain"}</td>
-        <td class="px-2 py-3 font-mono text-[12.5px] text-fg2">${esc(c.seed_value || "#" + c.seed_id)}</td>
-        <td class="px-2 py-3">${pill(c)}</td>
-        <td class="px-2 py-3 text-fg2">${(c.reasons || []).slice(0, 3).map((r) => `<span class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] bg-[#eef1f6] text-[#3c4048] mr-1 mb-1">${esc(r.label)}</span>`).join("")}</td>
-        <td class="px-2 py-3 text-fg2 whitespace-nowrap">${dshort(c.last_seen)}</td>
-        <td class="pl-2 pr-5 py-3">${actions(c)}</td></tr>`;
+        <td class="pl-5 pr-2 py-2"><button data-at-toggle="${c.id}" class="text-left"><span class="font-mono text-[13px] text-[#17181c]">${esc(c.value)}</span>
+          <span class="block text-[11.5px] text-muted mt-0.5" title="Last proposed ${esc(dshort(c.last_seen))}">${(c.reasons || []).length} reason${(c.reasons || []).length === 1 ? "" : "s"} · ${open ? "hide" : "show"}</span></button>
+          ${open ? `<ul class="mt-2 whitespace-normal" style="max-width:230px">${reasonList(c)}</ul>` : ""}</td>
+        <td class="px-2 py-2 text-fg2 capitalize">${c.kind === "ip" ? "IP address" : "Domain"}</td>
+        <td class="px-2 py-2 font-mono text-[12.5px] text-fg2">${esc(c.seed_value || "#" + c.seed_id)}</td>
+        <td class="px-2 py-2">${pill(c)}</td>
+        <td class="px-2 py-2 text-fg2">${[...new Set((c.reasons || []).map((r) => r.label))].slice(0, 3).map((label) => `<span class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] bg-[#eef1f6] text-[#3c4048] mr-1 mb-1">${esc(label)}</span>`).join("")}</td>
+        <td class="pl-2 pr-5 py-2">${actions(c)}</td></tr>`;
     }).join("");
     const tabs = ["pending", "owned", "third-party", "out-of-scope", "all"].map((k) => {
       const n = k === "all" ? Object.values(counts).reduce((a, b) => a + b, 0) : counts[k] || 0;
       return `<button data-at-tab="${k}" class="r7tab !text-[13.5px] !px-1 shrink-0 ${st.status === k ? "on" : ""}">${STATUS_LABEL[k]} <span class="tnum text-muted">${n}</span></button>`;
     }).join("");
     v.innerHTML = `<div class="space-y-4 anim">
-      <div class="card p-5"><div class="flex items-start gap-3 flex-wrap">
-        <div class="min-w-0 flex-1"><div class="text-[17px] font-semibold text-[#17181c]">Attribution review</div>
-          <p class="text-[13px] text-muted mt-1 max-w-[95ch]">Assets that probably belong to the same organisation as a seed, proposed from its certificates (SANs and organisation), registrant data, shared self-managed name and mail servers, reverse DNS, favicon hash and DNS resolution. Nothing here is scanned. Accepting a candidate as owned adds it as a seed only when you choose “Add as seed”, and that seed has no repeat schedule.</p></div>
+      <div class="card px-5 pt-4 pb-5"><div class="flex items-start gap-3 flex-wrap">
+        <div class="min-w-0 flex-1">
+          <p class="text-[13px] text-muted max-w-[95ch]">Assets that probably belong to the same organisation as a seed, found through its certificates, registrant data, name and mail servers, reverse DNS, favicon and DNS. You decide on each one: nothing is accepted, added as a seed or scanned by itself.</p>
+          <p id="at-auto" class="text-[12.5px] text-muted mt-1.5">${autoLine}</p></div>
         <div class="flex items-center gap-2 flex-wrap">
           <select id="at-seed" class="h-9 rounded-lg border border-border bg-white px-2.5 text-[13px]"><option value="">All seeds</option>${seeds.map((s) => `<option value="${s.id}" ${String(st.seed) === String(s.id) ? "selected" : ""}>${esc(s.value)}</option>`).join("")}</select>
           <select id="at-kind" class="h-9 rounded-lg border border-border bg-white px-2.5 text-[13px]"><option value="">Domains and IPs</option><option value="domain" ${st.kind === "domain" ? "selected" : ""}>Domains</option><option value="ip" ${st.kind === "ip" ? "selected" : ""}>IP addresses</option></select>
-          <label class="inline-flex items-center gap-1.5 text-[12.5px] text-fg2" title="Also ask the RDAP registry and reverse DNS. These lookups are passive and send nothing to the candidate's own servers."><input id="at-lookup" type="checkbox"/>Registry lookups</label>
-          <button id="at-run" class="h-9 px-4 rounded-md text-[13.5px] font-medium text-white inline-flex items-center gap-2" style="background:#2b4bf2">${ph("magnifying-glass-plus", "text-[14px]")}Find candidates</button></div></div>
-        <div class="flex gap-6 mt-4 -mb-5 border-t border-border/60 pt-2 overflow-x-auto">${tabs}</div></div>
+          <button id="at-run" ${auto.running ? "disabled" : ""} class="btn btn-ghost h-9 px-3 text-[12.5px] inline-flex items-center gap-1.5 disabled:opacity-60" title="Check ${seedName ? esc(seedName) : "every enabled seed"} now. Also asks the domain registry and reverse DNS; nothing is sent to the candidates themselves.">${ph("arrows-clockwise", "text-[13px]")}${auto.running ? "Checking…" : "Check again"}</button></div></div>
+        <div class="flex gap-6 mt-3 -mb-5 border-t border-border/60 pt-2 overflow-x-auto">${tabs}</div></div>
       <div class="card !p-0 overflow-x-auto"><table class="w-full text-[13px]"><thead><tr class="text-left text-[12px] text-muted border-b border-border">
         <th class="pl-5 pr-2 py-2.5 font-medium">Candidate</th><th class="px-2 py-2.5 font-medium">Type</th><th class="px-2 py-2.5 font-medium">Related seed</th>
-        <th class="px-2 py-2.5 font-medium">Confidence</th><th class="px-2 py-2.5 font-medium">Top reasons</th><th class="px-2 py-2.5 font-medium">Last proposed</th><th class="pl-2 pr-5 py-2.5"></th></tr></thead>
-        <tbody>${rows || emptyRow(7, st.status === "pending" ? "No candidates waiting. Run “Find candidates” after a seed has been scanned." : "Nothing in this list.")}</tbody></table></div></div>`;
+        <th class="px-2 py-2.5 font-medium">Confidence</th><th class="px-2 py-2.5 font-medium">Top reasons</th><th class="pl-2 pr-5 py-2.5"></th></tr></thead>
+        <tbody>${rows || emptyRow(6, ...emptyMsg())}</tbody></table></div></div>`;
 
     const reload = () => attributionView(v);
     $("#at-seed", v).onchange = (e) => { st.seed = e.target.value; reload(); };
@@ -119,8 +133,8 @@
     $("#at-run", v).onclick = async (e) => {
       const btn = e.currentTarget; btn.disabled = true;
       try {
-        const r = await api("/attribution/run", { method: "POST", body: { seed_id: st.seed ? Number(st.seed) : undefined, lookup: $("#at-lookup", v).checked } });
-        toast(`${fmt(r.proposed)} candidates from ${fmt(r.seeds)} seed${r.seeds === 1 ? "" : "s"} (${fmt(r.new)} new)`);
+        const r = await api("/attribution/run", { method: "POST", body: { seed_id: st.seed ? Number(st.seed) : undefined, lookup: true, background: true } });
+        toast(r.queued ? `Checking ${fmt(r.queued)} seed${r.queued === 1 ? "" : "s"}` : "No enabled seed to check", !r.queued);
       } catch (x) { toast(x.message, true); }
       reload();
     };
@@ -131,6 +145,16 @@
       } catch (x) { toast(x.message, true); }
       reload();
     };
+    // while a check runs, look again every few seconds; the list is redrawn once, when the check has ended
+    clearTimeout(st.timer);
+    const poll = async () => {
+      if (viewStale(v) || !v.querySelector("#at-auto")) return;
+      const now = await api(`/attribution/candidates?limit=1${st.seed ? "&seed_id=" + st.seed : ""}`).catch(() => null);
+      if (viewStale(v) || !v.querySelector("#at-auto")) return;
+      if (now && !(now.auto || {}).running) return reload();
+      st.timer = setTimeout(poll, 3000);
+    };
+    if (auto.running) st.timer = setTimeout(poll, 1500);
     const find = (id) => (q.rows || []).find((c) => String(c.id) === String(id)) || {};
     v.querySelectorAll("[data-at-own]").forEach((b) => b.onclick = () => decide(b.dataset.atOwn, "owned", false));
     v.querySelectorAll("[data-at-seed]").forEach((b) => b.onclick = async () => {

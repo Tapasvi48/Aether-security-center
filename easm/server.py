@@ -129,7 +129,8 @@ def _startup():
                                      # re-assess what depends on code / settings, not on a scan: confidence of every
                                      # finding, its priority, and why each asset is attributed to the organisation
                                      _quiet(confidence.refresh), _quiet(priority.refresh),
-                                     _quiet(lambda: attribution.refresh_hosts(record_changes=False))), daemon=True,
+                                     _quiet(lambda: attribution.refresh_hosts(record_changes=False)),
+                                     _quiet(attribution.catch_up)), daemon=True,
                      name="findings-upkeep").start()
 
 
@@ -1151,7 +1152,7 @@ def del_target(tid: int):
             c.execute(f"DELETE FROM {t} WHERE target_id=?", (tid,))
         except sqlite3.OperationalError:
             pass
-    for t in ("attribution_candidates",):
+    for t in ("attribution_candidates", "attribution_runs"):
         try:
             c.execute(f"DELETE FROM {t} WHERE seed_id=?", (tid,))
         except sqlite3.OperationalError:
@@ -1862,7 +1863,7 @@ def delete_scan_data(request: Request, confirm: str = "", keep_targets: bool = T
     tables = ("scan_artifacts", "scan_engine_failures", "scans", "changes", "alert_delivery", "alerts",
               "hosts", "ports", "vulns", "web", "page_shots", "subdomains", "dns_records", "takeovers",
               "identities", "leaked_creds", "pentest_campaigns", "threat_intel", "remediation",
-              "bbot_events", "attribution_candidates", "remote_jobs")
+              "bbot_events", "attribution_candidates", "attribution_runs", "remote_jobs")
     deleted = {}
     for t in tables:
         try:
