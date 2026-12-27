@@ -180,10 +180,16 @@ class RisksApiTests(unittest.TestCase):
         self.c.commit()
         d = self.get("/api/easm/risks")
         rows = self.byk(d)
-        self.assertEqual(rows["f:CVE-2024-6387"]["new"], 1)   # seed 2 had its first scan only: nothing there is new
+        self.assertEqual(rows["f:CVE-2024-6387"]["new"], 2)
         self.assertEqual(rows["svc:rdp"]["new"], 1)
         self.assertEqual(d["since"], self.scan_start)
         self.assertEqual({x["key"] for x in self.get("/api/easm/risks", new="1")["rows"]}, {"f:CVE-2024-6387", "svc:rdp"})
+
+    def test_nothing_is_new_on_a_first_scan(self):
+        # seed 2 was scanned once, 10 days ago, for a minute: what that scan found is not new
+        self.vuln("198.18.2.1", 443, "CVE-2024-6387", first=_iso(-10), tid=2)
+        self.c.commit()
+        self.assertEqual(self.byk(self.get("/api/easm/risks"))["f:CVE-2024-6387"]["new"], 0)
 
     def test_service_exposures_from_ports(self):
         self.port("198.18.1.1", 3389, "ms-wbt-server")
