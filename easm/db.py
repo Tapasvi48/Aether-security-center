@@ -495,6 +495,7 @@ DEFAULT_SETTINGS = {
     "cdn_skip_full_sweep": "1",            # CDN-check IPs before the sweep; CDN / shared-edge IPs get the top-port sweep only
     # ---- scale (large ranges) ----
     "passive_max_ips": "8192",             # above this scope size the passive per-IP phase is skipped (it cannot do lakhs)
+    "passive_name_ips_max": "512",         # a domain seed: most addresses of its names (apex + sub-domains) looked up in the internet databases
     "max_scope": "16777216",               # largest scope (addresses) a single target may hold (default /8 = 16.7M)
     "screenshot_cap": "60",                # most web screenshots to capture per scan (keeps big scans bounded)
     "page_shots_per_host": "8",            # extra screenshots of crawled pages per web host (0 = service landing page only)

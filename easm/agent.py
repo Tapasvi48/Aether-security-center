@@ -355,7 +355,11 @@ def _collect(tid, sid, with_media=True):
     ports = db.rows("""SELECT ip, port, proto, service, product, version, extrainfo, tls, http, source, service_hint, check_note
                        FROM ports WHERE last_scan_id=? AND (state IN ('open','unverified','claimed')
                                                             OR COALESCE(check_note,'')<>'')""", (sid,))
-    ips = sorted({h["ip"] for h in hosts} | {p["ip"] for p in ports})
+    vulns = db.rows("""SELECT ip, port, vuln_id, name, severity, cvss, source, info, category, kev, epss, remediation
+                         FROM vulns WHERE last_scan_id=? AND status IN ('open','in-progress')""", (sid,))
+    # a host known only from the internet databases (a domain's name address, stored not live) has no host row here:
+    # its InternetDB / reputation record rides along with its ports and findings
+    ips = sorted({h["ip"] for h in hosts} | {p["ip"] for p in ports} | {v["ip"] for v in vulns})
     intel_rows = []
     for i in range(0, len(ips), 500):
         chunk = ips[i:i + 500]
@@ -367,8 +371,7 @@ def _collect(tid, sid, with_media=True):
         # 'claimed' rides along too: the console derives a port's state from its source, and dropping the passive
         # claims here made a remote scan store fewer ports than the same scan run locally.
         "ports": ports,
-        "vulns": db.rows("""SELECT ip, port, vuln_id, name, severity, cvss, source, info, category, kev, epss, remediation
-                              FROM vulns WHERE last_scan_id=? AND status IN ('open','in-progress')""", (sid,)),
+        "vulns": vulns,
         "web": web,
         "subdomains": db.rows("SELECT host, ips, source FROM subdomains WHERE target_id=?", (tid,)),
         "dns_records": db.rows("SELECT host, type, value FROM dns_records WHERE target_id=?", (tid,)),
@@ -468,6 +471,10 @@ def run_job(base, node_id, token, job):
     phases = {"passive"} if mode == "passive" else ({"passive", "fast"} if mode == "fast" else {"passive", "fast", "active"})
     payload.update({
         "asset_ips": job.get("asset_ips") or [],
+        # addresses of the domain's names that only the internet databases were asked about (never swept), and the
+        # addresses the scan did sweep: the console must not close ports or count a host miss on the former
+        "passive_only_ips": list((local or {}).get("_passive_only_ips") or ()),
+        "scope_ips": list((local or {}).get("_scope_ips") or ()),
         "ran_engines": ran,
         "close_vulns": (mode in ("nessus", "openvas") or ("active" in phases and "nmap" in ran)),
         "close_ports": bool({"nmap", "masscan", "naabu"} & set(ran) and mode != "passive"),

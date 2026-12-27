@@ -4249,7 +4249,7 @@ _NUM_SETTINGS = {
     "nuclei_web_timeout": (30, 3600), "nuclei_net_timeout": (15, 3600), "nuclei_parallel": (1, 16),
     "testssl_timeout": (20, 1800), "katana_timeout": (15, 1800), "udp_host_timeout": (15, 3600),
     "nuclei_crawled_urls": (0, 1), "nuclei_system_resolvers": (0, 1),
-    "passive_max_ips": (0, 1048576), "max_scope": (1, 16777216), "screenshot_cap": (0, 10000),
+    "passive_max_ips": (0, 1048576), "passive_name_ips_max": (0, 65536), "max_scope": (1, 16777216), "screenshot_cap": (0, 10000),
     "page_shots_per_host": (0, 100), "max_concurrent_scans": (1, 16), "nvd_max_lookups": (0, 1000),
     "port_close_misses": (1, 10), "max_tool_procs": (1, 64), "mirror_pages_per_host": (0, 2000),
     "siem_push_minutes": (0, 1440), "export_hours": (1, 720), "export_keep": (1, 365), "report_hours": (1, 720),
