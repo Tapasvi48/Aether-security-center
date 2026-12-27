@@ -6,7 +6,7 @@ GET /api/easm/host/{ip}/detail
                   here and certificate names seen on it
     certificates  one record per TLS endpoint (ports.tls, web.tls where the port has none), parsed by the same
                   ui_certweb.cert_from the Certificates page uses, with the number of other hosts serving it
-    related       hosts sharing a certificate (same serial), the same /24, the same ASN and the same seed: a count
+    related       hosts serving the same certificate, the same /24, the same ASN and the same seed: a count
                   and the riskiest few of each
     history       a logbook: the change feed for this address plus what the stored rows prove (host, port, finding
                   and web service first seen, ports last seen before they closed, certificate expiry, scans)
@@ -24,7 +24,7 @@ import json
 from fastapi import APIRouter, HTTPException, Request
 
 from . import db, evidence, firstscan, vulnview
-from .ui_certweb import cert_from
+from .ui_certweb import _load_certs, cert_from, same_id
 
 router = APIRouter()
 
@@ -87,39 +87,37 @@ def _certificates(ip, ports, web):
             c.update(source="web", transport="tcp", service=w.get("scheme") or "https", state="open",
                      first_seen=w.get("first_seen"), last_seen=w.get("last_seen"))
             certs.append(c)
+    for c in certs:
+        c["same"] = same_id(c)
     return certs
 
 
 def _shared_cert_hosts(ip, certs):
-    """Other endpoints serving a certificate with the same serial (a certificate deployed on several hosts)."""
-    serials = sorted({c["serial"] for c in certs if c.get("serial") and c["serial"] != "—"})
-    if not serials:
-        return []
-    marks = ",".join("?" * len(serials))
-    hits = db.rows(f"""SELECT x.ip, x.port, x.serial, h.hostname, h.risk FROM (
-                         SELECT ip, port, json_extract(tls, '$.serial') serial FROM ports
-                          WHERE tls IS NOT NULL AND tls<>'' AND json_valid(tls) AND ip<>?
-                         UNION
-                         SELECT ip, port, json_extract(tls, '$.serial') serial FROM web
-                          WHERE tls IS NOT NULL AND tls<>'' AND json_valid(tls) AND ip<>?) x
-                       LEFT JOIN hosts h ON h.ip=x.ip
-                       WHERE x.serial IN ({marks})
-                       ORDER BY COALESCE(h.risk,0) DESC, x.ip, x.port""", (ip, ip, *serials))
+    """Other hosts serving the same certificate, by the rule of the Certificates page (ui_certweb.same_id)."""
+    mine = {c["same"] for c in certs if c.get("same")}
     groups = {}
-    for r in hits:
-        g = groups.setdefault(str(r["serial"]), {})
-        g.setdefault(r["ip"], {"ip": r["ip"], "hostname": r.get("hostname") or "", "risk": r.get("risk") or 0, "ports": []})
-        if r["port"] not in g[r["ip"]]["ports"]:
-            g[r["ip"]]["ports"].append(r["port"])
+    if mine:
+        for o in _load_certs()[0]:
+            if o["same"] in mine and o["ip"] != ip:
+                g = groups.setdefault(o["same"], {})
+                g.setdefault(o["ip"], {"ip": o["ip"], "hostname": o["hostname"], "risk": 0, "ports": []})
+                if o["port"] not in g[o["ip"]]["ports"]:
+                    g[o["ip"]]["ports"].append(o["port"])
+    ips = sorted({x for g in groups.values() for x in g})
+    risk = {}
+    for i in range(0, len(ips), 500):
+        part = ips[i:i + 500]
+        risk.update({r["ip"]: r["risk"] or 0 for r in db.rows(f"SELECT ip, risk FROM hosts WHERE ip IN ({','.join('?' * len(part))})", part)})
     out = []
     for c in certs:
-        s = c.get("serial")
-        if not s or s == "—" or s not in groups or any(o["serial"] == s for o in out):
+        s = c.get("same")
+        c["shared"] = len(groups.get(s, {}))
+        if not c["shared"] or any(o["serial"] == s for o in out):
             continue
-        hosts = list(groups[s].values())
+        for h in groups[s].values():
+            h["risk"] = risk.get(h["ip"], 0)
+        hosts = sorted(groups[s].values(), key=lambda h: (-h["risk"], h["ip"]))
         out.append({"serial": s, "cn": c.get("cn"), "issuer": c.get("issuer"), "count": len(hosts), "hosts": hosts[:_RELATED_SAMPLE]})
-    for c in certs:
-        c["shared"] = len(groups.get(str(c.get("serial")), {}))
     return out
 
 

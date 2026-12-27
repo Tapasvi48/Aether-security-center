@@ -333,7 +333,7 @@
     const certs = d.certificates || [];
     if (!certs.length) return `<div class="card anim">${emptyRow("No TLS certificate was read on this address.", "certificate")}</div>`;
     const shared = Object.fromEntries((d.related.certificate || []).map((g) => [g.serial, g]));
-    return `<div class="grid lg:grid-cols-2 gap-4 anim">${certs.map((c) => { const g = shared[c.serial];
+    return `<div class="grid lg:grid-cols-2 gap-4 anim">${certs.map((c) => { const g = shared[c.same];
       return `<section class="card overflow-hidden">
         <div class="px-4 py-3 border-b border-border flex items-start gap-3">
           <span class="size-9 rounded-lg grid place-items-center shrink-0 ${c.days != null && c.days < 7 ? "bg-crit/10 text-crit" : c.self_signed ? "bg-warn/10 text-warn" : "bg-accent/10 text-accent"}">${ph("certificate", "text-[18px]")}</span>
@@ -442,11 +442,11 @@
     const sub = (n, shown, href, label) => n > shown ? `<a href="${href}" class="text-accent text-[12px] font-medium hover:underline whitespace-nowrap">${esc(label)} ${fmt(n)}</a>` : (n ? `<a href="${href}" class="text-accent text-[12px] font-medium hover:underline">Open list</a>` : "");
     const certBlock = (r.certificate || []).length ? (r.certificate || []).map((g) => `<div class="border-b border-border last:border-0">
         <div class="px-4 py-2 bg-surface2/50 flex flex-wrap items-center gap-2 text-[12px]">${ph("certificate", "text-[13px] text-accent")}<span class="font-mono font-medium">${esc(g.cn || "")}</span><span class="text-muted">${esc(g.issuer || "")}</span>
-          <a href="#certificates?serial=${enc(g.serial)}" class="ml-auto font-mono text-[11px] text-muted hover:text-accent" title="Serial ${esc(g.serial)}">serial ${esc(shorten(g.serial, 18))}</a><span class="tnum text-[11.5px] font-semibold">${g.count} host${g.count === 1 ? "" : "s"}</span></div>
+          <a href="#certificates?serial=${enc(g.serial)}" class="ml-auto text-[11.5px] text-accent hover:underline">Open certificate</a><span class="tnum text-[11.5px] font-semibold">${g.count} host${g.count === 1 ? "" : "s"}</span></div>
         ${hostList(g.hosts, (x) => x.ports && x.ports.length ? ` <span class="font-mono">:${x.ports.join(", :")}</span>` : "")}</div>`).join("")
       : emptyRow("No certificate on this address is served by any other host.", "certificate");
     return `<div class="grid lg:grid-cols-2 gap-4 anim">
-      ${card("Share a certificate", certBlock, { icon: "share-network", count: (r.certificate || []).reduce((a, g) => a + g.count, 0), right: `<span class="text-[11.5px] text-muted">same serial number</span>` })}
+      ${card("Share a certificate", certBlock, { icon: "share-network", count: (r.certificate || []).reduce((a, g) => a + g.count, 0), right: `<span class="text-[11.5px] text-muted">same certificate on another host</span>` })}
       ${card(`Your assets in the same /24 <span class="font-mono text-muted font-normal">${esc(r.subnet.cidr || "")}</span>`, hostList(r.subnet.hosts), { icon: "tree-structure", count: r.subnet.count, right: r.subnet.cidr ? sub(r.subnet.count, r.subnet.hosts.length, `#qips?cidr=${enc(r.subnet.cidr)}`, "View all") : "" })}
       ${card(`Your assets in the same ASN <span class="font-mono text-muted font-normal">${esc(r.asn.asn || "")}</span>`, hostList(r.asn.hosts), { icon: "buildings", count: r.asn.count, right: r.asn.asn ? sub(r.asn.count, r.asn.hosts.length, `#qips?asn=${enc(r.asn.asn)}`, "View all") : "" })}
       ${card(`Same seed <span class="text-muted font-normal">${esc(r.seed.label || r.seed.value || "")}</span>`, hostList(r.seed.hosts), { icon: "plant", count: r.seed.count, right: r.seed.id ? sub(r.seed.count, r.seed.hosts.length, `#qips?target=${enc(r.seed.id)}`, "View all") : "" })}

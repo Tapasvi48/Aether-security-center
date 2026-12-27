@@ -3,7 +3,7 @@
 GET /api/easm/certificates      every certificate the scans read (ports.tls, plus web.tls where the port has none),
                                 paged / sorted / searched on the server, with summary buckets for the whole scope:
                                 expiry (expired, <7d, <30d, <90d, later, unknown), self-signed, wildcard, weak
-                                protocol, grade, issuer and certificates shared by several endpoints (same serial).
+                                protocol, grade, issuer and certificates shared by several endpoints (same_id).
 GET /api/easm/web/summary       web services at a glance: status codes, missing security headers, TLS grades, top
                                 technologies, top page titles (admin / login panels), plain-HTTP services.
 GET /api/easm/web/exposure      the web services behind any of those numbers (filtered list for the drill-down).
@@ -188,6 +188,18 @@ def cert_from(raw, ip, port, now=None):
     }
 
 
+def same_id(c):
+    """What marks one certificate served in several places: its serial, or (the scanners record none) a hash of issuer,
+    name, expiry second and key. "" when too little is known to say."""
+    if c["serial"] != "—":
+        return c["serial"]
+    who = c["issuer_raw"].lower()
+    if c["subject_known"] and who and len(str(c["expires"] or "")) > 10:
+        ident = "|".join([who, c["cn"].lower(), str(c["expires"]), c["ksize"]])
+        return "same-" + hashlib.sha256(ident.encode()).hexdigest()[:12]
+    return ""
+
+
 def _load_certs(ips=None):
     """Every certificate in scope: open TLS ports, plus web rows that carry TLS for a port without it."""
     where_ip, prm = "", []
@@ -216,14 +228,9 @@ def _load_certs(ips=None):
     # without one the same issuer, name, expiry second and key stand in for it.
     groups = {}
     for c in out:
-        who = c["issuer_raw"].lower()
-        if c["serial"] != "—":
-            c["same"] = c["serial"]
-            groups.setdefault((who, c["serial"].lower()), []).append(c)
-        elif c["subject_known"] and who and len(str(c["expires"] or "")) > 10:
-            ident = "|".join([who, c["cn"].lower(), str(c["expires"]), c["ksize"]])
-            c["same"] = "same-" + hashlib.sha256(ident.encode()).hexdigest()[:12]
-            groups.setdefault((who, c["same"]), []).append(c)
+        c["same"] = same_id(c)
+        if c["same"]:
+            groups.setdefault((c["issuer_raw"].lower(), c["same"].lower()), []).append(c)
     for g in groups.values():
         for c in g:
             c["shared_n"] = len(g)
