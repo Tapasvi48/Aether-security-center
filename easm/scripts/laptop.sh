@@ -36,3 +36,4 @@ echo
 echo "Console: http://127.0.0.1:8770"
 docker logs aether-easm 2>&1 | grep -A1 "One-time password" | tail -2 || true
 echo "Sync to the VM console: Administration → Central console sync (URL, scanner id, token, CA)."
+echo "Read-only mirror on an air-gapped VM: EASM_MIRROR_URL / EASM_MIRROR_TOKEN in easm/.env, see easm/docs/vm-mirror.md."

@@ -32,3 +32,4 @@ if (-not $ok) { throw "the console did not answer; see: docker logs aether-easm"
 Write-Host "Console: http://127.0.0.1:8770"
 docker logs aether-easm 2>&1 | Select-String -Context 0,1 "One-time password" | Select-Object -Last 1 | ForEach-Object { $_.ToString() }
 Write-Host "Sync to the VM console: Administration -> Central console sync (URL, scanner id, token, CA)."
+Write-Host "Read-only mirror on an air-gapped VM: EASM_MIRROR_URL / EASM_MIRROR_TOKEN in easm\.env, see easm\docs\vm-mirror.md."

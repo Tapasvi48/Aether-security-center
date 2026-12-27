@@ -36,6 +36,7 @@ async function authBoot(start) {
   addAdminPages();
   await start();   // resolves once the shell is on the page: the user menu is drawn into it
   paintUserMenu();
+  paintMirrorBanner();
   installRoleGuard();
 }
 
@@ -202,6 +203,18 @@ function paintUserMenu() {
     if (it.dataset.um === "pw") openPasswordDialog(); else if (it.dataset.um === "out") signOut(); };
 }
 
+/* ------------------------------------------------------------------ the VM mirror (EASM_ROLE=mirror): read-only */
+function paintMirrorBanner() {
+  const m = AUTH.user && AUTH.user.mirror; if (!m) return;
+  document.body.dataset.mirror = "1";
+  const host = document.querySelector("#main > div"); if (!host || document.getElementById("mirror-banner")) return;
+  const when = m.last_snapshot_at ? `${rel(m.last_snapshot_at)} (${new Date(tsDate(m.last_snapshot_at)).toLocaleString()})` : "no snapshot received yet";
+  host.prepend(el(`<div id="mirror-banner" class="mb-4 rounded-xl border border-[#c9dcff] bg-[#f3f7ff] px-4 py-2.5 flex flex-wrap items-center gap-2 text-[13px] text-fg2">
+    ${ph("copy-simple", "text-[16px] text-[#2f6bed]")}<span><b>Mirror of ${esc(m.source || "the laptop console")}</b> · last updated ${esc(when)}</span>
+    <span class="text-muted">Read-only: scans, seeds and triage change on the laptop.</span>
+    ${AUTH.user.role === "admin" ? `<a href="#sync" class="ml-auto text-accent hover:underline text-[12.5px]">Mirror status</a>` : ""}</div>`));
+}
+
 /* ------------------------------------------------------------------ role-aware controls (convenience only) */
 const ADMIN_ROUTES = new Set(["settings", "connectors", "importfeeds"]);
 const WRITE_VERB = /^(scan|rescan|re-scan|run|start|stop|cancel scan|delete|remove|save|add|new|create|accept|ack|acknowledge|close (alert|event|finding|with|all)|reopen|re-open|resolve|import|upload|retry|test|mark|assign|apply|bulk|edit|claim|dismiss|launch|deep scan|full scan|set |change|tag|untag|discard|enable|disable|connect|configure|validate|confirm|verify|update|reset|restore|clear all)/i;
@@ -209,9 +222,12 @@ function roDisable(b, why) {
   if (b.dataset.roGuard) return;
   b.dataset.roGuard = "1"; b.disabled = true; b.setAttribute("aria-disabled", "true"); b.classList.add("ro-guard"); b.title = why;
 }
+const MIRROR_OWN_ROUTES = new Set(["users", "sso", "audit", "sync"]);   // what the VM mirror still changes itself
 function applyRoleGuard() {
-  const role = AUTH.user?.role; if (!role || role === "admin") return;
-  const why = `Read-only for the ${role} role`;
+  const mirrored = !!(AUTH.user && AUTH.user.mirror);
+  if (mirrored && MIRROR_OWN_ROUTES.has(state.route)) return;
+  const role = mirrored ? "viewer" : AUTH.user?.role; if (!role || role === "admin") return;
+  const why = mirrored ? "Read-only mirror: make this change on the laptop console" : `Read-only for the ${role} role`;
   const label = (b) => ((b.textContent || "").trim() || b.getAttribute("aria-label") || b.title || "").replace(/\s+/g, " ");
   document.querySelectorAll("[data-seed-del]").forEach((b) => roDisable(b, "Only an admin can delete a seed"));
   const view = document.getElementById("view");
@@ -223,10 +239,10 @@ function applyRoleGuard() {
   if (role !== "viewer") return;
   const rb = document.getElementById("rescan-btn"); if (rb) roDisable(rb, why);
   document.querySelectorAll("#view button, .easm-drawer button, .evdrawer button, .assetpage button, #qs-bulk button, .qs-menu-pop button, [role=dialog] button[type=submit]")
-    .forEach((b) => { if (b.closest("#um-pop")) return; if (WRITE_VERB.test(label(b)) || b.matches("[data-seed-scan],[type=submit]")) roDisable(b, why); });
+    .forEach((b) => { if (b.closest("#um-pop") || b.closest('[role=dialog][aria-label="Change your password"]')) return; if (WRITE_VERB.test(label(b)) || b.matches("[data-seed-scan],[type=submit]")) roDisable(b, why); });
 }
 function installRoleGuard() {
-  if (!AUTH.user || AUTH.user.role === "admin") return;
+  if (!AUTH.user || (AUTH.user.role === "admin" && !AUTH.user.mirror)) return;
   document.head.append(el(`<style>.ro-guard{opacity:.45!important;cursor:not-allowed!important;pointer-events:auto}</style>`));
   let queued = false;
   new MutationObserver(() => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; applyRoleGuard(); }); })

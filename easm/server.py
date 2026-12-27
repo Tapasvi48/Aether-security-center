@@ -30,7 +30,11 @@ from . import attribution, auth, confidence, db, evidence, firstscan, integratio
 # findings counted as confirmed: measured by an active engine. Passive-only claims stay visible but out of counts/scores.
 CONF = evidence.counted_sql("source", with_likely=True)
 from .cache import cached_call
-from . import gzipbody, nettrust, sync, ui_certweb
+from . import gzipbody, mirror, nettrust, sync, ui_certweb
+
+# the VM mirror (EASM_ROLE=mirror) shows the laptop's pushed state and nothing reaches out from it (easm/mirror.py)
+if mirror.is_mirror():
+    os.environ["EASM_OFFLINE"] = "1"
 from . import identities as identities_mod
 
 # a console behind a TLS-inspecting proxy (Zscaler …) trusts its root CA for intel feeds and local scans:
@@ -82,6 +86,7 @@ async def _api_token(request, call_next):
 
 
 app.include_router(auth.router)
+app.include_router(mirror.router)   # laptop -> VM state mirror: push settings / status here, the snapshot receiver on the VM
 # single sign-on (OpenID Connect: Entra ID / Azure AD, Okta, Keycloak) — the login page asks it whether to offer the door
 app.include_router(sso.router)
 app.include_router(ui_certweb.router)   # certificates + web exposure views (read-only)
@@ -108,6 +113,19 @@ async def _static_no_cache(request: Request, call_next):
 
 @app.on_event("startup")
 def _startup():
+    if mirror.is_mirror():
+        # the VM mirror: the UI and the read APIs over the laptop's last pushed state. No scheduler, no scans, no tool
+        # probes, no upkeep that rewrites rows, no outside lookups. A scan the laptop was running stays as the laptop
+        # shows it (recover=False), and only sign-in, users and the mirror token are this console's own.
+        db.init_db(recover=False)
+        auth.bootstrap()
+        auth.prune_audit()
+        mirror.AFTER_SWAP.append(lambda: _OV_CACHE.update({"at": 0.0, "data": None}))
+        st = mirror.vm_state()
+        print(f"[easm] read-only mirror: last snapshot {st.get('last_snapshot_at') or 'none yet'}; "
+              f"mirror token {'set (' + mirror.token_source() + ')' if mirror.token_source() else 'NOT set: EASM_MIRROR_TOKEN or python -m easm.mirror --new-token'}",
+              flush=True)
+        return
     db.init_db()
     threading.Thread(target=identities_mod.backfill, daemon=True, name="identity-backfill").start()
     policy.ensure_default_profile()   # first run: the one saved profile ("Custom") the profile builder starts from
@@ -124,6 +142,9 @@ def _startup():
     # Administration → Central console sync, or EASM_SYNC_*). The loop idles until then.
     sync.ensure()
     sync.start()
+    # and/or pushes its whole state to a read-only mirror on the VM (easm/mirror.py: EASM_MIRROR_URL / _TOKEN or the
+    # same page). The loop idles until that is set up.
+    mirror.start()
     # probe the installed tools once now, in the background, so the first Settings / Connectors view after a restart
     # reads the cache instead of paying ~30 version probes while a scan competes for the CPU
     threading.Thread(target=sources.tool_status, daemon=True, name="tool-probe-warmup").start()

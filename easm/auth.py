@@ -42,7 +42,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import db
+from . import db, mirror
 
 ROLES = ("viewer", "admin")
 RANK = {r: i for i, r in enumerate(ROLES)}
@@ -444,7 +444,8 @@ def authenticate(request):
 # ------------------------------------------------------------------ role policy
 # admin-only reads and writes; everything else: GET → viewer, write → admin (kept separate: they also mark what
 # stays admin-only if a write role is ever added back)
-_ADMIN_READ = [re.compile(p) for p in (r"^/api/easm/auth/users(/|$)", r"^/api/easm/audit(/|$)")]
+_ADMIN_READ = [re.compile(p) for p in (r"^/api/easm/auth/users(/|$)", r"^/api/easm/audit(/|$)",
+                                        r"^/api/easm/mirror/config/?$")]
 _ADMIN_WRITE = [(None, re.compile(p)) for p in (
     r"^/api/easm/settings/?$", r"^/api/easm/connectors(/|$)", r"^/api/easm/notify(/|$)", r"^/api/easm/nessus/test/?$",
     r"^/api/easm/auth/users(/|$)", r"^/api/easm/auth/sso/(test|link)", r"^/api/easm/policies/?$", r"^/api/easm/nodes(/|$)")] + [("DELETE", re.compile(r"^/api/easm/targets/[^/]+/?$")), ("DELETE", re.compile(r"^/api/easm/scan/artifacts(/|$)"))]
@@ -466,6 +467,8 @@ def required_role(method, path):
     method = method.upper()
     if method == "POST" and _NODE_AGENT_RX.match(path):
         return None
+    if mirror.is_agent_path(method, path):
+        return None   # the laptop's snapshot push: easm/mirror.py checks the mirror token itself
     if (method, path) in _PUBLIC:
         return None
     if not path.startswith("/api/") and not path.startswith(_PROTECTED_NON_API):
@@ -502,6 +505,9 @@ def _action_of(request):
 async def middleware(request, call_next):
     """Authenticate, enforce the role and CSRF, and audit every write. server.py installs this as HTTP middleware."""
     path, method = request.scope.get("path", ""), request.method.upper()
+    if mirror.refuses(method, path):
+        # the VM mirror (EASM_ROLE=mirror) shows the laptop's state; only sign-in, users and its token change here
+        return _deny(403, mirror.REFUSAL, "mirror_read_only")
     if path.startswith("/api/easm/pentest") and "vector" in hidden_modules():
         return _deny(404, "Vector Command is not part of this edition", "module_off")   # its campaigns send traffic
     need = required_role(method, path)
@@ -557,7 +563,10 @@ def _clear_cookies(resp):
 def health():
     """Unauthenticated liveness probe for the container HEALTHCHECK. Says nothing about the data."""
     db.get_conn().execute("SELECT 1").fetchone()
-    return {"ok": True}
+    out = {"ok": True, "role": mirror.role()}
+    if mirror.is_mirror():   # when the laptop last pushed its state here (no data, just the time)
+        out["last_snapshot_at"] = mirror.vm_state().get("last_snapshot_at")
+    return out
 
 
 @router.post("/api/easm/auth/login")
@@ -618,7 +627,10 @@ def me(request: Request):
     p = principal(request) or {}
     out = {"username": p.get("username"), "role": p.get("role"), "via": p.get("via"), "must_change": bool(p.get("must_change")),
            "roles": list(ROLES), "hidden_modules": hidden_modules(),
-           "scan_mode": "remote" if os.environ.get("EASM_SCAN_MODE", "").strip().lower() == "remote" else "local"}
+           "scan_mode": "remote" if os.environ.get("EASM_SCAN_MODE", "").strip().lower() == "remote" else "local",
+           "console_role": mirror.role()}
+    if mirror.is_mirror():
+        out["mirror"] = mirror.banner_info()
     if p.get("via") == "session":
         out["csrf"] = p.get("csrf")
         u = db.one("SELECT last_login_at, source, email, display_name, password_hash FROM users WHERE id=?", (p.get("user_id"),))

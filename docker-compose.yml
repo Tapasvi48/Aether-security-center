@@ -8,6 +8,8 @@
 # Settings go in a .env file next to this one (EASM_ADMIN_PASSWORD, EASM_BIND=0.0.0.0 to reach it from another
 # machine, EASM_OFFLINE=1 on a VM with no internet, EASM_IMAGE to pin a version such as tapasvi11qwe/aether-scan:v18).
 # Full options and the laptop-to-VM sync: easm/docker-compose.yml and easm/docs/laptop-scanner.md.
+# A read-only copy of this console on an air-gapped VM: docker-compose.vm.yml there, EASM_MIRROR_URL / EASM_MIRROR_TOKEN
+# here (template: easm/deploy/mirror/laptop.env.example), steps in easm/docs/vm-mirror.md.
 services:
   aether-easm:
     image: ${EASM_IMAGE:-tapasvi11qwe/aether-scan:latest}
@@ -44,6 +46,14 @@ services:
       EASM_SYNC_TOKEN: ${EASM_SYNC_TOKEN:-}
       EASM_CENTRAL_CA: ${EASM_CENTRAL_CA:-}
       EASM_EXTRA_CA_FILE: ${EASM_EXTRA_CA_FILE:-}
+      # Push this console's whole state to the read-only mirror on the VM (docker-compose.vm.yml, EASM_ROLE=mirror):
+      # its URL over the VPN and its mirror token. Empty = no mirror. See easm/docs/vm-mirror.md
+      EASM_MIRROR_URL: ${EASM_MIRROR_URL:-}
+      EASM_MIRROR_TOKEN: ${EASM_MIRROR_TOKEN:-}
+      EASM_MIRROR_CA: ${EASM_MIRROR_CA:-}            # CA of the VM's HTTPS certificate, e.g. /certs/vm-console-ca.crt
+      EASM_MIRROR_INSECURE: ${EASM_MIRROR_INSECURE:-0}
+      EASM_MIRROR_SECONDS: ${EASM_MIRROR_SECONDS:-300}
+      EASM_MIRROR_NAME: ${EASM_MIRROR_NAME:-laptop console}   # how the banner on the VM names this console
 
   edr-dashboard:
     profiles: ["edr"]             # not started by a plain `docker compose up -d`
