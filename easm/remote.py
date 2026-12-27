@@ -630,6 +630,13 @@ def ingest(job, payload, cancelled=False):
               (state, _iso(), scope_total, total_up, total_ports, total_vulns, vt_scan["all"], total_changes, base[:2000], sid))
     c.execute("UPDATE targets SET last_scan_at=?, last_scan_id=? WHERE id=?", (_iso(), sid, tid))
     c.commit()
+    if state == "ok":   # propose related assets for review in the background, as after a local scan
+        from . import attribution
+        try:
+            ident = _policy_mod.run_settings(settings, job.get("policy") or "ondemand", job.get("profile")).get("policy_identity") == "1"
+        except Exception:  # noqa: BLE001 - an unknown profile must not undo a stored result: no registry lookups then
+            ident = False
+        attribution.schedule([tid], sid, lookup=ident)
     return {"status": state, "hosts": total_up, "ports": total_ports, "vulns": total_vulns, "vulns_all": vt_scan["all"],
             "changes": total_changes, "ingested": applied, "errors": errors[:10]}
 

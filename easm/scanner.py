@@ -1357,7 +1357,34 @@ def merge_duplicate_findings():
         _fold_into(c, keep, r)
         n += 1
     c.commit()
+    retire_ip_name_mismatches()   # before the folds: a false copy must not merge into a real mismatch
     return n + merge_cert_duplicates() + merge_subsumed_duplicates()
+
+
+IP_NAME_REMARK = ("Retired: the scan used the IP address, and the certificate names a host, so the two can never match. "
+                  "The certificate was not tested against a wrong host name. History kept; not counted.")
+
+
+def retire_ip_name_mismatches():
+    """Start-up companion of enrich.ip_only_name_mismatch: open findings of that kind stored by an older build become
+    status 'retired' with a remark (as vulnview.retire_version_only does; nothing is deleted). Rows a person closed keep
+    their status, and one a person re-opened after this ran is left open. -> rows retired."""
+    from . import vulnview
+    c = db.get_conn()
+    ips, n = set(), 0
+    for r in db.rows("SELECT id, ip, vuln_id, name, info, remark FROM vulns WHERE status IN ('open','in-progress') "
+                     "AND (name LIKE '%does not match certificate%' OR vuln_id='tls-hostname-mismatch')"):
+        old = str(r["remark"] or "").strip()
+        if IP_NAME_REMARK in old or not enrich.ip_only_name_mismatch(r):
+            continue
+        c.execute("UPDATE vulns SET status=?, remark=? WHERE id=?",
+                  (vulnview.RETIRED, f"{old}\n{IP_NAME_REMARK}" if old else IP_NAME_REMARK, r["id"]))
+        ips.add(r["ip"])
+        n += 1
+    if ips:
+        findings.rescore_hosts(ips)
+    c.commit()
+    return n
 
 
 def merge_subsumed_duplicates():
@@ -2773,6 +2800,8 @@ def _apply_host(scan_id, ip, rec, settings, first_baseline, partial=False, targe
     # record another engine also reported
     rec["vulns"] = [dict(v, source=evidence.merge(v.get("source"))) for v in rec["vulns"]
                     if not (evidence.tokens(v.get("source")) and all(t in evidence.VERSION_ONLY for t in evidence.tokens(v.get("source"))))]
+    # "certificate does not match" said about an IP address (an older remote scanner may still send it): not a finding
+    rec["vulns"] = [v for v in rec["vulns"] if not enrich.ip_only_name_mismatch(v)]
     rec["vulns"], subsumed_by = findings.subsumed(rec["vulns"])
     # one certificate weakness per certificate: the copies on other ports serving the same certificate fold into one
     rec["vulns"] = fold_cert_findings(ip, rec["vulns"], {p["port"]: p.get("tls") for p in rec["ports"]
@@ -5478,6 +5507,9 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         db.backfill_os()   # the web/TLS phase learned banners the port phase never saw
         c.commit()
         STATUS.update(message=msg)
+        if WARM_PROFILES_IN_BACKGROUND and final_status == "ok" and not job.get("cancel_requested"):
+            from . import attribution   # propose related assets for review, in the background; never raises
+            attribution.schedule(by_target, sid, lookup=s.get("policy_identity", "1") == "1")
     except Exception as e:  # noqa: BLE001
         cancelled = isinstance(e, ScanCancelled)
         c.execute("UPDATE scans SET status=?, finished_at=?, message=? WHERE id=?", ("cancelled" if cancelled else "error", db.iso(), str(e)[:300], sid))
@@ -5908,7 +5940,7 @@ def command_preview(pol, s=None, profile=None):
                 "-config", "network.connection.timeoutInSecs=10",
                 "-autorun", "<plan.yaml: spider 1 min, passiveScan-wait, report traditional-json>"],
         "whatweb": ["whatweb", "--log-json=-", "--no-errors", "-a", "1", url],
-        "wafw00f": ["wafw00f", "-a", "-o", "-", url],
+        "wafw00f": enrich.wafw00f_command("wafw00f", url),
     }
     for t in pol.get("web") or []:
         if t in web:

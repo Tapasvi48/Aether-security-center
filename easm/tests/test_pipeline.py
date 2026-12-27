@@ -125,6 +125,14 @@ class PipelineTests(unittest.TestCase):
     def scan_row(self):
         return db.one("SELECT * FROM scans WHERE target_id=? ORDER BY id DESC LIMIT 1", (self.tid,))
 
+    def test_a_finished_scan_queues_its_seed_for_attribution(self):
+        from easm import attribution
+        with mock.patch.object(attribution, "schedule") as sched:
+            self.run_scan(lambda ip: 0)
+        self.assertEqual(self.scan_row()["status"], "ok")
+        sched.assert_called_once()
+        self.assertEqual((list(sched.call_args.args[0]), sched.call_args.args[1]), ([self.tid], self.scan_row()["id"]))
+
     # (a) ------------------------------------------------------------------------------------------------------
     def test_a_fast_host_is_enriched_while_a_slow_host_is_still_in_nmap(self):
         slow, fast = HOSTS[0], HOSTS[1]

@@ -17,11 +17,19 @@ and that seed is created with no repeat schedule, so the scheduler never picks i
 Lookups: with lookup=False (the default) the engine sends no network traffic at all — it reads the database and the
 intel cache. lookup=True additionally asks the RDAP registry (rdap.org) for registrant data and resolves PTR names
 for candidate addresses; both are passive lookups that never touch the candidate's own infrastructure.
+
+Automatic runs: every completed scan queues its seeds (schedule), and a start-up queues the seeds whose last scan was
+never looked at (catch_up). One background thread works through the queue. It asks the RDAP registry only when the
+scan's identity step was on and the console is not offline, never resolves PTR names, and only fills the review queue:
+a person still decides on every candidate.
 """
 import ipaddress
 import json
+import logging
+import os
 import re
 import socket
+import threading
 
 from . import db
 
@@ -32,6 +40,8 @@ CREATE TABLE IF NOT EXISTS attribution_candidates (
   first_seen TEXT, last_seen TEXT, reviewed_at TEXT, reviewed_by TEXT, note TEXT DEFAULT '', created_target_id INTEGER,
   UNIQUE(seed_id, kind, value));
 CREATE INDEX IF NOT EXISTS ix_attr_cand_status ON attribution_candidates(status, score);
+CREATE TABLE IF NOT EXISTS attribution_runs (
+  seed_id INTEGER PRIMARY KEY, scan_id INTEGER, checked_at TEXT, proposed INTEGER DEFAULT 0, new INTEGER DEFAULT 0);
 """
 STATUSES = ("pending", "owned", "third-party", "out-of-scope")
 
@@ -86,15 +96,16 @@ _REDACTED = re.compile(r"redacted|privacy|private|withheld|not disclosed|data pr
                        r"domains by proxy|perfect privacy|gdpr", re.I)
 _FAVICON_MAX_IPS = 25          # a hash shared by more addresses than this is a framework default, not a fingerprint
 _SHARED_CERT_DOMAINS = 25      # a certificate naming more registrable domains than this is a shared / CDN cert
-_ready = set()
+_ready = threading.local()   # the connection the tables were made on: a path would be wrong for a thread still on another file
 
 
 def ensure():
-    if db.DB_PATH in _ready:
+    c = db.get_conn()
+    if getattr(_ready, "conn", None) is c:
         return
-    db.get_conn().executescript(SCHEMA)
-    db.get_conn().commit()
-    _ready.add(db.DB_PATH)
+    c.executescript(SCHEMA)
+    c.commit()
+    _ready.conn = c
 
 
 # ------------------------------------------------------------------ name helpers
@@ -336,8 +347,9 @@ def confidence(n):
     return "high" if n >= 75 else "medium" if n >= 45 else "low"
 
 
-def propose(seed_id, lookup=False):
-    """Candidate list for one seed: [{kind, value, score, confidence, reasons}], best first. Read-only."""
+def propose(seed_id, lookup=False, ptr=None):
+    """Candidate list for one seed: [{kind, value, score, confidence, reasons}], best first. Read-only. `ptr`: reverse
+    DNS of candidate addresses too (default: as `lookup`)."""
     ctx = seed_context(seed_id, lookup)
     if ctx is None:
         return []
@@ -462,7 +474,7 @@ def propose(seed_id, lookup=False):
             C.add(kind, value, "rdap_org", f"Same RDAP registrant organisation as the seed (“{reg.get('org')}”)")
 
     # 9. reverse DNS for candidate addresses (lookup=True only)
-    if lookup and seed_doms:
+    if (lookup if ptr is None else ptr) and seed_doms:
         for (kind, value) in [k for k in C.items if k[0] == "ip"][:50]:
             name = _ptr(value)
             if name and registrable(name) in seed_doms:
@@ -486,13 +498,32 @@ def propose(seed_id, lookup=False):
     return out
 
 
-def run(seed_id, lookup=False):
+_seed_locks = {}
+_seed_locks_guard = threading.Lock()
+
+
+def run(seed_id, lookup=False, ptr=None, wait=False):
     """Propose candidates for a seed and upsert them into the review queue. A candidate already reviewed keeps its
-    decision; only its evidence is refreshed. Returns {seed_id, proposed, new, updated}."""
+    decision; only its evidence is refreshed. Returns {seed_id, proposed, new, updated}. One run per seed at a time: a
+    second one returns {skipped: True} at once, or with `wait` starts when the first has ended."""
+    with _seed_locks_guard:
+        lock = _seed_locks.setdefault((db.DB_PATH, seed_id), threading.Lock())
+    if not lock.acquire(blocking=wait):
+        return {"seed_id": seed_id, "proposed": 0, "new": 0, "updated": 0, "skipped": True}
+    try:
+        return _run_locked(seed_id, lookup and not offline(), ptr and not offline())
+    finally:
+        lock.release()
+
+
+def _run_locked(seed_id, lookup, ptr):
     ensure()
-    if not db.one("SELECT 1 FROM targets WHERE id=?", (seed_id,)):
+    seed = db.one("SELECT last_scan_id FROM targets WHERE id=?", (seed_id,))
+    if not seed:
         raise ValueError("No such seed")
-    cands = propose(seed_id, lookup)
+    cands = propose(seed_id, lookup, ptr)
+    if not db.one("SELECT 1 FROM targets WHERE id=?", (seed_id,)):   # deleted while the lookups ran
+        raise ValueError("No such seed")
     c = db.get_conn()
     t = db.iso()
     new = upd = 0
@@ -507,8 +538,88 @@ def run(seed_id, lookup=False):
                          VALUES (?,?,?,?,?,?, 'pending', ?, ?)""",
                       (seed_id, x["kind"], x["value"], x["score"], x["confidence"], json.dumps(x["reasons"]), t, t))
             new += 1
+    c.execute("INSERT OR REPLACE INTO attribution_runs(seed_id, scan_id, checked_at, proposed, new) VALUES (?,?,?,?,?)",
+              (seed_id, seed["last_scan_id"], t, len(cands), new))
     c.commit()
     return {"seed_id": seed_id, "proposed": len(cands), "new": new, "updated": upd}
+
+
+# ------------------------------------------------------------------ automatic runs (after a scan, once at start-up)
+AUTO_RUN = True          # tests of other modules may turn the background thread off
+CATCH_UP_SEEDS = 200     # at start-up at most this many seeds; the rest are checked after their next scan
+_auto = {"queue": {}, "running": None, "thread": False}   # queue: (db path, seed id) -> {"lookup", "ptr"}
+_auto_lock = threading.Lock()
+
+
+def offline():
+    """EASM_OFFLINE=1: no lookup leaves this console, whoever asks for it."""
+    return os.environ.get("EASM_OFFLINE", "0").strip().lower() in ("1", "true", "yes")
+
+
+def schedule(seed_ids, scan_id=None, lookup=False, ptr=False):
+    """Queue seeds for a background run and return at once -> seeds queued. A seed already waiting is not queued twice.
+    Never raises: a scan calls this at its end."""
+    try:
+        ids = [int(x) for x in seed_ids]
+        if not AUTO_RUN or not ids:
+            return 0
+        with _auto_lock:
+            for sid in ids:
+                job = _auto["queue"].setdefault((db.DB_PATH, sid), {"lookup": False, "ptr": False})
+                job["lookup"] = job["lookup"] or bool(lookup)
+                job["ptr"] = job["ptr"] or bool(ptr)
+            if not _auto["thread"]:
+                threading.Thread(target=_auto_worker, daemon=True, name="attribution-auto").start()
+                _auto["thread"] = True
+        return len(ids)
+    except Exception as e:  # noqa: BLE001 - context for a reviewer; it must never fail or block the scan
+        logging.getLogger("easm.attribution").warning("automatic attribution for scan %s not started: %s", scan_id, e)
+        return 0
+
+
+def _auto_worker():
+    while True:
+        with _auto_lock:
+            _auto["running"] = None
+            if not _auto["queue"]:
+                _auto["thread"] = False
+                break
+            key = next(iter(_auto["queue"]))
+            job = _auto["queue"].pop(key)
+            _auto["running"] = key
+        if key[0] != db.DB_PATH:   # queued for a database this process no longer uses
+            continue
+        try:
+            run(key[1], job["lookup"], job["ptr"], wait=True)
+        except ValueError:
+            pass   # the seed was deleted meanwhile
+        except Exception as e:  # noqa: BLE001 - one seed must not stop the others
+            logging.getLogger("easm.attribution").warning("automatic attribution of seed %s failed: %s", key[1], e)
+    conn = getattr(db._local, "conn", None)
+    if conn is not None:
+        conn.close()
+        db._local.conn = None
+
+
+def catch_up():
+    """Start-up: queue the enabled seeds whose last scan was never looked at. Stored data and the cache only."""
+    ensure()
+    ids = [r["id"] for r in db.rows("""SELECT t.id FROM targets t LEFT JOIN attribution_runs a ON a.seed_id=t.id
+                                       WHERE t.enabled=1 AND t.last_scan_at IS NOT NULL
+                                         AND (a.seed_id IS NULL OR a.scan_id IS NOT t.last_scan_id)
+                                       ORDER BY t.last_scan_at DESC LIMIT ?""", (CATCH_UP_SEEDS,))]
+    return schedule(ids)
+
+
+def auto_status(seed_id=None):
+    """What the review page says about the automatic runs: seeds, how many were scanned and checked, when last, and
+    whether a check is waiting or running now (of one seed, or of all)."""
+    one, prm = (" AND t.id=?", (int(seed_id),)) if seed_id else ("", ())
+    r = db.one(f"""SELECT COUNT(*) seeds, COUNT(t.last_scan_at) scanned, COUNT(a.checked_at) checked, MAX(a.checked_at) last_checked
+                   FROM targets t LEFT JOIN attribution_runs a ON a.seed_id=t.id WHERE t.enabled=1{one}""", prm)
+    with _auto_lock:
+        busy = [k for k in [*_auto["queue"], _auto["running"]] if k and k[0] == db.DB_PATH and (not seed_id or k[1] == int(seed_id))]
+    return {**r, "running": bool(busy), "waiting": len(busy)}
 
 
 def queue(status="pending", seed_id=None, kind=None, min_score=0, limit=500):
@@ -528,7 +639,7 @@ def queue(status="pending", seed_id=None, kind=None, min_score=0, limit=500):
     for r in rows:
         r["reasons"] = _json(r["reasons"], [])
     counts = {r["status"]: r["n"] for r in db.rows("SELECT status, COUNT(*) n FROM attribution_candidates GROUP BY status")}
-    return {"rows": rows, "total": len(rows), "counts": counts}
+    return {"rows": rows, "total": len(rows), "counts": counts, "auto": auto_status(seed_id)}
 
 
 def review(cid, status, create_seed=False, reviewer="aether.admin", note=""):
@@ -575,15 +686,20 @@ def _router():
     r = APIRouter()
 
     @r.get("/api/easm/attribution/candidates")
-    def list_candidates(status: str = "pending", seed_id: int = 0, kind: str = "", min_score: int = 0):
-        return queue(status, seed_id or None, kind or None, min_score)
+    def list_candidates(status: str = "pending", seed_id: int = 0, kind: str = "", min_score: int = 0, limit: int = 500):
+        return queue(status, seed_id or None, kind or None, min_score, max(1, min(limit, 500)))
 
     @r.post("/api/easm/attribution/run")
     def run_engine(data: dict = Body(default={})):
         """Propose candidates for one seed (seed_id) or every enabled seed. lookup=true allows passive RDAP / PTR
-        lookups; otherwise only stored data and the intel cache are read."""
+        lookups; otherwise only stored data and the intel cache are read. background=true queues the seeds and
+        returns at once (the page's "Check again")."""
         lookup = str(data.get("lookup", "")).lower() in ("1", "true", "yes", "on")
         ids = [int(data["seed_id"])] if data.get("seed_id") else [t["id"] for t in db.rows("SELECT id FROM targets WHERE enabled=1")]
+        if data.get("background") is True:
+            if data.get("seed_id") and not db.one("SELECT 1 FROM targets WHERE id=?", (ids[0],)):
+                raise HTTPException(404, "No such seed")
+            return {"ok": True, "queued": schedule(ids, lookup=lookup, ptr=lookup)}
         results = []
         for sid in ids[:200]:
             try:

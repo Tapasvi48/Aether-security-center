@@ -23,6 +23,7 @@ empty result and the scan carries on. Findings use the same record shape as the 
 diff, alerts and every page unchanged."""
 import contextvars
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -209,11 +210,13 @@ def _tset(key, default):
         return default
 
 
-def _run(cmd, stdin=None, timeout=120, engine=None, partial=False, **popen_kw):
+def _run(cmd, stdin=None, timeout=120, engine=None, partial=False, tidy=None, **popen_kw):
     """stdout of an engine, or "" when it answered with nothing.
 
     `partial=True` returns what the tool printed before its time limit ended it (a crawler or a passive finder that
     streams its results), still recorded as "no answer" for closing findings. `popen_kw` (env, cwd) go to the tool.
+    `tidy(stdout, stderr)` may recognise a known harmless end of this tool: the one line it returns is stored in the
+    artifact in place of the output, and the run counts as an empty answer, not as a failed engine.
 
     An empty string means two different things — "looked and found nothing" and "never got an answer" — and the
     scanner closes a previous finding only on the first of those. A timeout or an OS-level failure is therefore
@@ -224,6 +227,10 @@ def _run(cmd, stdin=None, timeout=120, engine=None, partial=False, **popen_kw):
         # its own process group, ended whole on timeout or cancel: testssl.sh's openssl children and httpx -ss's
         # Chromium used to outlive the time limit as orphans, pile up over a scan and slow every later step
         p = procutil.run_bounded(cmd, timeout, input=stdin, cancel_event=jobctx.current_cancel(), **popen_kw)
+        calm = tidy(p.stdout or "", p.stderr or "") if tidy else None
+        if calm:
+            _artifact(cmd, started, 0, calm, "", stdin=stdin)
+            return ""
         _artifact(cmd, started, p.returncode, p.stdout, p.stderr, stdin=stdin)
         if p.returncode not in (0, None) and not (p.stdout or "").strip():
             # A tool that exits non-zero and printed nothing did not answer: its silence must not prove a finding
@@ -1117,6 +1124,43 @@ def _which_openssl():
     return _sh.which("openssl")
 
 
+# nikto check 999993: "Hostname '192.0.2.7' does not match certificate names (CN: www.example.com, SAN: www.example.com)"
+# (older versions: "certificate's names: www.example.com"). The stored name is cut at 140 characters, so the list may be.
+_CERT_NAMES_MSG = re.compile(r"Hostname '([^']*)' does not match certificate(?:'s)? names\b(.*)", re.I | re.S)
+_FQDN_RE = re.compile(r"(?:\*\.)?(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}", re.I)
+
+
+def _is_ip(v):
+    try:
+        ipaddress.ip_address(str(v or "").strip().strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+def ip_only_name_mismatch(v):
+    """True for a "certificate does not match" finding that only says the scan used an IP address: the name compared is
+    an address and the certificate names a normal host. A public certificate names hosts, so an address never matches;
+    nobody visiting the site by name sees a warning. A real host name that is not on the certificate, and a certificate
+    without any host name, stay findings. `v` is a finding record or a vulns row (info as dict or JSON text)."""
+    m = _CERT_NAMES_MSG.search(str(v.get("name") or v.get("msg") or ""))
+    if m:
+        host, names = m.group(1), re.split(r"[\s,;()]+", m.group(2))
+    elif v.get("vuln_id") == "tls-hostname-mismatch":
+        info = v.get("info")
+        if not isinstance(info, dict):
+            try:
+                info = json.loads(info or "{}")
+            except (TypeError, ValueError):
+                info = {}
+        if not isinstance(info, dict):
+            return False
+        host, names = info.get("host"), [info.get("subject"), *(info.get("sans") or [])]
+    else:
+        return False
+    return _is_ip(host) and any(_FQDN_RE.fullmatch(str(n or "").strip(".")) for n in names)
+
+
 def _cert_name_matches(name, sans, cn="", ip_sans=()):
     """True when `name` is covered by the certificate: an exact SAN, a one-label wildcard SAN, an IP SAN, or (only when
     the certificate has no DNS SAN at all) the subject CN, as browsers check it."""
@@ -1203,8 +1247,10 @@ def tls_findings(port, t, ss, legacy=None, verify_name=None, warn_days=30, now=N
                           info={"subject": t.get("subject_cn") or ss.get("subject") or ""}))
     if verify_name and (t.get("subject_an") or t.get("subject_cn")) and not _cert_name_matches(
             verify_name, t.get("subject_an"), t.get("subject_cn"), t.get("ip_sans")):
-        vulns.append(_rec("tls-hostname-mismatch", port, cert_eng,
-                          info={"host": verify_name, "subject": t.get("subject_cn") or "", "sans": (t.get("subject_an") or [])[:10]}))
+        mismatch = _rec("tls-hostname-mismatch", port, cert_eng,
+                        info={"host": verify_name, "subject": t.get("subject_cn") or "", "sans": (t.get("subject_an") or [])[:10]})
+        if not ip_only_name_mismatch(mismatch):
+            vulns.append(mismatch)
     sig = ss.get("sig_algo") or t.get("sig_algo") or ""
     sig_sev = _sig_weakness(sig)
     if sig_sev and not self_signed or sig_sev == "high":
@@ -1317,13 +1363,15 @@ def nikto_items(data):
     Nikto reports its own failures in the SAME array as findings: `{"id": "FAIL", "msg": "Unable to connect to
     45.33.32.156:80."}` was stored, alerted on and shown as a low-severity "web server misconfiguration" — the
     engine not reaching the port is not a finding on the asset. The missing-security-header notes are dropped as
-    well: the web probe already reports them, on every host."""
+    well: the web probe already reports them, on every host. So is a certificate that "does not match" only because
+    nikto was given an IP address (ip_only_name_mismatch)."""
     out = []
     for h in (data if isinstance(data, list) else [data]) or []:
         for v in (h or {}).get("vulnerabilities", []):
             msg = (v.get("msg") or "").strip()
             if not msg or "Suggested security header missing" in msg \
-                    or _NIKTO_SELF_ERROR_RE.match(msg) or str(v.get("id") or "").upper() == "FAIL":
+                    or _NIKTO_SELF_ERROR_RE.match(msg) or str(v.get("id") or "").upper() == "FAIL" \
+                    or ip_only_name_mismatch({"name": msg}):
                 continue
             out.append(v)
     return out
@@ -1893,17 +1941,73 @@ def _stamp_web_source(w, engine):
     w["source"] = "+".join(sorted(srcs))
 
 
+WAFW00F_NO_ANSWER = "wafw00f: site did not answer, no WAF result"
+
+
+def wafw00f_command(exe, url):
+    """JSON on stdout: the text writer (-o - alone) crashes with an IndexError when the site did not answer."""
+    return [exe, "-a", "-f", "json", "-o", "-", url]
+
+
+def wafw00f_rows(out):
+    """wafw00f's result records from its JSON, or None when the output holds none (not JSON)."""
+    i = (out or "").find("[")
+    try:
+        rows = json.loads(out[i:]) if i >= 0 else None
+    except ValueError:
+        return None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+
+
+def wafw00f_waf(out):
+    """The WAF wafw00f named, or "". Reads its JSON, its text table ("url   Cloudflare (Cloudflare Inc.)   url") and
+    the "is behind" sentence. "None" and "Generic" (something filters, product unknown) are not a WAF name."""
+    rows = wafw00f_rows(out)
+    if rows is not None:
+        names = [r.get("firewall") for r in rows if r.get("detected") is not False]
+    else:
+        names = re.findall(r"(?m)^\s*https?://\S+\s{2,}(\S.*?) \(", out or "") \
+            or re.findall(r"is behind (.+?)(?: WAF| \(|\.?$)", out or "", re.M)
+    names = [str(n or "").strip() for n in names]
+    return next((n for n in names if n and n.lower() not in ("none", "generic")), "")
+
+
+def wafw00f_no_answer(out, err):
+    """The calm line for a run in which the site did not answer wafw00f ("Site x appears to be down", an empty result
+    list, or the IndexError its text writer then dies with), else None."""
+    if wafw00f_rows(out) or wafw00f_waf(out):
+        return None
+    both = f"{out}\n{err}"
+    if re.search(r"appears to be down", both) or ("getTextResults" in both and "IndexError" in both) or wafw00f_rows(out) == []:
+        return WAFW00F_NO_ANSWER
+    return None
+
+
+def _wafw00f_probe(url):
+    """wafw00f on one web service -> WAF name or "". A site that did not answer leaves one scan note: it is neither a
+    failed engine nor a "no WAF" result."""
+    def _tidy(out, err):
+        line = wafw00f_no_answer(out, err)
+        if line:
+            _note("wafw00f", f"{line} ({url})")
+        return line
+    return wafw00f_waf(_run(wafw00f_command(sources.tool_exe("wafw00f"), url), timeout=_tset("wafw00f_timeout", 40),
+                            engine="wafw00f", tidy=_tidy))
+
+
 def _augment_web_fingerprint(ip, web_rows, s, phase):
     """Use-if-installed extras on the primary web service: wafw00f (WAF), whatweb at more depth (tech). The CDN comes
-    from the web probe's response headers (cdncheck, a ProjectDiscovery tool, is not used)."""
+    from the web probe's response headers (cdncheck, a ProjectDiscovery tool, is not used). wafw00f is only pointed at
+    a service our own web probe got an HTTP answer from in this scan."""
     primary = web_rows[0]
     url = f"{primary.get('scheme', 'https')}://{ip}:{primary.get('port')}"
     if s.get("wafw00f_enabled", "1") == "1" and sources.tool_exe("wafw00f"):
-        phase(f"wafw00f {ip}")
-        o = _run([sources.tool_exe("wafw00f"), "-a", "-o", "-", url], timeout=_tset("wafw00f_timeout", 40))
-        m = re.search(r"is behind (.+?)(?: WAF| \()", o) or re.search(r"is behind (.+)", o)
-        if m:
-            waf = m.group(1).strip().rstrip(".")
+        live = next((w for w in web_rows if w.get("status")), None)
+        waf = ""
+        if live:
+            phase(f"wafw00f {ip}")
+            waf = _wafw00f_probe(f"{live.get('scheme', 'https')}://{ip}:{live.get('port')}")
+        if waf:
             for w in web_rows:
                 w["waf"] = w.get("waf") or waf
                 _stamp_web_source(w, "wafw00f")
