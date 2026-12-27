@@ -243,6 +243,19 @@ class CertWebApiTests(unittest.TestCase):
         self.assertEqual(len(why(sig_algo="sha1WithRSAEncryption")), 1)
         self.assertEqual(why(sig_algo="sha1WithRSAEncryption", self_signed=True), [])
 
+    def test_same_certificate_is_recognized_without_a_serial(self):
+        exp, other = _iso(60), _iso(61)
+        self.port("10.0.4.1", 443, {"subject": "CN=a.example", "issuer": "R11", "expires": exp})
+        self.port("10.0.4.2", 443, {"subject": "CN=a.example", "issuer": "R11", "expires": exp})
+        self.port("10.0.4.3", 443, {"subject": "CN=a.example", "issuer": "R11", "expires": other})   # renewed: another one
+        self.port("10.0.4.4", 443, {"issuer": "R11", "expires": exp})                                 # no name: not grouped
+        self.c.commit()
+        d = self.client.get("/api/easm/certificates?shared=1").json()
+        self.assertEqual([r["ip"] for r in d["rows"]], ["10.0.4.1", "10.0.4.2"])
+        s = d["summary"]
+        self.assertEqual((s["shared_certs"], s["shared_endpoints"]), (1, 2))
+        self.assertEqual(self.client.get(f"/api/easm/certificates?serial={s['shared'][0]['serial']}").json()["total"], 2)
+
     def test_web_cdn_waf_and_network(self):
         for i, (cdn, waf) in enumerate([("Cloudflare", ""), ("cloudflare", "Cloudflare"), ("", ""), (None, None)], 1):
             self.web(f"10.0.3.{i}", 443)

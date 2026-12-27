@@ -10,6 +10,7 @@ GET /api/easm/web/exposure      the web services behind any of those numbers (fi
 
 The certificate list used to be assembled in the browser from /web?size=500 and /ports?size=500, so a surface with
 more than 500 TLS ports silently lost certificates. Everything here reads the database directly and never writes."""
+import hashlib
 import ipaddress
 import json
 import math
@@ -172,6 +173,7 @@ def cert_from(raw, ip, port, now=None):
         weak_why.append(f"{sig} signature")
     return {
         "key": f"{ip}:{port}", "ip": ip, "port": port, "name": f"{ip}-tcp-{port}",
+        "subject_known": bool(cn), "mismatch": False, "asked_for": "",
         "cn": cn or f"CN={ip}", "sans": [str(x) for x in sans[:100]],
         "issuer": "Self-signed" if self_signed else (issuer or "Unknown issuer"), "issuer_raw": issuer,
         "self_signed": self_signed,
@@ -207,14 +209,21 @@ def _load_certs(ips=None):
                 intercepted += 1
             continue
         c.update({"first": r.get("first_seen"), "last": r.get("last_seen"), "asn": r.get("asn") or "",
-                  "hostname": r.get("hostname") or "", "mismatch": (r["ip"], r["port"]) in bad_name,
+                  "hostname": r.get("hostname") or "", "mismatch": (r["ip"], r["port"]) in bad_name, "same": "",
                   "asked_for": bad_name.get((r["ip"], r["port"]), "")})
         out.append(c)
-    # certificates seen on more than one endpoint: same serial from the same issuer
+    # certificates seen on more than one endpoint: same serial from the same issuer. The scanners record no serial, so
+    # without one the same issuer, name, expiry second and key stand in for it.
     groups = {}
     for c in out:
+        who = c["issuer_raw"].lower()
         if c["serial"] != "—":
-            groups.setdefault((c["issuer_raw"].lower(), c["serial"].lower()), []).append(c)
+            c["same"] = c["serial"]
+            groups.setdefault((who, c["serial"].lower()), []).append(c)
+        elif c["subject_known"] and who and len(str(c["expires"] or "")) > 10:
+            ident = "|".join([who, c["cn"].lower(), str(c["expires"]), c["ksize"]])
+            c["same"] = "same-" + hashlib.sha256(ident.encode()).hexdigest()[:12]
+            groups.setdefault((who, c["same"]), []).append(c)
     for g in groups.values():
         for c in g:
             c["shared_n"] = len(g)
@@ -239,13 +248,13 @@ def _summary(certs, groups, intercepted):
         "bucket_labels": dict([(k, l) for k, l, _t in BUCKETS] + [("unknown", "No expiry date")]),
         "self_signed": sum(1 for c in certs if c["self_signed"]),
         "wildcard": sum(1 for c in certs if c["wild"]),
-        "weak": sum(1 for c in certs if c["weak_why"]),
+        "weak": sum(1 for c in certs if c["weak"]), "weak_any": sum(1 for c in certs if c["weak_why"]),
         "mismatch": sum(1 for c in certs if c["mismatch"]),
         "grades": dict(sorted(grades.items(), key=lambda kv: (kv[0] == "—", kv[0]))),
         "issuers": [{"name": k, "n": n} for k, n in sorted(issuers.items(), key=lambda kv: (-kv[1], kv[0].lower()))],
         "shared_certs": len(shared),
         "shared_endpoints": sum(len(g) for g in shared),
-        "shared": [{"serial": g[0]["serial"], "cn": g[0]["cn"], "issuer": g[0]["issuer"], "n": len(g),
+        "shared": [{"serial": g[0]["same"], "cn": g[0]["cn"], "issuer": g[0]["issuer"], "n": len(g),
                     "hosts": len({c["ip"] for c in g}), "endpoints": [c["key"] for c in g[:12]]} for g in shared[:25]],
         "intercepted": intercepted,
     }
@@ -300,8 +309,8 @@ def certificates(request: Request):
     """All certificates, filtered / sorted / paged on the server, with summary buckets over the whole scope.
 
     Scope: `ips` (comma list, e.g. a domain's addresses). Filters: `bucket` (expired|d7|d30|d90|later|unknown, several
-    joined with |), `issuer` (exact, | for several), `self_signed=1`, `wildcard=1`, `weak=1` (old protocol, short key or
-    old signature), `mismatch=1` (name on the certificate is wrong), `shared=1`, `serial`,
+    joined with |), `issuer` (exact, | for several), `self_signed=1`, `wildcard=1`, `weak=1` (old protocol), `weak_any=1` (old protocol,
+    short key or old signature), `mismatch=1` (name on the certificate is wrong), `shared=1`, `serial`,
     `grade` (| for several), `q` (address, host name, CN, SAN, issuer, serial). Sort: `sort` + `dir`."""
     p = dict(request.query_params)
     ips = [x.strip() for x in str(p.get("ips") or "").split(",") if x.strip()][:5000]
@@ -324,12 +333,12 @@ def certificates(request: Request):
         want = {x.upper() for x in str(p["grade"]).split("|") if x}
         rows = [c for c in rows if (c["grade"] or "—") in want]
     for flag, test in (("self_signed", lambda c: c["self_signed"]), ("wildcard", lambda c: c["wild"]),
-                       ("weak", lambda c: c["weak_why"]), ("mismatch", lambda c: c["mismatch"]), ("shared", lambda c: c["shared_n"] > 1)):
+                       ("weak", lambda c: c["weak"]), ("weak_any", lambda c: c["weak_why"]), ("mismatch", lambda c: c["mismatch"]), ("shared", lambda c: c["shared_n"] > 1)):
         if str(p.get(flag) or "") in ("1", "true"):
             rows = [c for c in rows if test(c)]
     if p.get("serial"):
         s = str(p["serial"]).lower()
-        rows = [c for c in rows if c["serial"].lower() == s]
+        rows = [c for c in rows if s in (c["serial"].lower(), c["same"])]
     q = str(p.get("q") or "").strip().lower()
     if q:
         rows = [c for c in rows if q in " ".join([c["ip"], f"{c['ip']}:{c['port']}", c["name"], c["cn"], c["hostname"],
