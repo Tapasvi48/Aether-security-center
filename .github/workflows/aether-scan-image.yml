@@ -21,9 +21,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - easm-laptop-scanner-fast
-      - easm-overhaul          # published as :overhaul-<version>, then promoted to :latest once the smoke test passes
-      - main
+      - main                 # the one published line: :latest and :<IMAGE_VERSION>
     tags:
       - "aether-scan-*"
     paths:                 # a branch push builds only when the version file changed (tag pushes ignore this)
