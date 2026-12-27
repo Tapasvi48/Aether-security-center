@@ -316,16 +316,67 @@ def _vkind(p, level):
     return vulnview.kind(p, key="vuln_evidence" if level == "service" else "evidence")
 
 
+_ORG = "COALESCE(NULLIF(h.org,''),h.asn_holder)"
+# the console's cloudOf() (static/app.js), in the same order
+_CLOUDS = (("AWS", r"amazon|\baws\b"), ("Google Cloud", r"google|\bgcp\b"), ("Azure", r"azure|microsoft"), ("Cloudflare", r"cloudflare"),
+           ("Oracle Cloud", r"oracle"))
+NOT_CLOUD = "Not a cloud provider"
+
+
+def _cloud_orgs():
+    """{provider: [owner names]} over the owners on the surface."""
+    out = {}
+    for r in db.rows(f"SELECT DISTINCT {_ORG} o FROM hosts h WHERE {_ORG} IS NOT NULL"):
+        name = next((n for n, rx in _CLOUDS if re.search(rx, r["o"], re.I)), NOT_CLOUD)
+        out.setdefault(name, []).append(r["o"])
+    return out
+
+
+def _in_ips(ips):
+    return "h.ip IN (SELECT value FROM json_each(?))", [json.dumps(list(ips))]
+
+
+def _nessus_states():
+    """{ip: the Nessus state the Assets table shows}."""
+    srv = _server()
+    idx = srv._nessus_status_index([])
+    return {r["ip"]: str((srv._nessus_match(idx, r["ip"], r["target_id"]) or {}).get("status") or "unknown") for r in db.rows("SELECT ip, target_id FROM hosts")}
+
+
 def _hosts_compat(w, p):
     """The /api/easm/hosts parameters, so pages and deep links that already use them keep working here."""
     if p.get("ip"):
         w.add("ip", "h.ip=?", [p["ip"]])
-    ips = [x.strip() for x in str(p.get("ips") or "").split(",") if x.strip()]
+    ips = [x.strip() for x in str(p.get("ips") or "").replace("|", ",").split(",") if x.strip()]
     if ips:
         s, prm = _in("h.ip", ips)
         w.add("ips", s, prm)
-    if p.get("org"):
-        w.add("org", "COALESCE(NULLIF(h.org,''),h.asn_holder)=?", [p["org"]])
+    orgs = _multi(p, "org")
+    if orgs:
+        s, prm = _in("COALESCE(NULLIF(h.org,''),h.asn_holder)", orgs)
+        w.add("org", s, prm)
+    clouds = _multi(p, "cloud")
+    if clouds:
+        names = _cloud_orgs()
+        orgs_ = [o for c_ in clouds for o in names.get(c_, [])]
+        s, prm = _in(_ORG, orgs_) if orgs_ else ("0", [])
+        w.add("cloud", s, prm)
+    if _multi(p, "nessus"):
+        st = _nessus_states()
+        s, prm = _in_ips([ip for ip, v in st.items() if v in _multi(p, "nessus")])
+        w.add("nessus", s, prm)
+    vers = [x for x in _multi(p, "ipver") if x in ("4", "6")]
+    if len(vers) == 1:
+        w.add("ipver", f"h.ip {'NOT LIKE' if vers[0] == '4' else 'LIKE'} '%:%'")
+    pub = _multi(p, "public")
+    if len(pub) == 1 and pub[0] in ("1", "0"):
+        w.add("public", f"NOT COALESCE({PRIVATE_IP},0)" if pub[0] == "1" else PRIVATE_IP)
+    bands = [RISK_BANDS[x][1] for x in _multi(p, "risk_band") if x in RISK_BANDS]
+    if bands:
+        w.add("risk_band", " OR ".join(f"({b})" for b in bands))
+    seen = str(p.get("seen_days") or "")
+    if seen.isdigit() and int(seen):
+        w.add("seen_days", "h.last_seen>=?", [db.iso(db.now() - timedelta(days=min(int(seen), 3650)))])
     if p.get("risky") == "1":
         w.add("risky", "h.risk>=80")
     vals = _multi(p, "netname")
@@ -342,6 +393,8 @@ def _hosts_compat(w, p):
         w.add("watched", "h.watched=1")
     if p.get("vt") == "flagged":
         w.add("vt", "EXISTS (SELECT 1 FROM threat_intel t WHERE t.ip=h.ip AND t.source='virustotal' AND t.malicious+t.suspicious>0)")
+    elif p.get("vt") == "clean":
+        w.add("vt", "EXISTS (SELECT 1 FROM threat_intel t WHERE t.ip=h.ip AND t.source='virustotal' AND t.malicious+t.suspicious=0)")
     elif p.get("vt") == "unchecked":
         w.add("vt", "NOT EXISTS (SELECT 1 FROM threat_intel t WHERE t.ip=h.ip AND t.source='virustotal')")
     if p.get("critical") == "1":
@@ -394,6 +447,14 @@ def _want(p, default):
     return {x.strip() for x in str(raw).split(",") if x.strip()}
 
 
+# 10/8, 172.16/12, 192.168/16, 100.64/10, 127/8, 169.254/16
+PRIVATE_IP = ("(h.ip_num BETWEEN 167772160 AND 184549375 OR h.ip_num BETWEEN 2886729728 AND 2887778303"
+              " OR h.ip_num BETWEEN 3232235520 AND 3232301055 OR h.ip_num BETWEEN 1681915904 AND 1686110207"
+              " OR h.ip_num BETWEEN 2130706432 AND 2147483647 OR h.ip_num BETWEEN 2851995648 AND 2852061183)")
+RISK_BANDS = {"critical": ("Critical (80–100)", "h.risk>=80"), "high": ("High (40–79)", "h.risk>=40 AND h.risk<80"),
+              "low": ("Low (1–39)", "h.risk>0 AND h.risk<40"), "none": ("No risk (0)", "COALESCE(h.risk,0)=0")}
+_NESSUS_LABEL = {"ok": "Complete", "error": "Failed", "not_configured": "Not configured"}
+SEEN_DAYS = ((1, "Last 24 hours"), (7, "Last 7 days"), (30, "Last 30 days"), (90, "Last 90 days"))
 HOST_FACETS = ("port", "service", "severity", "asn", "country", "target", "kev", "web", "cert")
 
 
@@ -455,6 +516,50 @@ def _host_facets(w, want, kind="active"):
     if "netname" in want:
         s, prm = hw("netname")
         out["netname"] = _rows_kv(f"SELECT h.netname k, COUNT(*) n FROM hosts h WHERE {s} GROUP BY 1 ORDER BY n DESC LIMIT 200", prm)
+    # the Assets page's "Add filter" fields
+    if "ips" in want:
+        s, prm = hw("ips")
+        out["ips"] = [{"value": r["ip"], "label": f"{r['ip']} · {r['hostname']}" if r["hostname"] else r["ip"]} for r in
+                      db.rows(f"SELECT h.ip, h.hostname FROM hosts h WHERE {s} ORDER BY h.ip_num LIMIT 200", prm)]
+    if "org" in want:
+        s, prm = hw("org")
+        out["org"] = _rows_kv(f"SELECT COALESCE(NULLIF(h.org,''),h.asn_holder) k, COUNT(*) n FROM hosts h WHERE {s} GROUP BY 1 ORDER BY n DESC LIMIT 200", prm)
+    if "ipver" in want:
+        s, prm = hw("ipver")
+        out["ipver"] = [dict(e, label="IPv" + e["value"]) for e in
+                        _rows_kv(f"SELECT CASE WHEN h.ip LIKE '%:%' THEN '6' ELSE '4' END k, COUNT(*) n FROM hosts h WHERE {s} GROUP BY 1 ORDER BY 1", prm)]
+    if "cloud" in want:
+        s, prm = hw("cloud")
+        by = {r["o"]: r["n"] for r in db.rows(f"SELECT {_ORG} o, COUNT(*) n FROM hosts h WHERE {s} GROUP BY 1", prm)}
+        out["cloud"] = sorted(({"value": k, "n": sum(by.get(o, 0) for o in v)} for k, v in _cloud_orgs().items()), key=lambda e: -e["n"])
+    if "vt" in want:
+        s, prm = hw("vt")
+        r = db.one(f"""SELECT COUNT(*) total, SUM(t.ip IS NOT NULL AND t.malicious+t.suspicious>0) bad, SUM(t.ip IS NOT NULL AND t.malicious+t.suspicious=0) ok
+                      FROM hosts h LEFT JOIN threat_intel t ON t.ip=h.ip AND t.source='virustotal' WHERE {s}""", prm)
+        bad, ok = r["bad"] or 0, r["ok"] or 0
+        out["vt"] = [{"value": "flagged", "label": "Flagged", "n": bad}, {"value": "clean", "label": "Clean", "n": ok},
+                     {"value": "unchecked", "label": "Not checked", "n": (r["total"] or 0) - bad - ok}]
+    if "nessus" in want:
+        s, prm = hw("nessus")
+        st, cnt = _nessus_states(), {}
+        for r in db.rows(f"SELECT h.ip FROM hosts h WHERE {s}", prm):
+            cnt[st.get(r["ip"], "unknown")] = cnt.get(st.get(r["ip"], "unknown"), 0) + 1
+        out["nessus"] = [{"value": k, "label": _NESSUS_LABEL.get(k, k.replace("_", " ").capitalize()), "n": n} for k, n in sorted(cnt.items(), key=lambda x: -x[1])]
+    if "type" in want:
+        s, prm = w.sql()
+        out["type"] = [{"value": "ip", "label": "IP address", "n": db.one(f"SELECT COUNT(*) n FROM hosts h WHERE {s}", prm)["n"]}]
+    if "public" in want:
+        s, prm = hw("public")
+        r = db.one(f"SELECT COUNT(*) total, SUM(COALESCE({PRIVATE_IP},0)) priv FROM hosts h WHERE {s}", prm)
+        out["public"] = [{"value": "1", "label": "Public", "n": (r["total"] or 0) - (r["priv"] or 0)}, {"value": "0", "label": "Private", "n": r["priv"] or 0}]
+    if "risk_band" in want:
+        s, prm = hw("risk_band")
+        r = db.one("SELECT " + ", ".join(f'SUM({sql}) "{k}"' for k, (_, sql) in RISK_BANDS.items()) + f" FROM hosts h WHERE {s}", prm)
+        out["risk_band"] = [{"value": k, "label": RISK_BANDS[k][0], "n": r[k] or 0} for k in RISK_BANDS]
+    if "seen_days" in want:
+        s, prm = hw("seen_days")
+        out["seen_days"] = [{"value": str(d), "label": lab, "n": db.one(f"SELECT COUNT(*) n FROM hosts h WHERE {s} AND h.last_seen>=?",
+                             prm + [db.iso(db.now() - timedelta(days=d))])["n"]} for d, lab in SEEN_DAYS]
     if "attribution" in want:
         s, prm = hw("attribution")
         out["attribution"] = _rows_kv(f"SELECT LOWER(COALESCE(NULLIF(h.attribution,''),'unverified')) k, COUNT(*) n FROM hosts h WHERE {s} GROUP BY 1 ORDER BY n DESC", prm)
@@ -663,6 +768,20 @@ def service_where(p):
         w.add("risky", "p.risk>=80")
     if p.get("new") == "1":
         w.add("new", "p.baselined=0")
+    ips = [x.strip() for x in str(p.get("ips") or "").replace("|", ",").split(",") if x.strip()]
+    if ips:
+        s, prm = _in("p.ip", ips)
+        w.add("ips", s, prm)
+    for key, expr in (("hostname", _SVC_HOST), ("response", _SVC_RESP)):
+        if _multi(p, key):
+            s, prm = _in(expr, _multi(p, key))
+            w.add(key, s, prm)
+    bands = [RISK_BANDS[x][1].replace("h.risk", "p.risk") for x in _multi(p, "risk_band") if x in RISK_BANDS]
+    if bands:
+        w.add("risk_band", " OR ".join(f"({b})" for b in bands))
+    for key, col in (("first_days", "p.first_seen"), ("seen_days", "p.last_seen")):
+        if str(p.get(key) or "").isdigit() and int(p[key]):
+            w.add(key, f"{col}>=?", [db.iso(db.now() - timedelta(days=min(int(p[key]), 3650)))])
     eq, ep = _evidence(p, "p.source", "ports")
     if eq:
         w.add("evidence", eq, ep)
@@ -685,6 +804,8 @@ def _evidence(p, col, table):
     return f"COALESCE({col},'') IN ({','.join('?' * len(keep))})", keep
 
 
+_SVC_HOST = "COALESCE(NULLIF(h.hostname,''),'(none)')"
+_SVC_RESP = "COALESCE(NULLIF(p.http,''),'(none)')"
 _SVC_FROM = "FROM ports p LEFT JOIN hosts h ON h.ip=p.ip"
 
 
@@ -697,6 +818,23 @@ def _svc_facets(w, want, kind="active"):
         lab = f", MAX({label}) lab" if label else ""
         return _rows_kv(f"SELECT {expr} k{lab}, COUNT(*) n {_SVC_FROM} WHERE {s} GROUP BY 1 ORDER BY n DESC, k LIMIT {limit}", prm, "lab" if label else None)
 
+    if "ips" in want:
+        out["ips"] = grp("ips", "p.ip", "h.hostname", 200)
+        for e in out["ips"]:
+            e["label"] = f"{e['value']} · {e['label']}" if e.get("label") else e["value"]
+    if "hostname" in want:
+        out["hostname"] = grp("hostname", _SVC_HOST, limit=200)
+    if "response" in want:
+        out["response"] = grp("response", _SVC_RESP, limit=200)
+    if "risk_band" in want:
+        s, prm = w.sql(exclude="risk_band")
+        r = db.one("SELECT " + ", ".join(f'SUM({sql.replace("h.risk", "p.risk")}) "{k}"' for k, (_, sql) in RISK_BANDS.items()) + f" {_SVC_FROM} WHERE {s}", prm)
+        out["risk_band"] = [{"value": k, "label": RISK_BANDS[k][0], "n": r[k] or 0} for k in RISK_BANDS]
+    for key, col in (("first_days", "p.first_seen"), ("seen_days", "p.last_seen")):
+        if key in want:
+            s, prm = w.sql(exclude=key)
+            out[key] = [{"value": str(d), "label": lab, "n": db.one(f"SELECT COUNT(*) n {_SVC_FROM} WHERE {s} AND {col}>=?",
+                         prm + [db.iso(db.now() - timedelta(days=d))])["n"]} for d, lab in SEEN_DAYS]
     if "port" in want:
         out["port"] = grp("port", "p.port")
     if "service" in want:
@@ -865,6 +1003,9 @@ def finding_where(p):
             pass
     if p.get("ip"):
         w.add("ip", "v.ip=?", [p["ip"]])
+    if _multi(p, "name"):
+        s, prm = _in("v.name", _multi(p, "name"))
+        w.add("name", s, prm)
     if p.get("new") == "1":
         w.add("new", "v.baselined=0")
     if p.get("source"):
@@ -921,6 +1062,8 @@ def _find_facets(w, want):
 
     if "port" in want:
         out["port"] = grp("port", "v.port")
+    if "name" in want:
+        out["name"] = grp("name", "v.name")
     if "service" in want:
         out["service"] = grp("service", "LOWER(COALESCE(NULLIF(pp.service,''),'unknown'))",
                              joins="LEFT JOIN ports pp ON pp.ip=v.ip AND pp.port=v.port AND COALESCE(pp.proto,'tcp')='tcp'")

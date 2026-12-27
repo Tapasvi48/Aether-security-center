@@ -128,6 +128,21 @@ class HostTests(unittest.TestCase):
                 self.assertEqual(a[k], b[k], k)
             self.assertEqual([p["port"] for p in a["ports"]], [p["port"] for p in b["ports"]])
 
+    def test_add_filter_fields(self):
+        """The Assets page's "Add filter" fields: each value returns exactly the count its own option shows."""
+        d = self.get(size=1, facets="ips,org,ipver,public,risk_band,seen_days")
+        for k in ("org", "ipver", "public", "risk_band", "seen_days"):
+            opts = [e for e in d["facets"][k] if e["n"]]
+            self.assertTrue(opts, k)
+            for e in opts[:4]:
+                if "|" not in e["value"]:
+                    self.assertEqual(self.get(size=1, facets=0, **{k: e["value"]})["total"], e["n"], (k, e["value"]))
+        self.assertEqual(sum(e["n"] for e in d["facets"]["risk_band"]), d["total"])
+        two = [e["value"] for e in d["facets"]["ips"][:2]]
+        self.assertEqual(self.get(size=5, facets=0, ips=",".join(two))["total"], 2)
+        self.assertEqual(self.get(size=5, facets=0, ips="|".join(two))["total"], 2)
+        self.assertEqual(self.get(size=1, facets=0, risk_band="nope", ipver="9")["total"], d["total"])   # unknown values are ignored
+
     def test_sorting(self):
         asc = [r["ip_num"] for r in self.get(size=50, sort="ip", dir="asc", facets=0)["rows"]]
         self.assertEqual(asc, sorted(asc))

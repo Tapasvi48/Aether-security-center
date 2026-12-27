@@ -70,7 +70,7 @@
 
       <section class="card overflow-hidden">
         <div class="px-4 py-3 border-b border-border text-[13px] font-semibold">Recently sent</div>
-        <table data-native-filters="1" class="w-full text-[12.5px]"><thead><tr class="text-left text-[11.5px] text-muted bg-[#fafbfc] border-b border-border">
+        <table class="w-full text-[12.5px]"><thead><tr class="text-left text-[11.5px] text-muted bg-[#fafbfc] border-b border-border">
           <th class="pl-4 pr-2 py-2 font-medium">Scan here</th><th class="px-2 py-2 font-medium">On the central console</th><th class="px-2 py-2 font-medium">Status</th><th class="px-2 py-2 font-medium">Detail</th><th class="pl-2 pr-4 py-2 font-medium text-right">When</th></tr></thead>
           <tbody>${recent || `<tr><td colspan="5" class="px-4 py-8 text-center text-muted">Nothing sent yet.</td></tr>`}</tbody></table></section>
     </div>`;

@@ -724,6 +724,11 @@ def overview(s=None):
 import re as _re
 import sqlite3 as _sqlite3
 
+# The one saved profile every install starts with: a plain, fully editable copy of the Standard steps, named "Custom".
+# Its key is fixed (seeds, cadences and past scans may name it) and is NOT the "custom" sentinel profile_of returns.
+DEFAULT_PROFILE_KEY = "custom-scan"
+DEFAULT_PROFILE_NAME = "Custom"
+
 KEY_RX = _re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 RESERVED_KEYS = frozenset(PROFILES) | {"policy", "default", "none", "custom", "all", "new", "steps", "preview", "seed",
                                        "own", "cadence",
@@ -863,6 +868,27 @@ def list_profiles():
 def profile_name(key):
     p = get_profile(key) if key else None
     return p["name"] if p else ""
+
+
+def saved_profiles():
+    """Only the operator's saved profiles (the read-only built-in presets excluded), by name."""
+    return [_row_profile(r) for r in _safe_rows("SELECT * FROM scan_profiles ORDER BY LOWER(name), id")]
+
+
+def ensure_default_profile(who="system"):
+    """Guarantee at least one saved profile exists, so the profile builder always has something to show and run. An
+    empty table gets one named "Custom", copied from the Standard built-in. Returns the default profile's key (or ""
+    when the schema is not ready yet). Idempotent and safe to call on every list."""
+    rows = _safe_rows("SELECT key FROM scan_profiles ORDER BY id LIMIT 1")
+    if rows:
+        return rows[0]["key"]
+    prof, errs = create_profile(
+        {"name": DEFAULT_PROFILE_NAME, "key": DEFAULT_PROFILE_KEY, "from": "standard",
+         "description": "Your editable scan profile — pick the tools and stages to run, then save."}, who=who)
+    if errs:   # a concurrent create won the race, or the schema is missing: use whatever exists now
+        rows = _safe_rows("SELECT key FROM scan_profiles ORDER BY id LIMIT 1")
+        return rows[0]["key"] if rows else ""
+    return prof["key"]
 
 
 def _slug(name):

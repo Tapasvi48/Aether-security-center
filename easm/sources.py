@@ -20,6 +20,7 @@ carries on):
    * OpenVAS / Greenbone — GMP over OSP against a scanner daemon you run yourself (see openvas_run).
 """
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -158,12 +159,44 @@ def _resolve(t):
     return "", ""
 
 
+def _tool_cache_path():
+    return os.path.join(os.path.dirname(db.DB_PATH), "tool_status.json")
+
+
+def _tool_cache_save(data):
+    try:
+        with open(_tool_cache_path(), "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+    except (OSError, TypeError):
+        pass
+
+
+def _tool_cache_load():
+    """The last run's answer, marked old, so the first page after a restart does not wait for the probes."""
+    try:
+        with open(_tool_cache_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict) and set(data) == {t["key"] for t in TOOLS}:
+            _TOOL_CACHE.update(at=0, data=data)
+    except (OSError, ValueError):
+        pass
+
+
 def tool_status(force=False):
     """{key: {label, cat, what, wired, found, path, version}} for the integrations grid. Cached for an hour: the tool
     set only changes when the image is rebuilt (which restarts the process), and `force` re-reads it on demand.
     Each probe runs `<tool> --version`; run one after another they cost ~8s cold, so they run concurrently."""
+    if not force:
+        if not _TOOL_CACHE["data"]:
+            _tool_cache_load()
+        data = _TOOL_CACHE["data"]
+        if data:
+            if time.time() - _TOOL_CACHE["at"] >= 3600 and not _TOOL_LOCK.locked():
+                # an old answer is shown at once and refreshed behind it: ~30 version probes held the page for 10-20 s
+                threading.Thread(target=lambda: tool_status(force=True), daemon=True, name="tool-probe-refresh").start()
+            return data
     with _TOOL_LOCK:
-        if not force and _TOOL_CACHE["data"] and time.time() - _TOOL_CACHE["at"] < 3600:
+        if _TOOL_CACHE["data"] and time.time() - _TOOL_CACHE["at"] < (5 if force else 3600):
             return _TOOL_CACHE["data"]
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=12) as ex:
@@ -175,6 +208,7 @@ def tool_status(force=False):
             if egress.banned(t["key"]):
                 out[t["key"]].update(removed=True, wired=egress.banned_reason(t["key"]) or egress.BANNED_REASON)
         _TOOL_CACHE.update(at=time.time(), data=out)
+        _tool_cache_save(out)
         return out
 
 

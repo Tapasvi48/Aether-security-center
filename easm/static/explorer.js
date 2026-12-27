@@ -50,7 +50,7 @@
     port: { label: "Port", icon: "plugs-connected", fmt: (e) => `${e.value}${typeof SVCNAME !== "undefined" && SVCNAME[e.value] ? ` · ${SVCNAME[e.value]}` : ""}`, mono: true },
     service: { label: "Service", icon: "plug" },
     product: { label: "Product", icon: "package" },
-    severity: { label: "Severity", icon: "warning", fmt: (e) => cap(e.value), chips: true },
+    severity: { label: "Severity", icon: "warning", fmt: (e) => cap(e.value), tone: (e) => SEVTONE[e.value] },
     asn: { label: "ASN", icon: "tree-structure", fmt: (e) => e.label ? `${e.value} · ${e.label}` : e.value },
     country: { label: "Country", icon: "globe-hemisphere-west" },
     target: { label: "Seed", icon: "crosshair", fmt: (e) => e.label || `Seed ${e.value}` },
@@ -60,73 +60,44 @@
     proto: { label: "Protocol", icon: "arrows-left-right", fmt: (e) => String(e.value).toUpperCase() },
     category: { label: "Tag", icon: "tag" },
     os: { label: "OS", icon: "desktop" }, netname: { label: "Network", icon: "network" },
+    name: { label: "Finding", icon: "bug-beetle" }, hostname: { label: "Hostname", icon: "textbox" }, response: { label: "Response", icon: "chat-text" }, first_days: { label: "First seen", icon: "calendar-plus", single: true, fmt: (e) => e.label || `Last ${e.value} days` },
+    cloud: { label: "Cloud provider", icon: "cloud" }, vt: { label: "VirusTotal", icon: "shield-check", single: true, fmt: (e) => e.label || cap(e.value) }, nessus: { label: "Nessus scan", icon: "shield-check", fmt: (e) => e.label || cap(String(e.value).replace(/_/g, " ")) }, type: { label: "Type", icon: "tag", fmt: (e) => e.label || "IP address" },
+    ips: { label: "Asset", icon: "monitor", fmt: (e) => e.label || e.value, find: async (q) => ((await api(`/explore/hosts?${EX.qs({ q, size: 50, facets: "0" })}`)).rows || []).map((r) => ({ value: r.ip, label: r.hostname ? `${r.ip} · ${r.hostname}` : r.ip })) },
+    org: { label: "Owner / Org", icon: "buildings" }, public: { label: "Public?", icon: "globe-simple", fmt: (e) => e.label || (e.value === "1" ? "Public" : "Private") }, ipver: { label: "IP version", icon: "hash", fmt: (e) => e.label || `IPv${e.value}` },
+    risk_band: { label: "Risk", icon: "gauge", fmt: (e) => e.label || cap(e.value) }, seen_days: { label: "Last seen", icon: "calendar-blank", single: true, fmt: (e) => e.label || `Last ${e.value} days` },
     attribution: { label: "Attribution", icon: "git-fork", fmt: (e) => cap(e.value) }, tag: { label: "Tag", icon: "tag" },
   };
   const fmtVal = (key, e) => { const d = EX.FACETS[key] || {}; return d.fmt ? d.fmt(e) : String(e.value); };
 
-  /* One bar of filter pills. o = { keys, facets, get(key) -> [values], set(key, values), total, totalAll, noun, extra }
-     Pills open a checklist with counts; severity draws as coloured chips; KEV is a toggle; the active filters show
-     underneath as removable chips with a Clear all. */
+  /* The filter bar. o = { keys, facets, get(key) -> [values], set(key, values), total, totalAll, noun, extraChips, clearAll }
+     The first few fields are always there; every other field sits under "Add filter" and joins the bar once it is set.
+     Each opens the same searchable pick-list with counts (table-ui.js). */
+  const defOf = (o, key) => (o.defs || {})[key] || EX.FACETS[key] || { label: key };
+  const openFacet = (anchor, key, o, back) => { const d = defOf(o, key), fmtV = (e) => (d.fmt ? d.fmt(e) : e.label != null ? e.label : str_(e.value));
+    return TU.menu(anchor, { title: d.label, single: d.single, search: d.find, back, selected: o.get(key), width: ["ips", "asn", "org", "asset"].includes(key) ? 320 : 256,
+      options: (d.options || (o.facets || {})[key] || []).map((e) => ({ value: e.value, label: fmtV(e), n: e.n, tone: d.tone ? d.tone(e) : "" })),
+      onApply: (vals) => o.set(key, vals) }); };
+  EX.openFacet = openFacet;
   EX.facetBar = (host, o) => {
     if (!host) return;
-    const F = o.facets || {};
-    const pill = (key) => {
-      const d = EX.FACETS[key] || { label: key }, sel = o.get(key), list = F[key] || [];
-      if (d.toggle) {
-        const on = sel.includes(d.toggle), n = (list[0] || {}).n;
-        return `<button type="button" data-exft="${key}" aria-pressed="${on}" class="h-8 px-3 rounded-full border text-[12.5px] inline-flex items-center gap-1.5 transition-colors ${on ? "border-crit/40 bg-crit/10 text-crit" : "border-border bg-surface text-fg2 hover:border-borderStrong"}">${ph(d.icon, "text-[13px]")}${d.label}${n != null ? `<span class="tnum ${on ? "" : "text-muted"}">${fmt(n)}</span>` : ""}</button>`;
-      }
-      if (d.chips) {
-        return `<span class="inline-flex flex-wrap max-w-full items-center gap-1 rounded-[16px] border border-border bg-surface pl-2.5 pr-1 min-h-8 py-0.5"><span class="text-[12px] text-muted mr-0.5">${d.label}</span>${list.map((e) => { const on = sel.includes(e.value);
-          return `<button type="button" data-exfc="${key}" data-v="${esc(e.value)}" aria-pressed="${on}" class="h-6 px-2 rounded-full text-[12px] inline-flex items-center gap-1 transition-colors ${on ? "bg-accent/12 text-accent ring-1 ring-accent/40" : "hover:bg-surface2"}"><span class="${on ? "" : SEVTONE[e.value] || "text-fg2"} font-medium">${esc(fmtVal(key, e))}</span><span class="tnum text-muted">${fmt(e.n)}</span></button>`; }).join("") || `<span class="text-[12px] text-muted px-1.5">none</span>`}</span>`;
-      }
-      const n = sel.length;
-      return `<button type="button" data-exfm="${key}" class="h-8 pl-3 pr-2 rounded-full border text-[12.5px] inline-flex items-center gap-1.5 transition-colors ${n ? "border-accent/40 bg-accent/[.07] text-accent" : "border-border bg-surface text-fg2 hover:border-borderStrong"}">${ph(d.icon || "funnel-simple", "text-[13px]")}${d.label}${n ? `<span class="grid place-items-center min-w-[18px] h-[18px] px-1 rounded-full bg-accent text-white text-[10.5px] font-semibold tnum">${n}</span>` : `<span class="text-muted tnum text-[11.5px]">${list.length ? fmt(list.length) : ""}</span>`}${ph("caret-down", "text-[11px] opacity-70")}</button>`;
-    };
-    const chips = [];
-    o.keys.forEach((key) => o.get(key).forEach((val) => {
-      const e = (F[key] || []).find((x) => String(x.value) === String(val)) || { value: val };
-      const d = EX.FACETS[key] || { label: key };
-      chips.push({ key, val, label: d.toggle ? d.label : `${d.label}: ${fmtVal(key, e)}`, n: e.n });
-    }));
-    (o.extraChips || []).forEach((c) => chips.push(c));
-    const shown = o.total != null ? `<span class="text-[12.5px] text-muted whitespace-nowrap" data-ex-count>Showing <b class="text-fg tnum font-semibold">${fmt(o.total)}</b>${o.totalAll != null && o.totalAll !== o.total ? ` of <span class="tnum">${fmt(o.totalAll)}</span>` : ""} ${esc(o.noun || "rows")}${o.took != null ? `<span class="ml-1.5 text-[11px] text-muted/80 tnum" title="Server time">${o.took < 1 ? "<1" : Math.round(o.took)} ms</span>` : ""}</span>` : "";
-    // on a phone the pills fold behind one Filters button; the count line and the active chips stay visible
-    const open = host.dataset.exopen === "1", nOn = chips.length;
-    host.innerHTML = `<div class="flex items-center gap-2 sm:hidden"><button type="button" data-exfopen class="h-8 px-3 rounded-full border text-[12.5px] inline-flex items-center gap-1.5 ${nOn ? "border-accent/40 bg-accent/[.07] text-accent" : "border-border bg-surface text-fg2"}">${ph("funnel-simple", "text-[13px]")}Filters${nOn ? ` · ${nOn}` : ""}${ph(open ? "caret-up" : "caret-down", "text-[11px]")}</button><span class="ml-auto">${shown}</span></div>
-      <div class="${open ? "flex" : "hidden"} sm:flex flex-wrap items-center gap-1.5 max-sm:mt-2">${o.keys.map(pill).join("")}${o.after || ""}<span class="ml-auto pl-2 hidden sm:inline">${shown}</span></div>
-      ${chips.length ? `<div class="flex flex-wrap items-center gap-1.5 mt-2">${chips.map((c, i) => `<button type="button" data-exfx="${i}" class="inline-flex items-center gap-1.5 h-7 pl-2.5 pr-2 rounded-full border border-accent/30 bg-accent/[.07] text-[12px] text-accent hover:bg-accent/15 transition-colors" title="Remove this filter">${esc(c.label)}${c.n != null ? `<span class="tnum opacity-70">${fmt(c.n)}</span>` : ""}${ph("x", "text-[11px]")}</button>`).join("")}<button type="button" data-exfclear class="h-7 px-2 text-[12px] text-muted hover:text-fg">Clear all</button></div>` : ""}`;
-    const fo = host.querySelector("[data-exfopen]"); if (fo) fo.onclick = () => { host.dataset.exopen = open ? "0" : "1"; EX.facetBar(host, o); };
-    host.querySelectorAll("[data-exft]").forEach((b) => b.onclick = () => { const k = b.dataset.exft, t = EX.FACETS[k].toggle; o.set(k, o.get(k).includes(t) ? [] : [t]); });
-    host.querySelectorAll("[data-exfc]").forEach((b) => b.onclick = () => { const k = b.dataset.exfc, val = b.dataset.v, cur = o.get(k); o.set(k, cur.includes(val) ? cur.filter((x) => x !== val) : [...cur, val]); });
-    host.querySelectorAll("[data-exfm]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); openMenu(b, b.dataset.exfm, o); });
-    host.querySelectorAll("[data-exfx]").forEach((b) => b.onclick = () => { const c = chips[+b.dataset.exfx]; if (c.clear) c.clear(); else o.set(c.key, o.get(c.key).filter((x) => x !== c.val)); });
-    const ca = host.querySelector("[data-exfclear]"); if (ca) ca.onclick = () => (o.clearAll ? o.clearAll() : o.keys.forEach((k) => o.get(k).length && o.set(k, [], true)));
+    const F = o.facets || {}, extra = o.extraChips || [];
+    const lab = (key, val) => { const d = defOf(o, key), e = (d.options || F[key] || []).find((x) => str_(x.value) === str_(val)) || { value: val }; return d.fmt ? d.fmt(e) : e.label != null ? e.label : str_(e.value); };
+    const lead = o.lead || o.keys.filter((k) => !defOf(o, k).toggle).slice(0, 3);
+    const inBar = o.keys.filter((k) => lead.includes(k) || o.get(k).length), any = o.any != null ? o.any : o.keys.some((k) => o.get(k).length) || extra.length;
+    const shown = o.total != null ? `<span class="text-[12.5px] text-muted whitespace-nowrap" data-ex-count><b class="text-fg tnum font-semibold">${fmt(o.total)}</b>${o.totalAll != null && o.totalAll !== o.total ? ` of <span class="tnum">${fmt(o.totalAll)}</span>` : ""} ${esc(o.noun || "rows")}</span>` : "";
+    host.innerHTML = `<div class="flex flex-wrap items-center gap-1.5">${inBar.map((k) => { const d = defOf(o, k);
+      return d.toggle ? `<span class="tu-btn on">${ph(d.icon, "text-[14px] text-crit")}${esc(d.label)}<button type="button" class="rm" data-exx="${k}" aria-label="Remove ${esc(d.label)} filter">${ph("x", "text-[11px]")}</button></span>`
+        : TU.pill({ attrs: `data-exp="${k}"`, removeAttrs: `data-exx="${k}"`, label: d.label, icon: d.icon, values: o.get(k).map((x) => lab(k, x)) }); }).join("")}
+      ${extra.map((c, i) => `<span class="tu-btn on">${esc(c.label)}<button type="button" class="rm" data-exe="${i}" aria-label="Remove ${esc(c.label)}">${ph("x", "text-[11px]")}</button></span>`).join("")}
+      ${o.after || ""}${TU.addBtn("data-exadd")}${any ? TU.resetBtn("data-exreset") : ""}<span class="ml-auto pl-2">${shown}</span></div>`;
+    host.querySelectorAll("[data-exx]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); o.set(b.dataset.exx, []); });
+    host.querySelectorAll("[data-exe]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); extra[+b.dataset.exe].clear(); });
+    host.querySelectorAll("[data-exp]").forEach((b) => b.onclick = () => openFacet(b, b.dataset.exp, o));
+    host.querySelector("[data-exadd]").onclick = (e) => { e.stopPropagation(); TU.addFilter(e.currentTarget, o.keys.map((k) => { const d = defOf(o, k);
+      return { label: d.label, icon: d.icon, count: o.get(k).length, open: (a, back) => (d.toggle ? o.set(k, o.get(k).length ? [] : [d.toggle]) : openFacet(a, k, o, back)) }; })); };
+    const r = host.querySelector("[data-exreset]"); if (r) r.onclick = () => (o.clearAll ? o.clearAll() : o.keys.forEach((k) => o.get(k).length && o.set(k, [], true)));
   };
-
-  function openMenu(anchor, key, o) {
-    const d = EX.FACETS[key] || { label: key }, sel = new Set(o.get(key));
-    const list = [...(o.facets[key] || [])];
-    sel.forEach((v) => { if (!list.some((e) => String(e.value) === v)) list.push({ value: v, n: 0 }); });   // a picked value the slice no longer has
-    const max = Math.max(1, ...list.map((e) => e.n || 0));
-    const rows = (flt) => list.filter((e) => !flt || fmtVal(key, e).toLowerCase().includes(flt)).map((e) => `<label class="relative flex items-center gap-2.5 px-2 py-1.5 rounded-md hover:bg-surface2 cursor-pointer">
-        <span class="absolute left-0 bottom-0.5 h-[2px] rounded-full bg-accent/25" style="width:${Math.round(((e.n || 0) / max) * 100)}%"></span>
-        <input type="${d.single ? "radio" : "checkbox"}" name="exf-${key}" value="${esc(e.value)}" ${sel.has(String(e.value)) ? "checked" : ""} class="size-4 accent-[#2b4bf2] shrink-0"/>
-        <span class="truncate flex-1 ${d.mono ? "font-mono text-[12px]" : ""}" title="${esc(fmtVal(key, e))}">${esc(fmtVal(key, e))}</span><span class="tnum text-[12px] text-muted">${fmt(e.n || 0)}</span></label>`).join("")
-      || `<div class="px-2 py-3 text-[12px] text-muted">No values in this result.</div>`;
-    const pop = qsMenu(anchor, `<div class="px-2 pt-1.5 pb-1 flex items-center justify-between"><span class="text-[11px] font-semibold uppercase tracking-wide text-muted">${esc(d.label)}</span><span class="text-[11px] text-muted">count in the current result</span></div>
-      ${list.length > 8 ? `<div class="px-1.5 pb-1"><input data-exfq placeholder="Find a value" class="h-8 w-full rounded-md border border-border px-2.5 text-[12.5px] outline-none focus:border-borderStrong"/></div>` : ""}
-      <div data-exfl class="max-h-72 overflow-y-auto px-0.5">${rows("")}</div>
-      <div class="flex items-center justify-between gap-2 border-t border-border mt-1 px-1.5 pt-2 pb-0.5"><button type="button" data-exfn class="h-8 px-2.5 rounded-md text-[12.5px] text-muted hover:text-fg hover:bg-surface2">Clear</button><button type="button" data-exfok class="h-8 px-3.5 rounded-md bg-accent text-white text-[12.5px] font-medium hover:bg-accent/90">Apply</button></div>`);
-    pop.style.width = "300px";
-    const fq = pop.querySelector("[data-exfq]");
-    const picked = () => [...pop.querySelectorAll("input[name]:checked")].map((x) => x.value);
-    if (fq) { setTimeout(() => fq.focus(), 0); fq.oninput = () => { const keep = new Set(picked()); pop.querySelector("[data-exfl]").innerHTML = rows(fq.value.trim().toLowerCase()); pop.querySelectorAll("input[name]").forEach((x) => { x.checked = keep.has(x.value) || sel.has(x.value) && !pop.dataset.touched; }); }; }
-    pop.addEventListener("change", () => { pop.dataset.touched = "1"; });
-    pop.querySelector("[data-exfok]").onclick = () => { const v = picked(); pop.remove(); o.set(key, v); };
-    pop.querySelector("[data-exfn]").onclick = () => { pop.remove(); o.set(key, []); };
-    pop.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); pop.querySelector("[data-exfok]").click(); } });
-  }
+  function str_(x) { return String(x == null ? "" : x); }
 
   /* ---------------------------------------------------------------- "/" focuses the page's search box */
   document.addEventListener("keydown", (e) => {
@@ -144,7 +115,7 @@
      o = { v, route, key, path, heads, colParams {head: param}, sortMap {colIndex: sortKey}, facets [keys],
            colFacets {param: facetKey}, extraFacets "os,netname", scope [param names passed through], noun }
      Lays out a facet bar above the qpage table and returns the fetch function qpage expects, extended with
-     .colValues (column filter choices from the server facets) and .csv (export every matching row). */
+     .colOptions (column filter choices from the server facets) and .csv (export every matching row). */
   EX.qfetch = (o) => {
     const rq = state.routeQuery || {};
     const plain = o.heads.map((h) => String(h).replace(/<[^>]*>/g, "").trim());
@@ -153,12 +124,12 @@
     // the URL is the source of truth for every filter: a shared link or a back step lands on exactly that slice
     st.q = rq.q || ""; st.page = Math.max(1, +rq.page || 1); st.size = [25, 50, 100, 200].includes(+rq.size) ? +rq.size : (st.size || 25);
     st.colFilters = {}; st.ex = {};
-    Object.entries(colOf).forEach(([prm, i]) => { if (rq[prm] && i >= 0) st.colFilters[i] = EX.list(rq[prm]); });
+    Object.entries(colOf).forEach(([prm, i]) => { if (rq[prm] && i >= 0) st.colFilters[i] = EX.list(prm === "ips" ? rq[prm].replace(/,/g, "|") : rq[prm]); });
     o.facets.forEach((k) => { if (!(k in colOf) && rq[k]) st.ex[k] = EX.list(rq[k]); });
     if (rq.sort) { const i = Object.entries(o.sortMap).find(([, s]) => s === rq.sort); st.sort = i ? { i: +i[0], dir: rq.dir === "desc" ? -1 : 1 } : null; } else st.sort = null;
     const scope = Object.fromEntries((o.scope || []).filter((k) => rq[k]).map((k) => [k, rq[k]]));
-    o.v.innerHTML = `<div class="space-y-3 anim"><div data-exbar class="card px-4 py-3"></div><div data-extable></div></div>`;
-    const bar = o.v.querySelector("[data-exbar]"), table = o.v.querySelector("[data-extable]");
+    o.v.innerHTML = `<div class="anim"><div data-extable></div></div>`;
+    const bar = el(`<div data-exbar class="w-full"></div>`), table = o.v.querySelector("[data-extable]");
     let facets = {}, lastSig = null, last = null;
     const get = (k) => (k in colOf ? st.colFilters[colOf[k]] || [] : st.ex[k] || []);
     const filterParams = () => {
@@ -175,9 +146,10 @@
       st.page = 1; pushNext = true; reload();
     };
     let pushNext = false;
-    const paint = (d) => EX.facetBar(bar, { keys: o.facets, facets, get, set, total: d.total, totalAll: d.total_all, noun: o.noun, took: d.took_ms,
+    const paint = (d) => { const slot = table.querySelector("#q-bar"); if (slot && bar.parentNode !== slot) { slot.className = "flex-1 min-w-[260px]"; slot.replaceChildren(bar); const c = table.querySelector("#q-count"); if (c) c.classList.add("hidden"); }
+      EX.facetBar(bar, { keys: o.facets, facets, get, set, total: d.total, totalAll: d.total_all, noun: o.noun, took: d.took_ms,
       extraChips: Object.keys(scope).map((k) => ({ label: `${k === "target" ? "Seed" : cap(k)}: ${scope[k]}`, clear: () => { delete scope[k]; st.page = 1; pushNext = true; reload(); } })),
-      clearAll: () => { st.colFilters = {}; st.ex = {}; Object.keys(scope).forEach((k) => delete scope[k]); st.q = ""; const qq = table.querySelector("#q-q"); if (qq) qq.value = ""; st.page = 1; pushNext = true; reload(); } });
+      clearAll: () => { st.colFilters = {}; st.ex = {}; Object.keys(scope).forEach((k) => delete scope[k]); st.q = ""; const qq = table.querySelector("#q-q"); if (qq) qq.value = ""; st.page = 1; pushNext = true; reload(); } }); };
     const fetch_ = async (s) => {
       st = s;   // qpage keeps its own copy of state[key]: read the filters from the object it passes in
       const f = filterParams(), sig = EX.qs({ ...f, sort: "", dir: "" });
@@ -191,7 +163,8 @@
       return d;
     };
     fetch_.colParams = o.colParams;
-    fetch_.colValues = (head) => { const prm = o.colParams[head]; const k = (o.colFacets || {})[prm] || prm; return (facets[k] || []).map((e) => String(e.value)); };
+    fetch_.ownBar = true;
+    fetch_.colOptions = (head) => { const prm = o.colParams[head]; const k = (o.colFacets || {})[prm] || prm; return (facets[k] || []).map((e) => ({ value: String(e.value), label: fmtVal(k, e), n: e.n })); };
     fetch_.csv = () => EX.download(`${o.path}?${EX.qs({ ...filterParams(), format: "csv" })}`, `${fmt((last && last.total) || 0)} ${o.noun}`);
     fetch_.afterRender = () => {
       const qq = table.querySelector("#q-q");
@@ -208,7 +181,8 @@
   };
 
   /* ---------------------------------------------------------------- Assets tab */
-  const ASSET_FACETS = ["severity", "kev", "port", "service", "asn", "country", "target", "web", "cert"];
+  const ASSET_FACETS = ["ips", "port", "service", "severity", "risk_band", "kev", "asn", "netname", "org", "country", "target", "os", "ipver", "public", "cloud", "type", "nessus", "web", "cert", "attribution", "seen_days"];
+  const ASSET_LEAD = ["port", "service", "severity"];
   const ASSET_SORTS = { ip: "ip", network: "netname", asn: "asn", owner: "org", os: "os", ports: "ports", findings: "findings", risk: "risk", last: "last_seen" };
 
   async function exAssets(v) {
@@ -218,91 +192,132 @@
       q: rq.q || "", page: Math.max(1, +rq.page || 1), size: [25, 50, 100, 200].includes(+rq.size) ? +rq.size : prev.size || 25,
       sort: rq.sort || "", dir: rq.dir === "asc" ? "asc" : rq.sort ? "desc" : "",
       watched: rq.watched === "1", critical: rq.critical === "1", new_ports: rq.new_ports === "1",
-      f: Object.fromEntries(ASSET_FACETS.map((k) => [k, EX.list(rq[k])])),
-      scope: Object.fromEntries(["cidr", "domain", "ips"].filter((k) => rq[k]).map((k) => [k, rq[k]])),
+      f: Object.fromEntries(ASSET_FACETS.map((k) => [k, k === "ips" ? String(rq.ips || "").split(/[|,]/).filter(Boolean) : EX.list(rq[k])])),
+      scope: Object.fromEntries(["cidr", "domain"].filter((k) => rq[k]).map((k) => [k, rq[k]])),
       selected: prev.selected || [],
+      cols: {},   // visible columns (rebuilt from the URL below)
     });
-    const nd = (s) => `<span class="inline-flex items-center gap-1">${s}</span>`;
-    const sortTh = (key, label, cls) => { const on = S.sort === ASSET_SORTS[key];
-      return `<th class="${cls} py-3 font-semibold whitespace-nowrap">${ASSET_SORTS[key] ? `<button type="button" data-exsort="${key}" class="group inline-flex items-center gap-1 hover:text-fg" title="Sort by ${esc(label)}">${label}<span class="${on ? "text-accent" : "text-muted opacity-0 group-hover:opacity-70"}">${ph(on ? (S.dir === "asc" ? "caret-up" : "caret-down") : "arrows-down-up", "text-[12px]")}</span></button>` : nd(label)}</th>`; };
     v.innerHTML = `<div class="space-y-4 anim">
       <div class="flex gap-1 border-b border-[#e4e6eb]"><button data-asset-tab="assets" class="r7tab on shrink-0">Assets</button><button data-asset-tab="seeds" class="r7tab shrink-0">Seeds</button></div>
       <div class="flex flex-wrap items-end justify-between gap-3">
-        <div><div class="text-[22px] font-semibold tracking-tight">Assets</div>
-          <div class="text-[12px] text-muted uppercase tracking-wide mt-0.5"><span id="as-total" class="tnum">—</span> assets in the unified model</div></div>
+        <div class="text-[13.5px] text-fg2"><span id="as-total" class="tnum font-semibold text-fg">—</span> assets</div>
         <div class="flex flex-wrap items-center gap-2">
-          <button id="as-csv" class="btn btn-ghost h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px]" title="Download every asset that matches the current filters">${ph("download-simple", "text-[14px]")}Export CSV</button>
+          <button id="as-csv" class="btn btn-ghost h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px]" title="Download every asset matching the search and filters">${ph("download-simple", "text-[14px]")}Export CSV</button>
           <button id="as-scan" class="btn btn-accent h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px]">${ph("play", "text-[13px]")}Scan surface</button>
           <button id="as-nessus" class="btn btn-ghost h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] disabled:opacity-40 disabled:cursor-not-allowed"></button>
           <button id="as-wf" class="btn btn-ghost h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px] disabled:opacity-40 disabled:cursor-not-allowed">${ph("flow-arrow", "text-[14px]")}Run workflow ${ph("caret-down", "text-[11px]")}</button></div></div>
       <div class="card px-4 py-3 space-y-3">
         <div class="flex flex-wrap items-center gap-2">
-          <div class="relative flex-1 min-w-[240px] max-w-[520px]">${ph("magnifying-glass", "text-[15px] text-muted absolute left-3 top-1/2 -translate-y-1/2")}<input id="as-q" data-ex-search type="search" value="${esc(S.q)}" placeholder="Search IP, CIDR, hostname, port, service, CVE…" title="${esc(SEARCH_HELP)}" autocomplete="off" class="h-9 w-full rounded-xl border border-border bg-surface pl-9 pr-9 text-[13px] outline-none placeholder:text-muted focus:border-borderStrong transition-colors"/>${EX.searchHint}</div>
-          <button id="as-watch" class="h-8 px-3 rounded-[14px] border text-[12.5px] inline-flex items-center gap-1.5 transition-colors ${S.watched ? "bg-[#fff4d6] border-[#e6c15a] text-[#7a5a00]" : "border-border text-fg2 hover:border-borderStrong"}">${ph(S.watched ? "star-fill" : "star", "text-[13px]")}Watchlist</button>
-          <button id="as-crit" class="h-8 px-3 rounded-[14px] border text-[12.5px] inline-flex items-center gap-1.5 transition-colors ${S.critical ? "bg-crit/10 border-crit/40 text-crit" : "border-border text-fg2 hover:border-borderStrong"}">${ph("warning-octagon", "text-[13px]")}Critical only</button>
-          <button id="as-newp" class="h-8 px-3 rounded-[14px] border text-[12.5px] inline-flex items-center gap-1.5 transition-colors ${S.new_ports ? "bg-accent/10 border-accent/40 text-accent" : "border-border text-fg2 hover:border-borderStrong"}">${ph("clock-counter-clockwise", "text-[13px]")}New ports · 7d</button>
-          <span id="as-tokens" class="flex flex-wrap items-center gap-1"></span></div>
+          <div class="relative flex-1 min-w-[240px] max-w-[520px]">${ph("magnifying-glass", "text-[15px] text-muted absolute left-3 top-1/2 -translate-y-1/2")}<input id="as-q" data-ex-search type="search" value="${esc(S.q)}" placeholder="Search IP, CIDR, hostname, port, service, CVE…" title="${esc(SEARCH_HELP)}" autocomplete="off" class="h-8 w-full rounded-lg border border-border bg-surface pl-9 pr-9 text-[13px] outline-none placeholder:text-muted focus:border-borderStrong transition-colors"/>${EX.searchHint}</div>
+          <button id="as-watch" aria-pressed="${!!S.watched}" class="tu-btn ${S.watched ? "!bg-[#fff4d6] !border-[#e6c15a] !text-[#7a5a00]" : ""}">${ph(S.watched ? "star-fill" : "star", "text-[13px]")}Watchlist</button>
+          <button id="as-crit" aria-pressed="${!!S.critical}" class="tu-btn ${S.critical ? "!bg-crit/10 !border-crit/40 !text-crit" : ""}">${ph("warning-octagon", "text-[13px]")}Critical only</button>
+          <button id="as-newp" aria-pressed="${!!S.new_ports}" class="tu-btn ${S.new_ports ? "!bg-accent/10 !border-accent/40 !text-accent" : ""}">${ph("clock-counter-clockwise", "text-[13px]")}New ports · 7d</button>
+          <span id="as-tokens" class="flex flex-wrap items-center gap-1"></span>
+          <button id="as-cols" class="tu-btn ml-auto" title="Show or hide columns">${ph("columns", "text-[14px]")}Columns${ph("caret-down", "text-[11px] opacity-70")}</button></div>
         <div id="as-facets"></div></div>
-      <div class="card overflow-hidden"><div class="overflow-x-auto"><table data-native-filters="1" class="text-[13px] w-full min-w-[1440px]">
-        <thead><tr class="border-b border-border text-left text-fg2">
-          <th class="pl-5 pr-2 py-3 w-9"><input id="as-select-page" type="checkbox" aria-label="Select page assets"/></th>
-          ${sortTh("ip", "Asset", "pl-3 pr-2")}${sortTh("type", "Type", "px-2")}${sortTh("ipver", "IP version", "px-2")}${sortTh("network", "Network", "px-2")}
-          ${sortTh("asn", "ASN", "px-2")}${sortTh("public", "Public?", "px-2")}${sortTh("cloud", "Cloud provider", "px-2")}${sortTh("owner", "Owner / Org", "px-2")}
-          ${sortTh("os", "Operating System", "px-2")}${sortTh("ports", "Open ports", "px-2")}${sortTh("nessus", "Nessus scan", "px-2")}${sortTh("findings", "Findings", "px-2")}
-          ${sortTh("risk", "Risk", "px-2")}${sortTh("last", "Last seen", "pl-2 pr-5")}</tr></thead>
+      <div class="card overflow-hidden"><div class="overflow-auto max-h-[70vh]"><table id="as-table" data-native-filters="1" class="text-[13px] w-full min-w-[1440px]">
+        <thead id="as-head"></thead>
         <tbody id="as-body"></tbody></table></div>
         <div id="as-pager" class="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-t border-border text-[12.5px] text-muted"></div></div></div>`;
-    const COLS = 15;
     const body = $("#as-body", v);
     let facets = {}, lastSig = null, data = { rows: [], total: 0 }, seq = 0, pushNext = false;
-    const params = () => ({ ...S.scope, q: S.q, watched: S.watched, critical: S.critical, new_ports: S.new_ports, ...S.f, sort: S.sort, dir: S.sort ? S.dir : "" });
-    const urlState = () => ({ ...params(), page: S.page > 1 ? S.page : "", size: S.size !== 25 ? S.size : "" });
+    // server params drive the API + CSV export; client-side column filters (cf) and hidden columns live in the hash only
+    const params = () => ({ ...S.scope, q: S.q, watched: S.watched, critical: S.critical, new_ports: S.new_ports, ...S.f, ips: (S.f.ips || []).join(","), sort: S.sort, dir: S.sort ? S.dir : "" });
+    const hiddenList = () => COLDEFS.filter((c) => c.hideable !== false && S.cols[c.id] === false).map((c) => c.id).join(",");
+    const urlState = () => ({ ...params(), cols: hiddenList(), page: S.page > 1 ? S.page : "", size: S.size !== 25 ? S.size : "" });
 
-    const skel = () => { body.innerHTML = Array.from({ length: 8 }).map(() => `<tr class="border-b border-border/50 last:border-0">${Array.from({ length: COLS }).map((_, i) => `<td class="${i ? "px-2" : "pl-5 pr-2"} py-3.5"><span class="inline-block h-3 ${i === 1 ? "w-32" : i ? "w-14" : "w-4"} rounded bg-surface2 animate-pulse"></span></td>`).join("")}</tr>`).join(""); };
     const portNums = (r) => [...new Set((r.ports || []).map((p) => +p.port).filter((n) => Number.isFinite(n)))].sort((a, b) => a - b);
+    const derive = (r) => { const ip = r.ip || "", a = r.asset || {}, sub = r.hostname || a.name || ""; const portAll = portNums(r), portShow = portAll.slice(0, 6).join(", ") + (portAll.length > 6 ? ` +${portAll.length - 6}` : ""); const org = r.org || a.lobs || "—", meta = [r.country, r.seed, a.lobs].filter(Boolean).join(" · "); return { ip, a, sub, portAll, portShow, org, meta }; };
     const boolPill = (on) => `<span class="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-0.5 text-[13px] font-medium ${on ? "bg-good/12 text-good" : "bg-surface2 text-fg2"}">${ph(on ? "check-circle" : "prohibit", "text-[13px]")}${on ? "True" : "False"}</span>`;
     const nessusPill = (s) => { const val = typeof s === "object" && s ? s.status : s; const cfg = { pending: ["Pending", "bg-warn/12 text-warn"], running: ["Running", "bg-accent/12 text-accent"], ok: ["Complete", "bg-good/12 text-good"], imported: ["Imported", "bg-good/12 text-good"], error: ["Failed", "bg-crit/12 text-crit"], not_configured: ["Not configured", "bg-surface2 text-muted"] }[String(val || "unknown").toLowerCase()] || [cap(val || "Unknown"), "bg-surface2 text-muted"];
       return `<span title="${esc(typeof s === "object" && s ? s.message || "" : "")}" class="inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-medium ${cfg[1]}">${cfg[0]}</span>`; };
-    const rowTr = (r) => {
-      const ip = r.ip || "", a = r.asset || {}, sub = r.hostname || a.name || "";
-      const portAll = portNums(r), portShow = portAll.slice(0, 6).join(", ") + (portAll.length > 6 ? ` +${portAll.length - 6}` : "");
-      const org = r.org || a.lobs || "—", meta = [r.country, r.seed, a.lobs].filter(Boolean).join(" · ");
-      return `<tr data-host="${esc(ip)}" class="border-b border-border/50 last:border-0 hover:bg-surface2/40 cursor-pointer align-top">
-        <td class="pl-5 pr-2 py-3.5"><input data-select-ip="${esc(ip)}" type="checkbox" ${S.selected.includes(ip) ? "checked" : ""} aria-label="Select ${esc(ip)}"/></td>
-        <td class="pl-3 pr-2 py-3.5"><div class="flex items-start gap-1.5"><button data-watch="${esc(ip)}" class="shrink-0 mt-0.5 ${r.watched ? "text-[#d29a00]" : "text-muted hover:text-[#d29a00]"} transition-colors" title="${r.watched ? "Remove from watchlist" : "Add to watchlist"}" aria-label="${r.watched ? "Remove from watchlist" : "Add to watchlist"}">${ph(r.watched ? "star-fill" : "star", "text-[15px]")}</button><div class="min-w-[170px]">${ipLink(ip)}${sub ? `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(sub)}">${esc(sub)}</div>` : ""}</div></div></td>
-        <td class="px-2 py-3.5 text-fg2">IP address</td>
-        <td class="px-2 py-3.5 text-fg2">${ip.includes(":") ? "IPv6" : "IPv4"}</td>
-        <td class="px-2 py-3.5 text-fg2"><span class="block truncate max-w-[200px]" title="${esc(r.netname || "")}">${esc(r.netname || "—")}</span></td>
-        <td class="px-2 py-3.5 text-fg2 font-mono">${esc(r.asn || "—")}</td>
-        <td class="px-2 py-3.5">${boolPill(isPublicIp(ip))}</td>
-        <td class="px-2 py-3.5 text-fg2"><span class="block truncate max-w-[140px]">${esc(cloudOf(org) || "—")}</span></td>
-        <td class="px-2 py-3.5"><div class="text-fg2 truncate max-w-[220px]" title="${esc(org)}">${esc(org)}</div>${meta ? `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(meta)}">${esc(meta)}</div>` : ""}</td>
-        <td class="px-2 py-3.5 text-fg2"><span class="block truncate max-w-[190px]">${osCell({ ...r, os: a.os })}</span></td>
-        <td class="px-2 py-3.5"><span class="tnum text-fg">${fmt(portAll.length || r.open_ports || 0)}</span>${portShow ? `<div class="text-[11.5px] text-muted font-mono" style="white-space:nowrap" title="${esc(portAll.join(", "))}">${esc(portShow)}</div>` : ""}</td>
-        <td class="px-2 py-3.5">${nessusPill(r.nessus_status)}</td>
-        <td class="px-2 py-3.5"><span class="tnum ${r.vulns ? "text-crit font-medium" : "text-muted"}">${fmt(r.vulns || 0)}</span>${r.vulns_critical ? `<span class="text-[11px] text-crit font-medium"> · ${fmt(r.vulns_critical)} critical</span>` : ""}${r.vulns_high ? `<span class="text-[11px] text-serious"> · ${fmt(r.vulns_high)} high</span>` : ""}${r.kev ? `<div class="mt-0.5">${kev()}</div>` : ""}</td>
-        <td class="px-2 py-3.5">${riskPill(r.risk || 0)}${r.critical_ports ? `<div class="text-[10.5px] text-crit mt-0.5">${plural(r.critical_ports, "critical port")}</div>` : ""}</td>
-        <td class="pl-2 pr-5 py-3.5 text-fg2 tnum whitespace-nowrap">${dshort(r.last_seen)}${r.new_ports_7d ? `<div class="text-[10.5px] text-accent mt-0.5">${plural(r.new_ports_7d, "new port")} · 7d</div>` : ""}${r.last_change_at ? `<div class="text-[10.5px] text-muted mt-0.5">changed ${rel(r.last_change_at)}</div>` : ""}</td></tr>`;
+
+    /* every column defined once: header classes, cell renderer, the server filter its funnel opens, show/hide */
+    const COLDEFS = [
+      { id: "ip", facet: "ips", label: "Asset", th: "pl-3 pr-2", td: "pl-3 pr-2 py-2.5", sort: "ip", hideable: false,
+        val: (r, d) => `${d.ip} ${d.sub}`,
+        cell: (r, d) => `<div class="flex items-start gap-1.5"><button data-watch="${esc(d.ip)}" class="shrink-0 mt-0.5 ${r.watched ? "text-[#d29a00]" : "text-muted hover:text-[#d29a00]"} transition-colors" title="${r.watched ? "Remove from watchlist" : "Add to watchlist"}" aria-label="${r.watched ? "Remove from watchlist" : "Add to watchlist"}">${ph(r.watched ? "star-fill" : "star", "text-[15px]")}</button><div class="min-w-[170px]">${ipLink(d.ip)}${d.sub ? `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(d.sub)}">${esc(d.sub)}</div>` : ""}</div></div>` },
+      { id: "type", facet: "type", label: "Type", th: "px-2", td: "px-2 py-2.5 text-fg2",
+        val: () => "IP address", cell: () => "IP address" },
+      { id: "ipver", facet: "ipver", label: "IP version", th: "px-2", td: "px-2 py-2.5 text-fg2",
+        val: (r, d) => d.ip.includes(":") ? "IPv6" : "IPv4", cell: (r, d) => d.ip.includes(":") ? "IPv6" : "IPv4" },
+      { id: "network", facet: "netname", label: "Network", th: "px-2", td: "px-2 py-2.5 text-fg2", sort: "netname",
+        val: (r) => r.netname || "", cell: (r) => `<span class="block truncate max-w-[200px]" title="${esc(r.netname || "")}">${esc(r.netname || "—")}</span>` },
+      { id: "asn", facet: "asn", label: "ASN", th: "px-2", td: "px-2 py-2.5 text-fg2 font-mono", sort: "asn",
+        val: (r) => r.asn || "", cell: (r) => esc(r.asn || "—") },
+      { id: "public", facet: "public", label: "Public?", th: "px-2", td: "px-2 py-2.5",
+        val: (r, d) => isPublicIp(d.ip) ? "True" : "False", cell: (r, d) => boolPill(isPublicIp(d.ip)) },
+      { id: "cloud", facet: "cloud", label: "Cloud provider", th: "px-2", td: "px-2 py-2.5 text-fg2",
+        val: (r, d) => cloudOf(d.org) || "", cell: (r, d) => `<span class="block truncate max-w-[140px]">${esc(cloudOf(d.org) || "—")}</span>` },
+      { id: "owner", facet: "org", label: "Owner / Org", th: "px-2", td: "px-2 py-2.5", sort: "org",
+        val: (r, d) => d.org === "—" ? "" : d.org,
+        cell: (r, d) => `<div class="text-fg2 truncate max-w-[220px]" title="${esc(d.org)}">${esc(d.org)}</div>${d.meta ? `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(d.meta)}">${esc(d.meta)}</div>` : ""}` },
+      { id: "os", facet: "os", label: "Operating System", th: "px-2", td: "px-2 py-2.5 text-fg2", sort: "os",
+        val: (r, d) => r.os_guess || d.a.os || r.os || "", cell: (r, d) => `<span class="block truncate max-w-[190px]">${osCell({ ...r, os: d.a.os })}</span>` },
+      { id: "ports", facet: "port", label: "Open ports", th: "px-2", td: "px-2 py-2.5", sort: "ports",
+        val: (r, d) => d.portAll.length || r.open_ports || 0,
+        cell: (r, d) => `<span class="tnum text-fg">${fmt(d.portAll.length || r.open_ports || 0)}</span>${d.portShow ? `<div class="text-[11.5px] text-muted font-mono" style="white-space:nowrap" title="${esc(d.portAll.join(", "))}">${esc(d.portShow)}</div>` : ""}` },
+      { id: "nessus", facet: "nessus", label: "Nessus scan", th: "px-2", td: "px-2 py-2.5",
+        cell: (r) => nessusPill(r.nessus_status) },
+      { id: "findings", facet: "severity", label: "Findings", th: "px-2", td: "px-2 py-2.5", sort: "findings",
+        val: (r) => r.vulns || 0,
+        cell: (r) => `<span class="tnum ${r.vulns ? "text-crit font-medium" : "text-muted"}">${fmt(r.vulns || 0)}</span>${r.vulns_critical ? `<span class="text-[11px] text-crit font-medium"> · ${fmt(r.vulns_critical)} critical</span>` : ""}${r.vulns_high ? `<span class="text-[11px] text-serious"> · ${fmt(r.vulns_high)} high</span>` : ""}${r.kev ? `<div class="mt-0.5">${kev()}</div>` : ""}` },
+      { id: "risk", facet: "risk_band", label: "Risk", th: "px-2", td: "px-2 py-2.5", sort: "risk",
+        val: (r) => r.risk || 0,
+        cell: (r) => `${riskPill(r.risk || 0)}${r.critical_ports ? `<div class="text-[10.5px] text-crit mt-0.5">${plural(r.critical_ports, "critical port")}</div>` : ""}` },
+      { id: "last", facet: "seen_days", label: "Last seen", th: "pl-2 pr-5", td: "pl-2 pr-5 py-2.5 text-fg2 tnum whitespace-nowrap", sort: "last_seen",
+        val: (r) => r.last_seen,
+        cell: (r) => `${dshort(r.last_seen)}${r.new_ports_7d ? `<div class="text-[10.5px] text-accent mt-0.5">${plural(r.new_ports_7d, "new port")} · 7d</div>` : ""}${r.last_change_at ? `<div class="text-[10.5px] text-muted mt-0.5">changed ${rel(r.last_change_at)}</div>` : ""}` },
+    ];
+
+    // rebuild client filters + visible columns from the URL (shared links, back/forward, and the full-view repaint)
+    COLDEFS.forEach((c) => { if (!(c.id in S.cols)) S.cols[c.id] = true; });
+    String(rq.cols || "").split(",").map((s) => s.trim()).filter(Boolean).forEach((id) => { const c = COLDEFS.find((x) => x.id === id); if (c && c.hideable !== false) S.cols[id] = false; });
+    const filteredRows = () => data.rows || [];
+
+    const skel = () => { const n = COLDEFS.filter((c) => S.cols[c.id] !== false).length + 1; body.innerHTML = Array.from({ length: 8 }).map(() => `<tr class="border-b border-border/50 last:border-0">${Array.from({ length: n }).map((_, i) => `<td class="${i ? "px-2" : "pl-5 pr-2"} py-3"><span class="inline-block h-3 ${i === 1 ? "w-32" : i ? "w-14" : "w-4"} rounded bg-surface2 animate-pulse"></span></td>`).join("")}</tr>`).join(""); };
+    const rowTr = (r, vdefs) => { const d = derive(r);
+      return `<tr data-host="${esc(d.ip)}" class="border-b border-border/50 last:border-0 hover:bg-surface2/40 cursor-pointer align-top"><td class="pl-5 pr-2 py-2.5"><input data-select-ip="${esc(d.ip)}" type="checkbox" ${S.selected.includes(d.ip) ? "checked" : ""} aria-label="Select ${esc(d.ip)}"/></td>${vdefs.map((c) => `<td class="${c.td}">${c.cell(r, d)}</td>`).join("")}</tr>`; };
+
+    const headTh = (def) => {
+      const on = def.sort && S.sort === def.sort, active = !!(def.facet && (S.f[def.facet] || []).length);
+      const title = def.sort ? `<button type="button" data-exsort="${def.id}" class="group inline-flex items-center gap-1 hover:text-fg" title="Sort by ${esc(def.label)}">${esc(def.label)}<span class="${on ? "text-accent" : "text-muted opacity-0 group-hover:opacity-70"}">${ph(on ? (S.dir === "asc" ? "caret-up" : "caret-down") : "arrows-down-up", "text-[12px]")}</span></button>` : `<span>${esc(def.label)}</span>`;
+      const flt = def.facet ? TU.funnel(`data-colflt="${def.facet}"`, active, def.label) : "";
+      return `<th class="${def.th} py-2.5 whitespace-nowrap sticky top-0 !bg-surface2 z-20 shadow-[inset_0_-1px_0_#e4e6eb]"><span class="inline-flex items-center gap-1">${title}${flt}</span></th>`;
     };
+    const renderHead = () => {
+      const vdefs = COLDEFS.filter((c) => S.cols[c.id] !== false), head = $("#as-head", v);
+      head.innerHTML = `<tr class="border-b border-border text-left text-fg2"><th class="pl-5 pr-2 py-2.5 w-9 sticky top-0 !bg-surface2 z-20 shadow-[inset_0_-1px_0_#e4e6eb]"><input id="as-select-page" type="checkbox" aria-label="Select page assets"/></th>${vdefs.map(headTh).join("")}</tr>`;
+      const table = $("#as-table", v); if (table) table.style.minWidth = vdefs.length >= 14 ? "1440px" : Math.max(760, vdefs.length * 104 + 56) + "px";
+      head.querySelectorAll("[data-exsort]").forEach((b) => b.onclick = () => { const def = COLDEFS.find((c) => c.id === b.dataset.exsort), s = def.sort; if (S.sort === s) S.dir = S.dir === "asc" ? "desc" : "asc"; else { S.sort = s; S.dir = ["ip", "netname", "asn", "org", "os"].includes(s) ? "asc" : "desc"; } S.page = 1; pushNext = true; renderHead(); load(); });
+      head.querySelectorAll("[data-colflt]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); EX.openFacet(b, b.dataset.colflt, facetOpts()); });
+      const pb = $("#as-select-page", v); if (pb) pb.onchange = (e) => { const ips = filteredRows().map((r) => r.ip); S.selected = e.target.checked ? [...new Set([...S.selected, ...ips])] : S.selected.filter((ip) => !ips.includes(ip)); draw(); };
+      syncPageBox();
+    };
+
     const updateSel = () => {
       const n = S.selected.length, nb = $("#as-nessus", v), wf = $("#as-wf", v);
       if (nb) { nb.disabled = !n; nb.innerHTML = `${ph("shield-check", "text-[14px]")}Nessus for selected${n ? ` (${n})` : ""}`; }
       if (wf) wf.disabled = !n;
     };
-    const paintFacets = () => EX.facetBar($("#as-facets", v), {
-      keys: ASSET_FACETS, facets, get: (k) => S.f[k] || [], set: (k, vals) => { S.f[k] = vals; S.page = 1; pushNext = true; load(); },
+    const facetOpts = () => ({
+      keys: ASSET_FACETS, lead: ASSET_LEAD, facets, get: (k) => S.f[k] || [], set: (k, vals) => { S.f[k] = vals; S.page = 1; pushNext = true; renderHead(); load(); },
       total: data.total, totalAll: data.total_all, noun: "hosts", took: data.took_ms,
-      extraChips: Object.keys(S.scope).map((k) => ({ label: `${k === "cidr" ? "Range" : k === "ips" ? "Addresses" : "Domain"}: ${S.scope[k].length > 40 ? S.scope[k].slice(0, 40) + "…" : S.scope[k]}`, clear: () => { delete S.scope[k]; S.page = 1; pushNext = true; load(); } })),
+      extraChips: [
+        ...Object.keys(S.scope).map((k) => ({ label: `${k === "cidr" ? "Range" : "Domain"}: ${S.scope[k].length > 40 ? S.scope[k].slice(0, 40) + "…" : S.scope[k]}`, clear: () => { delete S.scope[k]; S.page = 1; pushNext = true; load(); } })),
+      ],
       clearAll: () => { ASSET_FACETS.forEach((k) => { S.f[k] = []; }); S.scope = {}; S.q = ""; $("#as-q", v).value = ""; S.watched = S.critical = S.new_ports = false; S.page = 1; pushNext = true; exAssetsRepaint(); },
     });
+    const paintFacets = () => EX.facetBar($("#as-facets", v), facetOpts());
     const exAssetsRepaint = () => { EX.setUrl("assets", urlState(), true); exAssets(v); };
     const paintTokens = (toks) => { $("#as-tokens", v).innerHTML = (toks || []).filter((t) => t.kind !== "text").map((t) => `<span class="inline-flex items-center h-6 px-2 rounded-md bg-surface2 border border-border text-[11.5px] text-fg2" title="How the search reads this term">${esc({ ip: "IP", ipprefix: "IP prefix", cidr: "Range", port: "Port", service: "Service", product: "Product", cve: "CVE", asn: "ASN", country: "Country", host: "Host", tech: "Tech", seed: "Seed" }[t.kind] || t.kind)}<span class="ml-1 font-mono text-fg">${esc(t.value)}</span></span>`).join(""); };
     const draw = () => {
-      const rows = data.rows || [], total = data.total || 0, pages = Math.max(1, Math.ceil(total / S.size));
+      const rows = filteredRows(), total = data.total || 0, pages = Math.max(1, Math.ceil(total / S.size));
       const from = total ? (S.page - 1) * S.size + 1 : 0, to = Math.min(total, S.page * S.size);
       $("#as-total", v).textContent = fmt(data.total_all ?? total);
-      const any = !!(S.q || S.watched || S.critical || S.new_ports || Object.keys(S.scope).length || ASSET_FACETS.some((k) => S.f[k].length));
-      body.innerHTML = rows.length ? rows.map(rowTr).join("") : emptyRow(COLS, any ? "No assets match these filters." : "No assets yet — run a scan to populate the unified model.", any ? null : ["Run a scan", "#dashboard"]);
+      const anyS = !!(S.q || S.watched || S.critical || S.new_ports || Object.keys(S.scope).length || ASSET_FACETS.some((k) => S.f[k].length));
+      const vdefs = COLDEFS.filter((c) => S.cols[c.id] !== false), span = vdefs.length + 1;
+      body.innerHTML = rows.length ? rows.map((r) => rowTr(r, vdefs)).join("") : emptyRow(span, anyS ? "No assets match these filters." : "No assets yet — run a scan to populate the unified model.", anyS ? null : ["Run a scan", "#dashboard"]);
       $("#as-pager", v).innerHTML = `<span class="tnum">${fmt(from)}–${fmt(to)} of ${fmt(total)}${total !== data.total_all ? ` <span class="text-muted">(filtered from ${fmt(data.total_all)})</span>` : ""}</span>
         <div class="flex items-center gap-2"><label class="inline-flex items-center gap-1.5 text-[12px] mr-2">Rows<select id="as-size" class="h-8 rounded-md border border-border bg-surface px-1.5 text-[12px]">${[25, 50, 100, 200].map((n) => `<option ${n === S.size ? "selected" : ""}>${n}</option>`).join("")}</select></label>
           <button id="as-prev" ${S.page <= 1 ? "disabled" : ""} class="btn btn-ghost h-8 px-3 disabled:opacity-40">Previous</button><span class="tnum px-1">Page ${fmt(S.page)} of ${fmt(pages)}</span><button id="as-next" ${to >= total ? "disabled" : ""} class="btn btn-ghost h-8 px-3 disabled:opacity-40">Next</button></div>`;
@@ -313,20 +328,20 @@
       body.querySelectorAll("[data-select-ip]").forEach((cb) => { cb.onclick = (e) => e.stopPropagation(); cb.onchange = (e) => { const ip = e.target.dataset.selectIp; S.selected = e.target.checked ? [...new Set([...S.selected, ip])] : S.selected.filter((x) => x !== ip); updateSel(); syncPageBox(); }; });
       body.querySelectorAll("[data-watch]").forEach((b) => b.onclick = async (e) => {
         e.preventDefault(); e.stopPropagation(); b.disabled = true;
-        const on = !(rows.find((r) => r.ip === b.dataset.watch) || {}).watched;
+        const on = !((data.rows || []).find((r) => r.ip === b.dataset.watch) || {}).watched;
         try { await api(`/hosts/${encodeURIComponent(b.dataset.watch)}/watch`, { method: "PUT", body: { watched: on } }); toast(on ? "Added to watchlist" : "Removed from watchlist"); lastSig = null; load(); }
         catch (err) { toast(err.message, true); b.disabled = false; }
       });
       syncPageBox(); updateSel();
     };
-    const syncPageBox = () => { const pb = $("#as-select-page", v), ips = (data.rows || []).map((r) => r.ip); if (pb) { pb.checked = ips.length > 0 && ips.every((ip) => S.selected.includes(ip)); pb.indeterminate = !pb.checked && ips.some((ip) => S.selected.includes(ip)); } };
+    const syncPageBox = () => { const pb = $("#as-select-page", v), ips = filteredRows().map((r) => r.ip); if (pb) { pb.checked = ips.length > 0 && ips.every((ip) => S.selected.includes(ip)); pb.indeterminate = !pb.checked && ips.some((ip) => S.selected.includes(ip)); } };
     const load = async () => {
       const my = ++seq, p = params(), sig = EX.qs({ ...p, sort: "", dir: "" });
       const want = sig !== lastSig;
       if (!data.rows.length) skel(); else body.style.opacity = ".55";
       let d;
       try { d = await api(`/explore/hosts?${EX.qs({ ...p, page: S.page, size: S.size, facets: want ? ASSET_FACETS.join(",") : "0" })}`); }
-      catch (e) { if (my === seq && !viewStale(v)) body.innerHTML = emptyRow(COLS, e.message || "Could not load assets."); return; }
+      catch (e) { if (my === seq && !viewStale(v)) body.innerHTML = emptyRow(COLDEFS.filter((c) => S.cols[c.id] !== false).length + 1, e.message || "Could not load assets."); return; }
       if (my !== seq || viewStale(v)) return;   // a newer search, or the reader navigated away mid-fetch
       body.style.opacity = "";
       data = d; if (want) { facets = d.facets || {}; lastSig = sig; }
@@ -335,14 +350,16 @@
       paintTokens(d.query); paintFacets(); draw();
     };
 
+    // show / hide columns
+    const openColsMenu = (anchor) => { const redo = () => { EX.setUrl("assets", urlState(), false); renderHead(); draw(); };
+      TU.columns(anchor, { items: COLDEFS.map((c) => ({ id: c.id, label: c.label, on: S.cols[c.id] !== false, locked: c.hideable === false })), onToggle: (id, on) => { S.cols[id] = on; redo(); }, onAll: () => { COLDEFS.forEach((c) => { S.cols[c.id] = true; }); redo(); } }); };
+
     v.querySelectorAll("[data-asset-tab]").forEach((b) => b.onclick = () => { if (b.dataset.assetTab !== "seeds") return; state.r7asTab = "seeds"; location.hash = "#assets?tab=seeds"; });
-    v.querySelectorAll("[data-exsort]").forEach((b) => b.onclick = () => { const s = ASSET_SORTS[b.dataset.exsort]; if (S.sort === s) S.dir = S.dir === "asc" ? "desc" : "asc"; else { S.sort = s; S.dir = ["ip", "netname", "asn", "org", "os"].includes(s) ? "asc" : "desc"; } S.page = 1; pushNext = true;
-      v.querySelectorAll("[data-exsort]").forEach((x) => { const on = ASSET_SORTS[x.dataset.exsort] === S.sort; const g = x.querySelector("span"); g.className = on ? "text-accent" : "text-muted opacity-0 group-hover:opacity-70"; g.innerHTML = ph(on ? (S.dir === "asc" ? "caret-up" : "caret-down") : "arrows-down-up", "text-[12px]"); }); load(); });
     let tm; $("#as-q", v).oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => { S.q = e.target.value.trim(); S.page = 1; load(); }, 250); };
     $("#as-q", v).onkeydown = (e) => { if (e.key === "Enter") { clearTimeout(tm); S.q = e.target.value.trim(); S.page = 1; pushNext = true; load(); } if (e.key === "Escape" && e.target.value) { e.stopPropagation(); e.target.value = ""; S.q = ""; S.page = 1; load(); } };
     const toggle = (k) => () => { S[k] = !S[k]; S.page = 1; exAssetsRepaint(); };
     $("#as-watch", v).onclick = toggle("watched"); $("#as-crit", v).onclick = toggle("critical"); $("#as-newp", v).onclick = toggle("new_ports");
-    $("#as-select-page", v).onchange = (e) => { const ips = (data.rows || []).map((r) => r.ip); S.selected = e.target.checked ? [...new Set([...S.selected, ...ips])] : S.selected.filter((ip) => !ips.includes(ip)); draw(); };
+    $("#as-cols", v).onclick = (e) => { e.stopPropagation(); openColsMenu(e.currentTarget); };
     $("#as-csv", v).onclick = () => EX.download(`/explore/hosts?${EX.qs({ ...params(), format: "csv" })}`, `${fmt(data.total || 0)} assets`);
     $("#as-scan", v).onclick = async () => { try { const r = await api("/scan", { method: "POST", body: { mode: "full" } }); toast(r.ok ? "Surface scan started" : (r.message || "Scan not started"), !r.ok); if (r.ok && typeof pollStatus === "function") pollStatus(); } catch (e) { toast(e.message, true); } };
     $("#as-wf", v).onclick = (e) => {
@@ -363,6 +380,7 @@
       try { const r = await api("/scan", { method: "POST", body: { mode: "nessus", ips: S.selected } }); toast(r.ok ? `Nessus scan started for ${S.selected.length} selected assets` : (r.message || "Scan not started"), !r.ok); if (r.ok && typeof pollStatus === "function") pollStatus(); }
       catch (e) { toast(e.message, true); }
     };
+    renderHead();
     updateSel();
     await load();
   }

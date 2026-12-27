@@ -34,7 +34,7 @@ async function authBoot(start) {
   document.body.dataset.role = AUTH.user.role || "";
   if (typeof hideModules === "function") hideModules(AUTH.user.hidden_modules);
   addAdminPages();
-  start();
+  await start();   // resolves once the shell is on the page: the user menu is drawn into it
   paintUserMenu();
   installRoleGuard();
 }
