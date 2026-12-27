@@ -65,6 +65,15 @@
         <div class="text-[11.5px] text-muted mt-1.5 truncate" title="${esc(sub || "")}">${esc(sub || "") || "&nbsp;"}</div></button>`;
   }
 
+  const PASS_TIP = "Reported by outside databases, not confirmed by our scans";
+  const passTag = `<span class="inline-flex shrink-0 rounded border border-dashed border-borderStrong px-1.5 text-[11px] leading-[16px] font-medium text-fg whitespace-nowrap" title="${PASS_TIP}">Passive · not confirmed yet</span>`;
+  /* confirmed and passive side by side, never added up: two numbers of one size, each opens its own list.
+     `on` = the side that is shown now, "" for neither */
+  const pair = ({ icon, tone, label, act, a, p, on }) => `<div class="card px-3.5 py-3 min-w-0 w-full ${on ? "ring-2 ring-accent/40 border-accent/50" : ""}">
+        <div class="flex items-center gap-2 text-[12px] text-muted"><span class="${tone}">${ph(icon, "text-[15px]")}</span><span class="truncate">${label}</span></div>
+        <div class="mt-1.5 flex items-stretch gap-3">${[["active", a, "confirmed", "Confirmed by our own scans"], ["passive", p, "passive", PASS_TIP]].map(([k, n, l, tip], i) => `<button type="button" ${act}="${k}" aria-pressed="${on === k}" title="${tip}" class="group min-w-0 text-left ${i ? "pl-3 border-l border-border" : ""}">
+          <span class="block text-[22px] leading-none font-semibold tnum ${n ? (tone === "text-crit" ? "text-crit" : "text-fg") : "text-muted"}">${fmt(n)}</span><span class="block text-[11.5px] mt-1.5 group-hover:text-accent group-hover:underline ${on === k ? "text-accent font-medium" : "text-fg2"}">${l}</span></button>`).join("")}</div></div>`;
+
   async function risksView(v) {
     const rq = state.routeQuery || {};
     const F = {
@@ -90,6 +99,7 @@
 
     v.innerHTML = `<div class="space-y-3 anim">
       <div id="rk-kpis" class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">${Array.from({ length: 6 }, () => `<div class="skel h-[84px]"></div>`).join("")}</div>
+      <div id="rk-pass" class="hidden"></div>
       <div id="rk-sum" class="grid grid-cols-1 lg:grid-cols-5 gap-3"><div class="skel h-[150px] lg:col-span-3"></div><div class="skel h-[150px] lg:col-span-2"></div></div>
       <div class="card px-3 py-2.5"><div class="flex flex-wrap items-center gap-2">
         <div id="rk-ev" class="inline-flex h-9 rounded-lg border border-border bg-surface2/60 p-0.5" role="group" aria-label="Which findings to count"></div>
@@ -123,16 +133,23 @@
 
     /* ---------------------------------------------------------------- summary */
     const paintSummary = () => {
-      const S = D.summary, since = D.since, evn = (k) => (S.evidence || {})[k] || { risks: 0, findings: 0 };
+      const S = D.summary, since = D.since, evn = (k) => (S.evidence || {})[k] || { risks: 0, findings: 0 }, hit = (k, key) => evn(k)[key] || { n: 0, top: [] };
       $("#rk-ev", v).innerHTML = EVK.map(([k, l, tip]) => `<button type="button" data-rkev="${k}" aria-pressed="${F.evidence === k}" title="${esc(tip)}" class="h-full px-3 rounded-md text-[12.5px] whitespace-nowrap ${F.evidence === k ? "bg-surface text-fg font-medium shadow-sm" : "text-fg2 hover:text-fg"}">${l}${k === "all" ? "" : ` <span class="tnum text-muted">${fmt(evn(k).findings)}</span>`}</button>`).join("");
       $("#rk-kpis", v).innerHTML = [
         kpi({ icon: "shield-warning", tone: "text-accent", label: F.status === "open" ? "Open risk types" : "Risk types", value: S.risks, sub: `${fmt(S.exposures)} are exposures` }),
         kpi({ icon: "monitor", tone: "text-fg2", label: "Assets at risk", value: S.assets, sub: "hosts, sub-domains" }),
-        kpi({ icon: "seal-check", tone: "text-fg2", label: "Active findings", value: evn("active").findings, sub: evn("passive").findings ? `+ ${fmt(evn("passive").findings)} passive` : "no passive reports", attrs: `data-rkev="${F.evidence === "all" ? "active" : "all"}"`, on: F.evidence === "all" }),
+        pair({ icon: "seal-check", tone: "text-fg2", label: "Findings", act: "data-rkev", a: evn("active").findings, p: evn("passive").findings, on: "" }),
         kpi({ icon: "sparkle", tone: "text-serious", label: "New in last scan", value: S.new, sub: since ? `in ${plural(S.new_risks, "risk type")}` : "needs a second scan", attrs: `data-rkf="new"`, on: F.new }),
-        kpi({ icon: "warning-octagon", tone: "text-crit", label: "Known exploited", value: S.kev, sub: "on the CISA KEV list", attrs: `data-rkf="kev"`, on: F.kev }),
+        pair({ icon: "warning-octagon", tone: "text-crit", label: `<span title="Risk types on the CISA known-exploited list">Known exploited</span>`, act: "data-rkkev", a: hit("active", "kev").n, p: hit("passive", "kev").n, on: F.kev && F.evidence !== "all" ? F.evidence : "" }),
         kpi({ icon: "timer", tone: "text-warn", label: "Past SLA", value: S.overdue, sub: "risk types overdue", attrs: `data-rkf="overdue"`, on: F.overdue }),
       ].join("");
+      // unconfirmed but serious: said in words above the list, because the confirmed list below does not hold them
+      const alerts = F.evidence !== "active" ? [] : [["kev", "known-exploited risk", "text-crit", "shield-warning"], ["critical", "critical risk", "text-crit", "warning-octagon"]].map(([k, l, tone, ic]) => {
+        const h = hit("passive", k); if (!h.n) return "";
+        const names = h.top.map((x) => (/^CVE-/i.test(x.vuln_id) && !x.name.toUpperCase().includes(x.vuln_id.toUpperCase()) ? `${x.vuln_id} ${x.name}` : x.name)).join(", ") + (h.n > h.top.length ? `, and ${fmt(h.n - h.top.length)} more` : "");
+        return `<button type="button" data-rkpass="${k}" class="group w-full flex items-center gap-2.5 px-4 py-2 text-left hover:bg-surface2/50 min-w-0"><span class="${tone} shrink-0">${ph(ic, "text-[17px]")}</span>
+          <span class="shrink-0 text-[13px] font-semibold text-fg group-hover:text-accent"><span class="tnum">${fmt(h.n)}</span> ${l}${h.n === 1 ? "" : "s"}</span>${passTag}<span class="hidden sm:block truncate min-w-0 flex-1 text-[12px] text-fg2" title="${esc(names)}">${esc(names)}</span>${ph("caret-right", "ml-auto text-[13px] text-muted shrink-0")}</button>`; }).filter(Boolean);
+      const box = $("#rk-pass", v); box.className = alerts.length ? "card overflow-hidden divide-y divide-border/50" : "hidden"; box.innerHTML = alerts.join("");
       const sev = S.severity || {}, totR = SEVS.reduce((a, s) => a + n0((sev[s[0]] || {}).risks), 0);
       const bar = SEVS.filter((s) => n0((sev[s[0]] || {}).risks)).map((s) => `<button type="button" data-rksev="${s[0]}" title="${esc(s[1])}: ${fmt(sev[s[0]].risks)} risk types" class="h-full ${s[2]} transition-opacity ${F.severity.length && !F.severity.includes(s[0]) ? "opacity-30" : "hover:opacity-80"}" style="width:${pct(sev[s[0]].risks, totR)}%"></button>`).join("");
       const sevRows = SEVS.map((s) => { const x = sev[s[0]] || {}, on = F.severity.includes(s[0]);
@@ -187,7 +204,7 @@
       const sub = [];
       if (r.kind === "finding" && r.vuln_id && r.vuln_id !== r.name) sub.push(`<span class="font-mono text-[11.5px] text-muted truncate" title="${esc(r.vuln_id)}">${esc(r.vuln_id)}</span>`);
       const pas = n0(r.endpoints_all) - n0(r.endpoints_active);
-      if (r.kind === "finding" && pas > 0) sub.push(`<span class="text-[11.5px] text-muted whitespace-nowrap" title="Reported by outside databases, not confirmed by our scans">${r.endpoints_active ? `+ ${fmt(pas)} passive` : "passive only"}</span>`);
+      if (r.kind === "finding" && pas > 0) sub.push(r.endpoints_active ? `<span class="text-[11.5px] text-fg2 whitespace-nowrap" title="${PASS_TIP}">${fmt(r.endpoints_active)} confirmed, ${fmt(pas)} passive</span>` : passTag);
       if (r.kind === "exposure" && (r.ports || []).length) sub.push(`<span class="font-mono text-[11.5px] text-muted">${esc(r.ports.slice(0, 6).join(", "))}${r.ports.length > 6 ? "…" : ""}</span>`);
       if (r.kind === "exposure") sub.push(`<span class="text-[11.5px] text-muted">derived from ${esc(r.source === "service" ? "open ports" : r.source === "certificate" ? "certificates" : r.source === "web" ? "web services" : "DNS records")}</span>`);
       const tags = [r.kev ? tag("KEV", "bg-crit/10 text-crit", "On the CISA Known Exploited Vulnerabilities list") : "",
@@ -320,7 +337,7 @@
           ${isDns ? "" : `<td class="px-2 py-2 font-mono text-[12px] text-fg2 align-top">${esc(a.port == null ? "—" : a.port)}</td>`}
           <td class="px-2 py-2 text-fg2 align-top hidden sm:table-cell">${esc(a.target || "—")}</td>
           <td class="px-2 py-2 text-fg2 align-top hidden sm:table-cell whitespace-normal"><span style="${CLAMP}" title="${esc(a.detail || "")}">${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">${esc(a.detail || a.url)}</a>` : esc(a.detail || "—")}</span>${a.new ? `<span class="text-[11px] text-serious">new</span>` : ""}</td>
-          <td class="px-2 py-2 align-top"><span class="inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap ${sp[1]}">${sp[0]}</span>${a.evidence === "passive" ? `<div class="text-[11px] text-muted mt-0.5" title="Reported by an outside database, not confirmed by our scans">passive</div>` : ""}</td>
+          <td class="px-2 py-2 align-top"><span class="inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap ${sp[1]}">${sp[0]}</span>${a.evidence === "passive" ? `<div class="text-[11px] text-fg2 mt-0.5" title="${PASS_TIP}">Passive, not confirmed</div>` : ""}</td>
           <td class="pl-2 pr-3 py-2 text-fg2 whitespace-nowrap align-top hidden md:table-cell">${dform(a.first_seen)}</td></tr>`;
       };
       const pages = Math.max(1, Math.ceil(d.total / d.size));
@@ -386,6 +403,8 @@
       if (!t || !v.contains(t)) return;
       const ds = t.dataset;
       if (ds.rkev) { F.evidence = ds.rkev; Object.keys(AS).forEach((x) => delete AS[x]); return refresh(); }
+      if (ds.rkkev) { const off = F.kev && F.evidence === ds.rkkev; F.kev = !off; F.evidence = off ? "active" : ds.rkkev; Object.keys(AS).forEach((x) => delete AS[x]); return refresh(); }
+      if (ds.rkpass) { F.evidence = "passive"; if (ds.rkpass === "kev") F.kev = true; else F.severity = ["critical"]; Object.keys(AS).forEach((x) => delete AS[x]); return refresh(); }
       if (ds.rkf) { F[ds.rkf] = !F[ds.rkf]; return refresh(); }
       if (ds.rksev) { const i = F.severity.indexOf(ds.rksev); i < 0 ? F.severity.push(ds.rksev) : F.severity.splice(i, 1); return refresh(); }
       if (ds.rkcat) { const i = F.category.indexOf(ds.rkcat); i < 0 ? F.category.push(ds.rkcat) : F.category.splice(i, 1); return refresh(); }

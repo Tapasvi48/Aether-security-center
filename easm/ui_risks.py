@@ -750,8 +750,9 @@ def _extra_assets(rows, ips, thr_ip):
 
 
 def _evidence_counts(p, tid):
-    """Finding risks behind this page's filters, active and passive apart: {kind: {risks, findings}}. A risk whose
-    findings are only passive is not in the default list, so the page has to say that it exists."""
+    """Finding risks behind this page's filters, active and passive apart: {kind: {risks, findings, kev,
+    critical}}. A risk whose findings are only passive is not in the default list, so the page has to say that it
+    exists. `kev` / `critical` = {n, top}: the rows this page lists when that filter is switched on, the first two named."""
     c = db.get_conn()
     thr, now = _thresholds(c), datetime.now(timezone.utc)
     n = {"in-progress": lambda x: x["in_progress"], "accepted": lambda x: x["accepted"], "fixed": lambda x: x["fixed"],
@@ -762,8 +763,13 @@ def _evidence_counts(p, tid):
         rows = _finding_risks(c, thr, tid, k)
         for x in rows:
             _sla(x, now)
-        rows, _c = colfilter.apply(apply_filters(rows, p), _RISK_COLS, {a: b for a, b in p.items() if a != "cols"})
-        out[k] = {"risks": len(rows), "findings": sum(n(x) for x in rows)}
+        nocols = {a: b for a, b in p.items() if a != "cols"}
+        listed = lambda q: colfilter.apply(apply_filters(rows, q), _RISK_COLS, q)[0]   # noqa: E731,B023
+        shown = listed(nocols)
+        out[k] = {"risks": len(shown), "findings": sum(n(x) for x in shown)}
+        for key, extra in (("kev", {"kev": "1"}), ("critical", {"severity": "critical"})):
+            hit = sorted(listed({**nocols, **extra}), key=lambda x: (-x["kev"], -SEV_RANK[x["severity"]], -x["affected"], x["name"]))
+            out[k][key] = {"n": len(hit), "top": [{f: x[f] for f in ("key", "name", "vuln_id", "affected")} for x in hit[:2]]}
     return out
 
 

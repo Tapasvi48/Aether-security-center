@@ -10,13 +10,15 @@
     medium: ["Medium", "text-warn", "bg-warn"], low: ["Low", "text-info", "bg-info"], info: ["Info", "text-muted", "bg-borderStrong"],
   };
   const n0 = (x) => Number(x) || 0;
+  const num = (x) => (x == null ? "—" : fmt(x));           // null = not known (the call failed), never shown as 0
+  const failed = (what) => `<div class="px-5 py-8 text-center text-[13px] text-fg2">Could not load ${what}. Reload the page to try again.</div>`;
   const icon = (i, cls) => `<span style="color:${ORANGE}">${ph(i, cls || "text-[22px]")}</span>`;
   const qsv = (o) => Object.entries(o).filter(([, v]) => v !== "" && v != null).map(([k, v]) => `${k}=${encodeURIComponent(v).replace(/%7C/gi, "|")}`).join("&");
   const href = (route, o) => { const q = qsv(o || {}); return `#${route}${q ? "?" + q : ""}`; };
 
   /* ---------------------------------------------------------------- small pieces */
   const statLink = (n, label, short, go, cap) => `<a href="${go}" class="ov-stat text-center sm:text-right group shrink-0 min-w-0">
-      <div class="text-[22px] leading-none font-semibold tnum text-fg">${fmt(n)}</div>
+      <div class="text-[22px] leading-none font-semibold tnum text-fg">${num(n)}</div>
       <div class="text-[12.5px] text-fg2 mt-1.5 inline-flex items-center group-hover:text-accent transition-colors whitespace-nowrap"><span class="sm:hidden">${short}</span><span class="hidden sm:inline">${label}</span><span class="ml-1">›</span></div>
       ${cap ? `<div class="hidden sm:block text-[11.5px] text-muted mt-0.5">${cap}</div>` : ""}</a>`;
   /* the Vulnerabilities page filtered to the open findings of one kind (active = confirmed by our scan | passive) */
@@ -28,7 +30,7 @@
   const strip = (title, link, cells, cols) => `<section class="r7card overflow-hidden">
       <div class="px-4 h-11 flex items-center justify-between border-b border-border/70"><h2 class="text-[14px] font-semibold text-fg">${title}</h2>${link}</div>
       <div class="grid grid-cols-2 ${cols} gap-px bg-border/60">${cells.map((c) => `<a href="${c.go}" class="block group bg-surface hover:bg-surface2/50 transition-colors px-4 py-3 min-w-0">
-        <span class="flex items-center gap-2">${c.n ? icon(c.icon, "text-[17px]") : `<span class="text-muted">${ph(c.icon, "text-[17px]")}</span>`}<span class="text-[21px] leading-none font-semibold tnum text-fg">${fmt(c.n)}</span></span>
+        <span class="flex items-center gap-2">${c.n ? icon(c.icon, "text-[17px]") : `<span class="text-muted">${ph(c.icon, "text-[17px]")}</span>`}<span class="text-[21px] leading-none font-semibold tnum text-fg">${num(c.n)}</span></span>
         <span class="block text-[12.5px] text-fg2 mt-1.5 truncate group-hover:text-accent" title="${esc(c.label)}">${c.label}</span></a>`).join("")}</div></section>`;
   const more = (go, label) => `<a href="${go}" class="text-[12.5px] font-medium text-accent hover:underline">${label}</a>`;
 
@@ -96,7 +98,7 @@
         ${ph("caret-right", "text-[13px] text-muted group-hover:text-accent shrink-0")}</a>`;
     const calm = `<div class="px-4 py-5 flex items-center gap-2.5 text-[13px] text-fg">${ph("seal-check", "text-[20px] text-good")}Nothing needs action right now.</div>`;
     const foot = [rest.length ? `<span>Also: ${rest.map((x) => `<a href="${x.go}" class="font-medium text-fg hover:text-accent hover:underline"><span class="tnum">${fmt(x.n)}</span> ${x.text}</a>`).join(", ")}</span>` : "",
-      zero.length ? `<span class="text-muted">Nothing found: ${zero.join(", ")}</span>` : "",
+      zero.length ? `<span class="text-muted">${ins ? "Nothing found" : "Nothing confirmed"}: ${zero.join(", ")}</span>` : "",
       !ins ? `<span class="text-serious">Could not load passive findings, certificates and new services. Reload the page to try again.</span>` : ""].filter(Boolean);
     return `<section class="r7card overflow-hidden" id="ov-priority">
       <div class="px-4 h-11 flex items-center justify-between border-b border-border/70"><h2 class="text-[14px] font-semibold text-fg">Priority Actions</h2>${more("#dashboards", "View dashboards")}</div>
@@ -107,7 +109,7 @@
   /* ---------------------------------------------------------------- sections */
   function hero(ov, inv, since) {
     const tot = Math.max(1, inv.hosts || 1);
-    const pctOn = inv.hosts ? Math.max(3, Math.min(97, Math.round((inv.on_prem / tot) * 100))) : 50;
+    const pctOn = inv.hosts && inv.on_prem != null ? Math.max(3, Math.min(97, Math.round((inv.on_prem / tot) * 100))) : 50;
     return `<div class="r7card relative overflow-hidden">
       <div class="absolute inset-0 pointer-events-none" style="background:linear-gradient(105deg,#ffffff 0%,#fdf1ea 52%,rgba(245,198,165,.34) 100%)"></div>
       <div class="relative px-5 py-4 ov-hero">
@@ -119,8 +121,8 @@
         <div class="flex flex-wrap items-end justify-between gap-x-10 gap-y-4">
           <div class="min-w-0 w-full md:w-auto md:min-w-[300px] flex-1 max-w-[680px]">
             <div class="flex items-end justify-between text-[22px] font-semibold tnum text-fg">
-              <a href="#qips" class="inline-flex items-center gap-2 hover:text-accent" title="Live hosts outside the cloud providers' address space">${ph("building", "text-[18px] font-normal text-fg2")}${fmt(inv.on_prem)}</a>
-              <span class="inline-flex items-center gap-2" title="Live hosts whose network owner is a cloud or hosting provider">${ph("cloud", "text-[18px] font-normal text-fg2")}${fmt(inv.cloud)}</span></div>
+              <a href="#qips" class="inline-flex items-center gap-2 hover:text-accent" title="Live hosts outside the cloud providers' address space">${ph("building", "text-[18px] font-normal text-fg2")}${num(inv.on_prem)}</a>
+              <span class="inline-flex items-center gap-2" title="Live hosts whose network owner is a cloud or hosting provider">${ph("cloud", "text-[18px] font-normal text-fg2")}${num(inv.cloud)}</span></div>
             <div class="mt-2 h-[8px] rounded-full overflow-hidden flex gap-[2px]" style="background:#ece7e1">
               <div class="h-full rounded-l-full" style="width:${pctOn}%;background:#f04e23"></div>
               <div class="h-full rounded-r-full" style="width:${100 - pctOn}%;background:#8c3a1b"></div></div>
@@ -134,6 +136,7 @@
   }
 
   function sinceLine(s) {
+    if (s === undefined) return `<div class="mt-4 pt-3 border-t border-border/70 text-[12.5px] text-fg2">Could not load what changed since the last scan.</div>`;
     if (!s || !s.last_scan) return `<div class="mt-4 pt-3 border-t border-border/70 text-[12.5px] text-muted flex items-center gap-2">${ph("clock-counter-clockwise", "text-[14px]")}No scan has finished yet — <a href="#dashboard" class="text-accent font-medium hover:underline">run one from the Scan Console</a></div>`;
     const ids = (s.scan_ids || []).join("|"), G = s.groups || {};
     const item = (key, sign, label, tone) => { const g = G[key] || { n: 0, kinds: [] };
@@ -153,6 +156,7 @@
   }
 
   function insightsPanel(all) {
+    const ok = !!all; all = all || [];
     const list = all.slice(0, 6);
     const groups = ["critical", "high", "medium", "low", "info"].map((s) => [s, all.filter((r) => r.severity === s)]).filter(([, r]) => r.length);
     const counts = groups.map(([s, r]) => `<span class="inline-flex items-center gap-1.5"><span class="size-2 rounded-full ${SEV[s][2]}"></span><span class="tnum font-medium text-fg">${r.length}</span><span class="text-muted">${SEV[s][0].toLowerCase()}</span></span>`).join("");
@@ -162,7 +166,7 @@
         <span class="min-w-0 flex-1"><span class="block text-[13px] font-medium text-fg group-hover:text-accent truncate">${esc(r.title)}</span><span class="block text-[11.5px] text-muted truncate">${esc(r.detail)}</span></span>
         <span class="text-right shrink-0"><span class="block text-[14px] font-semibold tnum text-fg">${plural(r.assets, "host")}</span><span class="block text-[11.5px] text-muted tnum">${plural(r.count, r.noun)}</span></span>
         ${ph("caret-right", "text-[13px] text-muted group-hover:text-accent shrink-0")}</a>`; };
-    const body = groups.length ? `<div class="divide-y divide-border/50">${list.map(row).join("")}</div>`
+    const body = !ok ? failed("the observations") : groups.length ? `<div class="divide-y divide-border/50">${list.map(row).join("")}</div>`
       : `<div class="px-5 py-8 text-center text-[13px] text-muted">${ph("seal-check", "text-[22px] text-good block mx-auto mb-2")}No observations. Our scans confirmed nothing known-exploited, expired or risky.</div>`;
     return `<div class="r7card overflow-hidden xl:col-span-3 flex flex-col">
       <div class="px-4 min-h-11 py-2 border-b border-border/70 flex flex-wrap items-center gap-x-4 gap-y-1.5">
@@ -174,6 +178,7 @@
 
   const passChip = (n, l, tip, go) => `<a href="${go}" class="mr-1.5 inline-flex rounded border border-dashed border-crit/50 px-1 text-[10.5px] leading-4 font-semibold tnum text-crit hover:bg-crit/10" title="${tip}">${fmt(n)} ${l}</a>`;
   function seedsPanel(seeds) {
+    const ok = !!seeds;
     const rows = (seeds || []).filter((s) => s.enabled || s.hosts).slice(0, 6);
     const tr = (s) => `<tr class="border-b border-border/50 last:border-0 hover:bg-surface2/40">
       <td class="pl-4 pr-1 py-2.5"><a href="${href("assets", { target: s.id })}" class="block text-[12.5px] font-medium text-fg hover:text-accent truncate max-w-[118px]" title="${esc(s.label || s.value)}">${esc(s.label || s.value)}</a><span class="block font-mono text-[11px] text-muted truncate max-w-[118px]">${esc(s.value)}</span></td>
@@ -186,7 +191,7 @@
         <a href="#attacksurface?tab=seeds" class="ml-auto text-[12px] text-accent font-medium hover:underline">Seeds</a></div>
       ${rows.length ? `<div class="overflow-x-auto"><table class="w-full text-[12.5px]" data-tu-nobar data-native-filters="1"><thead><tr class="text-left text-muted border-b border-border/70"><th class="pl-4 pr-1 py-2 font-medium">Seed</th><th class="px-1 py-2 font-medium text-right">Hosts</th><th class="px-1 py-2 font-medium text-right">Services</th><th class="pl-1 pr-4 py-2 font-medium text-right" title="${CONF_TIP}">Findings</th></tr></thead>
         <tbody>${rows.map(tr).join("")}</tbody></table></div>`
-        : `<div class="px-5 py-8 text-center text-[13px] text-muted">No seeds yet. <a href="#attacksurface?tab=seeds" class="text-accent font-medium hover:underline">Add one</a></div>`}</div>`;
+        : !ok ? failed("the seeds") : `<div class="px-5 py-8 text-center text-[13px] text-muted">No seeds yet. <a href="#attacksurface?tab=seeds" class="text-accent font-medium hover:underline">Add one</a></div>`}</div>`;
   }
 
   /* nothing measured anywhere yet — friendly first-run state with a primary "Run a scan" action */
@@ -206,29 +211,29 @@
   async function overviewView(v) {
     const [ov, ins] = await Promise.all([api("/overview"), api("/overview/insights").catch(() => null)]);
     if (viewStale(v)) return;
-    const X = ins || { insights: [], trend: { points: [], now: {} }, since: null, inventory: {}, seeds: [], certs: {} };
-    const inv = Object.assign({ hosts: ov.hosts_up || 0, on_prem: ov.hosts_up || 0, cloud: 0, services: ov.open_ports || 0, web: ov.web || 0,
-      certificates: (ov.tls_stats || {}).total || 0, domains: 0, subdomains: 0, identities: 0, privileged_identities: 0 }, X.inventory || {});
+    const X = ins || {};                                          // {} = the insights call failed: say so, never print 0
+    const inv = Object.assign({ hosts: ov.hosts_up || 0, on_prem: null, cloud: null, services: ov.open_ports || 0, web: ov.web || 0,
+      certificates: (ov.tls_stats || {}).total || 0, domains: null, subdomains: null, identities: null, privileged_identities: null }, X.inventory || {});
     const SF = ov.surfaces || { external: {}, internal: {} };
     const V = ov.vulns || {}, F = X.findings;                    // F: confirmed and passive, side by side (null if the call failed)
     const sinceG = (X.since && X.since.groups) || {};
     const newServices = n0((sinceG.new_ports || {}).n);           // ports the latest scans opened, not those of a host's first scan
     const newSvcHref = X.since ? href("changes", { scan: (X.since.scan_ids || []).join("|"), kind: ((sinceG.new_ports || {}).kinds || []).join("|"), after_first: 1 }) : "#changes";
     // nothing measured anywhere → first-run empty state (independent of any queued/failed scan row)
-    if (!n0(ov.hosts_up) && !n0(ov.open_ports) && !n0(V.total_all) && !n0(inv.identities)) return overviewEmpty(v);
+    if (!n0(ov.hosts_up) && !n0(ov.open_ports) && !n0(V.total_all) && ins && !n0(inv.identities)) return overviewEmpty(v);
     const I = SF.internal || {}, internal = n0(I.targets) || n0(I.hosts);
     v.innerHTML = `<div class="space-y-3.5 anim ov-page">
       ${hero(ov, inv, X.since)}
       ${priorityBox(ov, ins, F, V, { known: !!(X.since && X.since.last_scan), n: newServices, go: newSvcHref })}
       ${strip("External Attack Surface", more("#attacksurface", "View all"), [
         { icon: "wifi-high", n: n0(inv.hosts), label: "IP addresses", go: "#qips" },
-        { icon: "globe-hemisphere-west", n: n0(inv.domains) + n0(inv.subdomains), label: "Domains", go: "#domains" },
+        { icon: "globe-hemisphere-west", n: inv.domains == null ? null : n0(inv.domains) + n0(inv.subdomains), label: "Domains", go: "#domains" },
         { icon: "plugs-connected", n: n0(inv.services), label: "Services", go: "#qservices" },
         { icon: "browsers", n: n0(inv.web), label: "Web applications", go: "#webexposure" },
         { icon: "certificate", n: n0(inv.certificates), label: "Certificates", go: "#certificates" },
         ...(internal ? [{ icon: "buildings", n: n0(I.hosts), label: "Internal hosts", go: "#assets" }] : []),
       ], `sm:grid-cols-3 ${internal ? "lg:grid-cols-6" : "lg:grid-cols-5"}`)}
-      <div class="grid xl:grid-cols-5 gap-3.5 items-start">${insightsPanel(X.insights || [])}${seedsPanel(X.seeds)}</div></div>`;
+      <div class="grid xl:grid-cols-5 gap-3.5 items-start">${insightsPanel(X.insights)}${seedsPanel(X.seeds)}</div></div>`;
     const info = v.querySelector("#ov-info");
     if (info) info.onclick = () => toast("How these numbers are counted", false, "Total assets are hosts an active scan proved live. Identities are e-mail addresses found by reconnaissance or imported breach data — claimed, not verified. Confirmed vulnerabilities were measured by our own engines; passive ones are only reported by databases such as Shodan InternetDB and are never added to the confirmed number. What a host's first scan finds is not called new.");
   }

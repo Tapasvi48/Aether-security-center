@@ -1102,20 +1102,19 @@ async function openHost(ip) {
           <div class="card overflow-hidden"><div class="px-5 py-3.5 border-b border-border flex flex-wrap items-center justify-between gap-2">
               <span class="text-[13.5px] font-medium">${state.assetSev ? state.assetSev[0].toUpperCase() + state.assetSev.slice(1) + " findings" : "Open findings"} <span class="text-muted font-normal">· ${list.length} shown</span></span>
               ${state.assetEvidence === "active" && passiveN ? `<button data-aev="passive" class="text-[12px] font-medium text-info hover:underline">Review ${passiveN} passive claim${passiveN === 1 ? "" : "s"}</button>` : ""}</div>
-            <div class="overflow-x-auto"><table data-colkey="asset-vulns-2" class="w-full min-w-[820px] table-fixed text-[12.5px]"><thead><tr class="border-b border-border text-left text-muted">
-              <th class="pl-5 pr-2 py-2.5 w-[106px]">Severity</th><th class="px-2 py-2.5">Finding</th><th class="px-2 py-2.5 w-[126px]">CVE</th><th class="px-2 py-2.5 w-[74px]">CVSS</th><th class="px-2 py-2.5 w-[74px]">EPSS</th><th class="px-2 py-2.5 w-[74px]">Port</th><th class="px-2 py-2.5 w-[84px]">Exploit?</th><th class="px-2 py-2.5 w-[90px]">Source</th><th class="px-2 py-2.5 w-[96px]">Status</th><th class="pl-1 pr-3 py-2.5 w-[32px]"></th></tr></thead>
-              <tbody>${list.map((v) => { const cve = /^CVE-/i.test(v.vuln_id || ""); const exploited = v.kev || (v.epss && v.epss >= 0.5);
+            <div class="overflow-x-auto"><table data-colkey="asset-vulns-3" class="w-full min-w-[820px] table-fixed text-[12.5px]"><thead><tr class="border-b border-border text-left text-muted">
+              <th class="pl-5 pr-2 py-2.5 w-[106px]">Severity</th><th class="px-2 py-2.5">Finding</th><th class="px-2 py-2.5 w-[74px]">CVSS</th><th class="px-2 py-2.5 w-[74px]">EPSS</th><th class="px-2 py-2.5 w-[74px]">Port</th><th class="px-2 py-2.5 w-[84px]">Exploit?</th><th class="px-2 py-2.5 w-[90px]">Source</th><th class="px-2 py-2.5 w-[96px]">Status</th><th class="pl-1 pr-3 py-2.5 w-[32px]"></th></tr></thead>
+              <tbody>${list.map((v) => { const exploited = v.kev || (v.epss && v.epss >= 0.5);
                 return `<tr data-vuln-open="${v.id}" class="border-b border-border/50 last:border-0 hover:bg-surface2/40 cursor-pointer align-top">
                   <td class="pl-5 pr-2 py-3">${badge(v.severity)}</td>
                   <td class="px-2 py-3">${findingCell(v)}</td>
-                  <td class="px-2 py-3 whitespace-nowrap">${cve ? `<span class="font-mono text-[12px] font-medium">${esc(v.vuln_id.toUpperCase())}</span>` : `<span class="text-muted">—</span>`}</td>
                   <td class="px-2 py-3 tnum">${cvssText(v.cvss)}</td><td class="px-2 py-3 tnum">${epssText(v.epss)}</td>
                   <td class="px-2 py-3">${v.port ? chip(":" + v.port) : `<span class="text-muted">—</span>`}</td>
                   <td class="px-2 py-3 whitespace-nowrap">${exploited ? `<span class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium" style="color:#b3261e;background:#fbe9e1">${ph("warning-octagon", "text-[11px]")}${v.kev ? "KEV" : "Likely"}</span>` : `<span class="text-muted">No</span>`}</td>
                   <td class="px-2 py-3"><span class="inline-flex flex-wrap items-center gap-1">${srcCell(v)}</span></td>
                   <td class="px-2 py-3"><span class="inline-flex items-center rounded-[4px] px-2 py-0.5 text-[11.5px] font-medium ${v.status === "open" ? "bg-good/10 text-good" : v.status === "fixed" ? "bg-surface2 text-muted" : "bg-warn/10 text-warn"}">${esc((v.status || "open").replace("-", " "))}</span></td>
                   <td class="pl-2 pr-5 py-3 text-right text-muted">${ph("caret-right", "text-[13px]")}</td></tr>`; }).join("")
-                || `<tr><td colspan="10" class="px-5 py-10 text-center text-[13px] text-muted">No findings${state.assetSev ? " at this severity" : ""}${state.assetEvidence === "active" ? " confirmed by our scans" : ""}.</td></tr>`}</tbody></table></div></div>
+                || `<tr><td colspan="9" class="px-5 py-10 text-center text-[13px] text-muted">No findings${state.assetSev ? " at this severity" : ""}${state.assetEvidence === "active" ? " confirmed by our scans" : ""}.</td></tr>`}</tbody></table></div></div>
         </div>`;
         body.querySelectorAll("[data-sev]").forEach((b) => b.onclick = () => { state.assetSev = b.dataset.sev; draw(); });
         body.querySelectorAll("[data-aev]").forEach((b) => b.onclick = () => { state.assetEvidence = b.dataset.aev === state.assetEvidence ? "" : b.dataset.aev; draw(); });
