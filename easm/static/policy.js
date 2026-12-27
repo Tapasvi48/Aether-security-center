@@ -200,14 +200,14 @@
       const edited = keys.some((k) => changed(cad, k)) || (keys.includes("passive") && ["reputation_feeds", "osint_sources"].some((k) => changed(cad, k)));
       const box = "inline-flex items-center gap-2.5 h-9 pl-3 pr-2 rounded-lg border border-border text-[12.5px] font-medium text-fg2";
       const controls = keys.includes("ports")
-        ? `<span class="${box} pr-3">All 65,535 TCP ports</span>${p.engines.includes("masscan") ? `<label class="${box}" title="masscan --rate: about ${sweepTime(rateOf(p))} per address">Rate<input type="number" data-rate data-cad="${cad}" min="${RATE.min}" max="${RATE.max}" step="100" value="${rateOf(p)}" ${canEdit ? "" : "disabled"} aria-label="masscan packets per second" class="h-7 w-[84px] rounded-md border border-border bg-surface px-2 text-[12.5px] tnum text-fg outline-none focus:border-accent"/>packets/s</label>` : ""}`
+        ? `<span class="${box} pr-3">All 65,535 TCP ports</span>${p.engines.includes("masscan") ? `<label class="${box}" title="masscan --rate: at least ${sweepTime(rateOf(p))} per address">Rate<input type="number" data-rate data-cad="${cad}" min="${RATE.min}" max="${RATE.max}" step="100" value="${rateOf(p)}" ${canEdit ? "" : "disabled"} aria-label="masscan packets per second" class="h-7 w-[84px] rounded-md border border-border bg-surface px-2 text-[12.5px] tnum text-fg outline-none focus:border-accent"/>packets/s</label>` : ""}`
         : (keys.includes("udp") && p.udp ? `<label class="${box}">Ports${control(cad, "udp_scope")}</label>` : "") + keys.map((k) => `<label class="inline-flex items-center gap-2.5 h-9 pl-3 pr-2 rounded-lg border border-border text-[12.5px] font-medium text-fg2">${keys.length > 1 ? esc({ web: "Web / TLS", katana: "Crawl", screenshots: "Home pages", mirror: "Site mirror", verify: "Enabled", nmap_mode: "Nmap mode" }[k] || byKey[k].label) : (isOn(p, k) ? "Enabled" : "Disabled")}${control(cad, k)}</label>`).join("");
       const testOf = (k, t) => TEST_OF[t] || (k === "mirror" || k === "screenshots" ? "screenshot" : Object.values(GROUPS).includes(k) ? SRC_TEST[t] || t : t);
       const tools = stageTools(sg);
       const cards = tools.map(([k, t, label, selectable, what]) => toolCard(cad, k, t, label, selectable, selectable ? (p[k] || []).includes(t) : isOn(p, k), testOf(k, t), { what, noCmd: Object.values(GROUPS).includes(k) })).join("");
       const stageTests = tools.filter(([k, t, , sel_]) => !sel_ || (p[k] || []).includes(t)).map(([k, t]) => testOf(k, t));
       let extra = "";
-      if (keys.includes("ports") && p.engines.includes("masscan") && rateOf(p) > 1000) extra += `<p class="mt-4 text-[12.5px] text-warn">Above 1,000 packets/s a home router can drop connections and masscan can miss ports.</p>`;
+      if (keys.includes("ports") && p.engines.includes("masscan") && rateOf(p) > 1000) extra += `<p class="mt-4 text-[12.5px] text-warn">Above 1,000 packets/s a home router can drop connections and masscan can miss ports. nmap's UDP scan speeds up with it.</p>`;
       if (keys.includes("udp") && p.udp && p.udp_scope === "all") extra += `<p class="mt-4 text-[12.5px] text-muted">Every UDP port on every live host: several minutes or more per host.</p>`;
       if (keys.includes("verify") || (keys.includes("udp") && p.udp_scope !== "all")) {
         const proto = keys.includes("udp") ? "udp" : "tcp", list = PL[proto] || [];

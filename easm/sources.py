@@ -71,7 +71,8 @@ TOOLS = [
     # added Dec 2026: established tools with no callback code, each switchable and time-limited (Connectors page)
     {"key": "findomain", "label": "Findomain", "bins": ["findomain"], "cat": "recon", "what": "Passive sub-domain finder: certificate-transparency logs and passive DNS APIs (no monitoring webhooks)", "wired": "Domain targets (OSINT sources)"},
     {"key": "gospider", "label": "gospider", "bins": ["gospider"], "cat": "web", "what": "Web spider: links, forms, JS files and robots.txt, same site only (no archive sources)", "wired": "Crawl phase (gospider_enabled)"},
-    {"key": "xnlinkfinder", "label": "xnLinkFinder", "bins": ["xnLinkFinder", "xnlinkfinder"], "cat": "web", "what": "Endpoints and parameters from the crawled HTML / JavaScript (pages fetched by the scanner, same host only)", "wired": "Crawl phase (xnlinkfinder_enabled)"},
+    # its own -v / --version asks GitHub for the newest release, so the version is read from the installed package
+    {"key": "xnlinkfinder", "label": "xnLinkFinder", "bins": ["xnLinkFinder", "xnlinkfinder"], "cat": "web", "what": "Endpoints and parameters from the crawled HTML / JavaScript (pages fetched by the scanner, same host only)", "wired": "Crawl phase (xnlinkfinder_enabled)", "version_from": "package"},
     {"key": "chromium", "label": "Chromium", "bins": ["chromium", "chromium-browser", "google-chrome"], "cat": "web", "what": "Headless screenshots with background services off (replaced httpx -ss)", "wired": "Screenshots"},
 ]
 
@@ -119,6 +120,21 @@ def _version_banner(path):
     return token
 
 
+def _package_version(path):
+    """Version of a Python tool from its installed package, without starting the tool (the interpreter is the one in
+    the script's first line)."""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            first = fh.readline().strip()
+        if not first.startswith("#!") or "python" not in first:
+            return ""
+        p = subprocess.run([*first[2:].split(), "-c", "import importlib.metadata as m, sys; print(m.version(sys.argv[1]))",
+                            os.path.basename(path)], capture_output=True, text=True, timeout=6, stdin=subprocess.DEVNULL)
+        return f"{os.path.basename(path)} {p.stdout.strip()}" if p.returncode == 0 and p.stdout.strip() else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _zap_jar_version(path):
     """ZAP's version from the zap-<version>.jar next to the real zap.sh ("" when there is none): running zap.sh to ask
     would start a whole JVM, and an unknown flag starts ZAP itself."""
@@ -152,7 +168,7 @@ def _resolve(t):
     if egress.banned(t["key"]) or any(egress.banned(b) for b in t["bins"]):
         return "", ""
     for path in _candidates(t["bins"]):
-        ver = _zap_jar_version(path) if t.get("version_from") == "zap_jar" else _version_banner(path)
+        ver = {"zap_jar": _zap_jar_version, "package": _package_version}.get(t.get("version_from"), _version_banner)(path)
         if t.get("must_match") and t["must_match"] not in ver.lower():
             continue  # e.g. the Python httpx CLI, not ProjectDiscovery's
         return path, ver

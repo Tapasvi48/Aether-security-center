@@ -3487,6 +3487,7 @@ const VIEWS = {
         <div class="relative flex-1 min-w-[220px] max-w-[420px]">${ph("magnifying-glass", "text-[15px] text-muted absolute left-3 top-1/2 -translate-y-1/2")}<input id="v-q" data-ex-search value="${esc(F.q)}" placeholder="Search findings, IPs, CIDR, port, or paste CVE ids" title="${esc(EX.SEARCH_HELP)}" class="h-9 w-full rounded-lg border border-border bg-surface pl-9 pr-9 text-[13px] outline-none focus:border-borderStrong"/>${EX.searchHint}</div>
         <div id="v-ev" class="inline-flex h-9 rounded-lg border border-border bg-surface2/60 p-0.5" role="group" aria-label="Evidence"></div>
         <span class="ml-auto inline-flex items-center gap-2"><span class="sr-only"><span id="v-total">—</span> findings</span>
+          <button id="v-cols" class="vuln-cols btn btn-ghost h-8 px-3 items-center gap-1.5 text-[12.5px]" aria-pressed="false">${ph("columns", "text-[14px]")}<span>All columns</span></button>
           <button id="v-csv" class="btn btn-ghost h-8 px-3 inline-flex items-center gap-1.5 text-[12.5px]" title="Download every finding that matches the current filters">${ph("download-simple", "text-[14px]")}Export CSV</button></span></div>
         <div id="v-facets" class="mt-2.5 pt-2.5 border-t border-border"></div></div>
       <div id="v-bulk" class="hidden items-center gap-2 rounded-xl border border-accent/30 bg-accent/5 px-4 py-2.5">
@@ -3535,6 +3536,8 @@ const VIEWS = {
       set: (k, vals) => { if (k in VMULTI) F[VMULTI[k]] = vals; else if (k in VONE) F[VONE[k]] = vals[0] || ""; else F.ex[k] = vals; F.page = 1; refresh(); },
       total: d.total, totalAll: d.total_all, noun: `${F.status.length === 1 ? (F.status[0] === "open" ? "open " : F.status[0] === "fixed" ? "fixed " : "") : ""}findings`,
       clearAll: () => { Object.assign(F, { ...DEF, evidence: F.evidence, status: ["open"], severity: [], engines: [], category: [], exploit: [], ex: {}, q: F.q }); refresh(); } }; };
+    const vtab = $(".vuln-table", v), vcols = $("#v-cols", v), setAll = (on) => { vtab.classList.toggle("all-cols", on); vcols.setAttribute("aria-pressed", on); vcols.lastElementChild.textContent = on ? "Fit to page" : "All columns"; store.set("aether.vulnAllCols", on); };
+    setAll(!!store.get("aether.vulnAllCols", false)); vcols.onclick = () => setAll(!vtab.classList.contains("all-cols"));
     $("#v-csv").onclick = () => EX.download(`/explore/findings?${EX.qs({ ...vApi(vParams()), format: "csv" })}`, `${fmt((vLast && vLast.total) || 0)} findings`);
     const isOn = (key) => ({ severity: F.severity.length, cve: F.cve || F.cvss || F.cveid, name: (F.ex.name || []).length, asset: F.asset, exploit: F.exploit.length, category: F.category.length,
       first: F.first, last: F.last, source: F.engines.length, status: !(F.status.length === 1 && F.status[0] === "open") })[key];

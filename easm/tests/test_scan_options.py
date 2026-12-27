@@ -89,5 +89,11 @@ class Sources(unittest.TestCase):
         self.assertEqual(line("urlhaus", {"urls": 2, "online": 1}), (True, "2 malware URLs, 1 online"))
 
 
+class VersionChecks(unittest.TestCase):
+    def test_xnlinkfinder_is_never_started_for_its_version(self):
+        tool = next(t for t in sources.TOOLS if t["key"] == "xnlinkfinder")
+        self.assertEqual(tool["version_from"], "package")   # its --version asks GitHub for the newest release
+
+
 if __name__ == "__main__":
     unittest.main()

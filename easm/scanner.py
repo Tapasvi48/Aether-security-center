@@ -5867,21 +5867,12 @@ def command_preview(pol, s=None, profile=None):
             one_max = s.get("full_sweep_one_stage_max") or "256"
             for e in engines:
                 add("ports", e, _disc_cmd(e, rng, True, None, per, wait=mwait),
-                    f"one pass: all 65,535 ports on every address, for a range of up to {one_max} addresses whose pass "
-                    f"fits full_sweep_one_stage_secs ({s.get('full_sweep_one_stage_secs') or 0} s; 0 = no time rule) at "
-                    f"{rate:,} packets/s — one address takes ~{round(full_sweep_secs_per_addr(s))} s")
+                    f"all 65,535 ports: one pass for a single address (at least {round(full_sweep_secs_per_addr(s))} s at "
+                    f"{rate:,} packets/s), and for a range of up to {one_max} addresses when it is short enough")
             if s.get("full_sweep_live_only", "1") == "1":
                 add("ports", " + ".join(engines), f"a range larger than {one_max} addresses: two stages — top ports across the "
                     "range, then all 65,535 ports on the hosts that answered plus the hosts the seed already knows",
                     "larger ranges only", "http")
-        else:
-            for e in engines:
-                add("ports", e, _disc_cmd(e, rng, full, None if full else top, per, wait=mwait),
-                    "all 65,535 ports" if full else "top ports")
-            if pol["ports"] == "auto":
-                add("ports", "nmap + " + " + ".join(engines), "when this seed's full sweep is due (Settings → full sweep days): the "
-                    "two-stage full sweep instead — top ports across the range, then all 65,535 ports on the hosts that answered or are already known",
-                    "full sweep when due", "http")
     if pol.get("ports") != "off" and engines:
         add("ports", "rate", f"packet-rate ceiling {ratebudget.total(s):,} packets/s for every scanner at once "
             f"(Settings → scan_rate_pps): discovery sweeps at {rate:,}/s, each nmap verify / UDP run at up to "
