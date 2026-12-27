@@ -6,7 +6,7 @@
 # The older EDR asset console is still here, behind a profile:
 #   docker compose --profile edr up -d   -> http://127.0.0.1:8765
 # Settings go in a .env file next to this one (EASM_ADMIN_PASSWORD, EASM_BIND=0.0.0.0 to reach it from another
-# machine, EASM_OFFLINE=1 on a VM with no internet, EASM_IMAGE to pin a version such as tapasvi11qwe/aether-scan:v17).
+# machine, EASM_OFFLINE=1 on a VM with no internet, EASM_IMAGE to pin a version such as tapasvi11qwe/aether-scan:v18).
 # Full options and the laptop-to-VM sync: easm/docker-compose.yml and easm/docs/laptop-scanner.md.
 services:
   aether-easm:
