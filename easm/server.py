@@ -2047,7 +2047,7 @@ def vulns(request: Request):
     # "accepted" state the table shows under the same label
     st = str(p.get("status") or "open").strip().lower() or "open"
     sts = [x for x in st.split("|") if x in _VULN_STATUSES + (vulnview.RETIRED,)]
-    if "in-progress" in sts and "accepted" not in sts:
+    if "in-progress" in sts and "open" not in sts and "accepted" not in sts:   # with open: vulnview's "open", as explore/findings
         sts.append("accepted")
     # Telecom exposure classifications are useful inventory context, not vulnerability findings.
     w, prm = ([f"v.status IN ({','.join('?' * len(sts))})"], list(sts)) if sts else ([], [])
@@ -3612,6 +3612,15 @@ def changes(request: Request):
     if str(p.get("days") or "").isdigit() and 0 < int(p["days"]) <= 3650:   # #changes?days=7 — the last N days
         w.append("c.at>=?")
         prm.append(db.iso(db.now() - timedelta(days=int(p["days"]))))
+    sc = _ui_dashboards.scope_params(p)   # seed / ASN / country, as the Dashboards count them
+    if sc:
+        s_, sp_ = _ui_dashboards._ip_scope(sc, "c.ip")
+        w.append(s_)
+        prm += sp_
+    if p.get("after_first") == "1":   # leave out what a host's first scan found: not new
+        s_, sp_ = _ui_overview.after_first_scan(" AND ".join(w), prm)
+        w.append(s_)
+        prm += sp_
     if p.get("q"):
         w.append("(c.ip LIKE ? OR c.detail LIKE ?)")   # qualified: hosts (joined below) has an ip column too
         prm += [f"%{p['q']}%"] * 2

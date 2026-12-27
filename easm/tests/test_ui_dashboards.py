@@ -190,7 +190,7 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(k["open_findings"], 4)                          # fixed, accepted and telco markers excluded
         self.assertEqual(k["kev"], 2)
         self.assertEqual(k["certificates"], self.total("/api/easm/certificates"))
-        self.assertEqual(k["new_ips_30d"], 1)
+        self.assertEqual(k["new_ips_30d"], 0)                            # first seen 5 days ago, before the seed's first scan ended: not new
         self.assertEqual(k["domains"], 3)                                # demo.example, shop.example, self.local
         sev = {x["key"]: x["n"] for x in d["findings_by_severity"]}
         self.assertEqual(sev, {"critical": 2, "high": 2, "medium": 0, "low": 0, "info": 0})
@@ -201,7 +201,7 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(seeds, {"Mobile": 5, "Enterprise": 3})
         self.assertEqual(seeds["Mobile"], self.total("/api/easm/explore/hosts?target=1&facets=0"))
         self.assertEqual({x["asn"]: x["n"] for x in d["assets_by_asn"]}, {"AS64500": 5, "AS64502": 3})
-        self.assertEqual(sum(sum(v) for v in d["findings_weekly"]["series"].values()), 5)   # 6 non-telco incl. fixed/accepted, 1 is 200 days old
+        self.assertEqual(sum(sum(v) for v in d["findings_weekly"]["series"].values()), 0)   # all found before their host's first scan ended
         self.assertEqual(d["top_hosts"][0]["ip"], "10.0.0.1")
         risk = {x["key"]: x["n"] for x in d["services_by_risk"]}
         self.assertEqual(risk["high"] + risk["critical"], 4)
@@ -260,6 +260,31 @@ class DashboardApiTests(unittest.TestCase):
             self.assertEqual(n, self.total(f"/api/easm/explore/findings?source={name}&facets=0"))
         self.assertEqual(d["top_checks"][0]["id"], "TELNET-OPEN")
         self.assertEqual(sum(d["weekly"]["fixed"]), 1)
+
+    def test_confirmed_and_passive_stand_apart(self):
+        """Both tabs: the split, the headline and the per-host passive count equal the lists their links open, scoped too."""
+        self.build()
+        for i, (ip, sev, st) in enumerate([("10.0.0.1", "critical", "open"), ("10.0.0.1", "high", "in-progress"), ("10.0.1.1", "low", "open"),
+                                           ("10.0.1.1", "unknown", "open"), ("10.0.1.1", "high", "accepted")]):
+            self.vuln(ip, 23, f"CVE-2024-{i:04}", sev, status=st, kev=int(i == 0), epss=0.8, source="internetdb")
+        self.vuln("10.0.0.1", 23, "CVE-2024-0100", "high", status="in-progress")
+        self.c.commit()
+        lst = lambda q: self.total(f"/api/easm/explore/findings?status=open|in-progress&facets=0&{q}")   # noqa: E731
+        for scope in ("", "target=2"):
+            for t, key in (("summary", "open_findings"), ("vulns", "open")):
+                d = self.tab(t, scope)
+                F = d["findings"]
+                self.assertEqual(d["kpis"][key], F["active"]["total"])
+                for side in ("active", "passive"):
+                    self.assertEqual(F[side]["total"], lst(f"evidence={side}&{scope}"))
+                    self.assertEqual(F[side]["critical"], lst(f"evidence={side}&severity=critical&{scope}"))
+                    self.assertEqual(F[side]["info"], lst(f"evidence={side}&severity=info|unknown&{scope}"))
+                    self.assertEqual(F[side]["kev"], lst(f"evidence={side}&exploit=kev&{scope}"))
+                    self.assertEqual(F[side]["likely"], lst(f"evidence={side}&exploit=likely&{scope}"))
+        d = self.tab("vulns")
+        self.assertEqual((d["findings"]["active"]["total"], d["findings"]["passive"]["total"]), (5, 4))
+        self.assertEqual({h["ip"]: h["passive"] for h in d["top_hosts"]}["10.0.0.1"], 2)
+        self.assertEqual({h["ip"]: h["passive"] for h in self.tab("summary")["top_hosts"]}["10.0.1.1"], 2)
 
     def test_risky_tab(self):
         self.build()

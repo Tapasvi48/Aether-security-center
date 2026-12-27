@@ -152,10 +152,10 @@ class OverviewInsightsTests(unittest.TestCase):
         ins = {r["key"]: r for r in self.get("/overview/insights")["insights"]}
         # KEV: open, non-telco rows only (the fixed CVE-3 and the telco roll-up are left out)
         self.assertEqual((ins["kev"]["count"], ins["kev"]["assets"]), (2, 1))
-        self.assertEqual(ins["kev"]["href"], "#vulns?kev=1&evidence=active")   # active by default (easm/vulnview.py)
+        self.assertEqual(ins["kev"]["href"], "#vulns?kev=1&evidence=active&status=open|in-progress")   # active by default (easm/vulnview.py)
         self.assertIn("1 CVE on", ins["kev"]["detail"])
         self.assertEqual((ins["critical"]["count"], ins["critical"]["assets"]), (3, 2))
-        self.assertEqual(ins["critical"]["href"], "#vulns?severity=critical&evidence=active")
+        self.assertEqual(ins["critical"]["href"], "#vulns?severity=critical&evidence=active&status=open|in-progress")
         # risky services: link names only the ports that are actually open
         self.assertEqual((ins["svc-telnet"]["count"], ins["svc-telnet"]["href"]), (1, "#qservices?port=23"))
         self.assertEqual((ins["svc-remote"]["count"], ins["svc-remote"]["href"]), (1, "#qservices?port=3389"))
@@ -218,8 +218,92 @@ class OverviewInsightsTests(unittest.TestCase):
         self.assertEqual((inv["identities"], inv["privileged_identities"]), (2, 1))   # admin@ counted once
         seeds = {s["id"]: s for s in d["seeds"]}
         self.assertEqual((seeds[1]["hosts"], seeds[1]["services"], seeds[1]["findings"], seeds[1]["critical"], seeds[1]["kev"]),
-                         (2, 5, 3, 3, 2))
+                         (3, 5, 3, 3, 2))      # .3 lies in the seed's range though seed 2 found it first, as #qips?target=1 lists it
         self.assertEqual(seeds[2]["hosts"], 1)
+
+    # ------------------------------------------------------------------ confirmed and passive side by side
+    def test_confirmed_and_passive_equal_the_lists_they_link_to(self):
+        """Every number of the split equals the Vulnerabilities list with the parameters its link sends."""
+        _seed()
+        x = db.get_conn().execute
+        n = 0
+        for src, conf in (("internetdb", ""), ("nuclei", "confirmed"), ("", "")):
+            for st in ("open", "open", "in-progress", "accepted", "fixed"):
+                for sev, kev, epss in (("critical", 1, .9), ("high", 0, .7), ("low", 0, .01), ("unknown", 0, None)):
+                    n += 1
+                    x("INSERT INTO vulns(ip,port,vuln_id,name,severity,status,kev,epss,source,confidence,first_seen,last_seen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (f"10.0.0.{n % 3 + 1}", 443, f"CVE-2024-{n:04}", "n", sev, st, kev, epss, src, conf, _ago(1), _ago(0)))
+        db.get_conn().commit()
+        c = self.login()
+        tot = lambda **p: c.get("/api/easm/explore/findings", params=dict(p, status="open|in-progress", facets=0)).json()["total"]   # noqa: E731
+        d = c.get("/api/easm/overview/insights").json()
+        F = d["findings"]
+        self.assertEqual((F["active"]["total"], F["passive"]["total"]), (15, 24))
+        for side in ("active", "passive"):
+            f = F[side]
+            self.assertEqual(f["total"], tot(evidence=side))
+            self.assertEqual(f["total"], sum(f[k] for k in ("critical", "high", "medium", "low", "info")))
+            for sev in ("critical", "high", "medium", "low"):
+                self.assertEqual(f[sev], tot(evidence=side, severity=sev), (side, sev))
+            self.assertEqual(f["info"], tot(evidence=side, severity="info|unknown"))
+            self.assertEqual(f["kev"], tot(evidence=side, kev=1))
+            self.assertEqual(f["likely"], tot(evidence=side, exploit="likely"))
+        self.assertEqual(F["active"]["total"] + F["passive"]["total"], tot(evidence="all"))    # nothing in both, nothing lost
+        for s in d["seeds"]:
+            self.assertEqual(s["findings"], tot(evidence="active", target=s["id"]))
+            self.assertEqual(s["critical"], tot(evidence="active", target=s["id"], severity="critical"))
+            self.assertEqual(s["findings_passive"], tot(evidence="passive", target=s["id"]))
+        for r in d["insights"]:
+            if r["key"] in ("kev", "critical"):
+                p = dict(kv.split("=") for kv in r["href"].split("?")[1].split("&"))
+                self.assertEqual(r["count"], c.get("/api/easm/explore/findings", params=dict(p, facets=0)).json()["total"])
+
+    # ------------------------------------------------------------------ what "new" means (easm/firstscan.py)
+    def test_first_scan_of_a_host_is_not_new(self):
+        c, x = db.get_conn(), db.get_conn().execute
+        x("INSERT INTO targets(id,label,kind,value,enabled,last_scan_id) VALUES (1,'S','cidr','10.0.0.0/29',1,4)")
+        # (id, status, kind, started, ended, addresses): an engine retry, a cancelled run and a scan of .9 only do not
+        # count as .1's first scan; #4 is it, and also the first scan .2 was ever in
+        for sid, st, kind, a, b, ips in ((1, "ok", "engine-retry", 9, 8, "[]"), (2, "cancelled", "full", 7, 6.5, "[]"),
+                                         (3, "ok", "full", 6, 5, '["10.0.0.9"]'), (4, "ok", "full", 4, 3, "[]")):
+            x("INSERT INTO scans(id,target_id,status,kind,started_at,finished_at,asset_ips) VALUES (?,1,?,?,?,?,?)", (sid, st, kind, _ago(a), _ago(b), ips))
+        x("INSERT INTO hosts(ip,ip_num,target_id,up,first_seen,last_seen) VALUES ('10.0.0.1',167772161,1,1,?,?)", (_ago(8.5), _ago(0)))
+        x("INSERT INTO hosts(ip,ip_num,target_id,up,first_seen,last_seen) VALUES ('10.0.0.2',167772162,1,1,?,?)", (_ago(3.5), _ago(0)))
+
+        def sight(ip, port, days, sid):
+            x("INSERT INTO ports(ip,port,proto,state,source,baselined,first_seen,last_seen) VALUES (?,?,'tcp','open','nmap',0,?,?)", (ip, port, _ago(days), _ago(0)))
+            for kind in ("new_port", "new_vuln"):
+                x("INSERT INTO changes(at,ip,port,kind,severity,detail,scan_id) VALUES (?,?,?,?,'low','d',?)", (_ago(days), ip, port, kind, sid))
+        sight("10.0.0.1", 80, 6.8, 2)
+        sight("10.0.0.1", 81, 3.5, 4)
+        sight("10.0.0.2", 80, 3.5, 4)
+        c.commit()
+        cl = self.login()
+        get = lambda p: cl.get("/api/easm" + p).json()   # noqa: E731
+        G = get("/overview/insights")["since"]
+        self.assertEqual((G["groups"]["new_ports"]["n"], G["groups"]["new_findings"]["n"], G["total"]), (0, 0, 0))
+        self.assertEqual(get("/dashboards/tabs/summary")["kpis"]["new_services"], 0)
+        self.assertEqual(get("/dashboards/tabs/summary")["kpis"]["new_ips_30d"], 0)
+        self.assertEqual(get("/dashboards/tabs/changes")["kpis"]["ports_new"], 0)
+        # the second scan: a new port on .1 is new; .3 is a new host, but its own ports are its first scan
+        x("INSERT INTO scans(id,target_id,status,kind,started_at,finished_at,asset_ips) VALUES (5,1,'ok','full',?,?,'[]')", (_ago(2), _ago(1)))
+        x("INSERT INTO hosts(ip,ip_num,target_id,up,first_seen,last_seen) VALUES ('10.0.0.3',167772163,1,1,?,?)", (_ago(1.5), _ago(0)))
+        x("INSERT INTO changes(at,ip,kind,severity,detail,scan_id) VALUES (?,'10.0.0.3','new_host','info','d',5)", (_ago(1.5),))
+        sight("10.0.0.1", 8443, 1.5, 5)
+        sight("10.0.0.3", 22, 1.5, 5)
+        c.commit()
+        S = get("/overview/insights")["since"]
+        g = S["groups"]
+        self.assertEqual((g["new_hosts"]["n"], g["new_ports"]["n"], g["new_findings"]["n"], S["total"]), (1, 1, 1, 3))
+        self.assertEqual(S["total"], get("/changes?scan=5&after_first=1")["total"])
+        self.assertEqual(g["new_ports"]["n"], get("/changes?scan=5&kind=new_port|port_open&after_first=1")["total"])
+        self.assertEqual(get("/changes?scan=5")["total"], 5)            # the full log keeps every row
+        k = get("/dashboards/tabs/summary")["kpis"]
+        self.assertEqual((k["new_services"], k["new_ips_30d"]), (1, 1))
+        d = get("/dashboards/tabs/changes?target=1")
+        for f in d["families"]:
+            if f["kinds"]:
+                self.assertEqual(d["kpis"][f["key"]], get(f"/changes?after_first=1&target=1&kind={'|'.join(f['kinds'])}")["total"], f["key"])
 
     def test_fast_on_many_rows(self):
         c = db.get_conn()

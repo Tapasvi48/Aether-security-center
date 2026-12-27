@@ -15,14 +15,19 @@ Certificates page so both count the same rows). It answers in a few tens of mill
              findings, certificate changes), with the scan ids so the Changes page can show exactly those rows.
   inventory  asset counts by type (IP addresses, services, web apps, certificates, domains, sub-domains, identities)
              and the on-premises / cloud split over every live host.
-  seeds      per seed: live hosts, open services, open findings (critical, high, KEV), last scan.
+             What a host's first scan found is not new and not counted (easm/firstscan.py; #changes?after_first=1).
+  findings   open findings side by side: active (confirmed by our engines) and passive (only reported by databases),
+             each with its severities and KEV count (vulnview.split). Never added together.
+  seeds      per seed: live hosts, open services, open findings (critical, high, KEV; passive beside them), last scan.
 
 Every finding number counts the ?evidence= kind of easm/vulnview.py: active (default) | passive | all; the trend's
 `now`, each seed and the response carry findings_active / findings_all beside it.
 """
+import json
+
 from fastapi import APIRouter, Request
 
-from . import db, ui_certweb, ui_exposure, vulnview
+from . import db, firstscan, ui_certweb, ui_exposure, vulnview
 
 router = APIRouter()
 
@@ -57,6 +62,25 @@ def _q(route, **kw):
     return f"#{route}" + (f"?{qs}" if qs else "")
 
 
+# change rows that say "this showed up": on a host's first scan they only describe what is there
+SIGHTING_KINDS = ("new_port", "port_open", "new_vuln", "vuln_confirmed")
+
+
+def after_first_scan(where="1=1", params=()):
+    """(SQL, params) over `changes c`: drops the port / finding sightings of a host's first scan (easm/firstscan.py) and
+    keeps every other change. `where` is the caller's own filter, so only its rows are judged: each host's first scan is
+    looked up once, not once per row and query."""
+    rows = db.rows(f"""SELECT c.id, c.ip, c.at FROM changes c WHERE c.kind IN ({','.join('?' * len(SIGHTING_KINDS))}) AND {where}""",
+                   [*SIGHTING_KINDS, *params])
+    ips, ends = sorted({r["ip"] for r in rows if r["ip"]}), {}
+    for i in range(0, len(ips), 900):
+        ch = ips[i:i + 900]
+        ends.update({r["ip"]: r["e"] for r in db.rows(
+            f"SELECT h.ip, {firstscan.end_sql()} e FROM hosts h WHERE h.ip IN ({','.join('?' * len(ch))})", ch)})
+    first = [r["id"] for r in rows if not (ends.get(r["ip"]) and (r["at"] or "") > ends[r["ip"]])]
+    return ("c.id NOT IN (SELECT value FROM json_each(?))", [json.dumps(first)]) if first else ("1=1", [])
+
+
 def _insights(c, kind="active"):
     out = []
     vk = vulnview.sql(kind, "")
@@ -71,11 +95,11 @@ def _insights(c, kind="active"):
                       WHERE {vk} AND kev=1""").fetchone()
     add("kev", "critical", "Known-exploited vulnerabilities",
         f"{_int(k[2])} CVE{'s' if _int(k[2]) != 1 else ''} on the CISA KEV list — remediate first", k[0], k[1],
-        _q("vulns", kev=1, evidence=kind), "finding")
+        _q("vulns", kev=1, evidence=kind, status=vulnview.OPEN_STATUS_PARAM), "finding")
     cr = c.execute(f"""SELECT COUNT(*), COUNT(DISTINCT ip) FROM vulns
                        WHERE {vk} AND severity='critical'""").fetchone()
     add("critical", "critical", "Critical findings", "Open findings rated critical", cr[0], cr[1],
-        _q("vulns", severity="critical", evidence=kind), "finding")
+        _q("vulns", severity="critical", evidence=kind, status=vulnview.OPEN_STATUS_PARAM), "finding")
 
     # certificates: the Certificates page's own loader, so the counts match its tiles and filters
     certs, _groups, _icpt = ui_certweb._load_certs()
@@ -157,7 +181,8 @@ def _since(c):
         return out
     qm = ",".join("?" * len(ids))
     known = {k: g for g, ks in ui_exposure._CHANGE_GROUPS.items() for k in ks}
-    for kind, n in c.execute(f"SELECT kind, COUNT(*) FROM changes WHERE scan_id IN ({qm}) GROUP BY kind", ids):
+    late, lp = after_first_scan(f"c.scan_id IN ({qm})", ids)
+    for kind, n in c.execute(f"SELECT kind, COUNT(*) FROM changes c WHERE scan_id IN ({qm}) AND {late} GROUP BY kind", [*ids, *lp]):
         g = known.get(kind)
         if g:
             groups[g]["n"] += n
@@ -194,20 +219,24 @@ def _inventory(c, certs_total):
 def _seeds(c, kind="active"):
     seeds = [dict(r) for r in c.execute("""SELECT id, label, kind, value, enabled, last_scan_at, COALESCE(NULLIF(surface,''),'external') surface
                                            FROM targets ORDER BY id""")]
-    hc = dict(c.execute("SELECT target_id, COUNT(*) FROM hosts WHERE up=1 GROUP BY target_id").fetchall())
-    pc = dict(c.execute("SELECT h.target_id, COUNT(*) FROM ports p JOIN hosts h ON h.ip=p.ip WHERE p.state='open' GROUP BY h.target_id").fetchall())
+    # a seed's hosts are those the lists show for it (db.seed_host_sql: found first by it, or inside its range / domain),
+    # so each number equals the list it links to
+    up = {r[0] for r in c.execute("SELECT ip FROM hosts WHERE up=1")}
+    pc = dict(c.execute("SELECT ip, COUNT(*) FROM ports WHERE state='open' GROUP BY ip").fetchall())
     vkv = vulnview.sql(kind, "v")
-    vc = {r[0]: r[1:] for r in c.execute(f"""SELECT h.target_id, SUM(CASE WHEN {vkv} THEN 1 ELSE 0 END),
+    cols = ("findings", "critical", "high", "kev", "findings_active", "findings_passive", "findings_all")
+    vc = {r[0]: r[1:] for r in c.execute(f"""SELECT v.ip, SUM(CASE WHEN {vkv} THEN 1 ELSE 0 END),
                                                     SUM(CASE WHEN {vkv} AND v.severity='critical' THEN 1 ELSE 0 END),
                                                     SUM(CASE WHEN {vkv} AND v.severity='high' THEN 1 ELSE 0 END),
                                                     SUM(CASE WHEN {vkv} AND v.kev=1 THEN 1 ELSE 0 END),
                                                     {vulnview.count_cols('v', 'findings')}
-                                             FROM vulns v JOIN hosts h ON h.ip=v.ip WHERE {vulnview.open_sql('v')}
-                                             GROUP BY h.target_id""")}
+                                             FROM vulns v WHERE {vulnview.open_sql('v')} GROUP BY v.ip""")}
     for s in seeds:
-        tot, crit, high, kev, f_act, _f_pas, f_all = vc.get(s["id"], (0, 0, 0, 0, 0, 0, 0))
-        s.update(hosts=_int(hc.get(s["id"])), services=_int(pc.get(s["id"])), findings=_int(tot), critical=_int(crit),
-                 high=_int(high), kev=_int(kev), findings_active=_int(f_act), findings_all=_int(f_all))
+        msql, mprm = db.seed_host_sql(s["id"], "h")
+        ips = [r[0] for r in c.execute(f"SELECT h.ip FROM hosts h WHERE {msql}", mprm)]
+        s.update(hosts=sum(1 for ip in ips if ip in up), services=sum(pc.get(ip, 0) for ip in ips))
+        rows = [vc[ip] for ip in ips if ip in vc]
+        s.update({k: sum(_int(r[i]) for r in rows) for i, k in enumerate(cols)})
     seeds.sort(key=lambda s: (-s["critical"], -s["findings"], -s["hosts"], s["id"]))
     return seeds
 
@@ -221,6 +250,7 @@ def build(kind="active"):
         "evidence_kind": kind, "findings_active": vt["active"], "findings_all": vt["all"],
         "insights": insights,
         "certs": certs,
+        "findings": vulnview.split(),
         "trend": _trend(c, kind=kind),
         "since": _since(c),
         "inventory": _inventory(c, certs["total"]),

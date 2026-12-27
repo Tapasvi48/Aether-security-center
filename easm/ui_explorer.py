@@ -974,7 +974,9 @@ def finding_where(p):
     Returns (Where, severity list, status string)."""
     st = str(p.get("status") or "open").strip().lower() or "open"
     sts = [x for x in st.split("|") if x in _VULN_STATUSES + (vulnview.RETIRED,)]
-    if "in-progress" in sts and "accepted" not in sts:
+    # open + in progress together is the console's "open" (vulnview.OPEN_STATUSES: risk-accepted is not open), so the
+    # counts that link here with both list exactly what they counted; in progress alone still shows accepted rows
+    if "in-progress" in sts and "open" not in sts and "accepted" not in sts:
         sts.append("accepted")
     w = Where(NOT_TELCO)
     if sts:

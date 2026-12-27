@@ -3640,10 +3640,12 @@ const VIEWS = {
     if (/^[a-z_|-]+$/.test(_cq.kind || "")) cx.kind = _cq.kind;
     if (/^[\d|]+$/.test(_cq.scan || "")) cx.scan = _cq.scan;
     if (/^\d+$/.test(_cq.days || "")) cx.days = _cq.days;
-    const cxOn = !!(cx.kind || cx.scan || cx.days);
+    if (_cq.after_first === "1") cx.after_first = "1";   // without what each host's first scan found
+    ["target", "asn", "country"].forEach((k) => { if (_cq[k]) cx[k] = _cq[k]; });
+    const cxOn = Object.keys(cx).length > 0;
     if (cxOn && state.tbl_changes) state.tbl_changes.page = 1;
     const cxChip = (vv) => { if (vv.querySelector("[data-chfilter]")) return; const what = cx.kind ? devStyle(cx.kind.split("|")[0]).tag : "All changes";
-      vv.firstElementChild.insertAdjacentHTML("afterbegin", `<div data-chfilter class="card px-4 py-2.5 flex flex-wrap items-center gap-2 text-[12.5px]"><span class="text-muted">Showing</span><span class="rounded-md bg-accent/12 text-accent px-2 py-0.5 font-medium">${esc(what)}</span>${cx.scan ? `<span class="text-muted">from scan ${cx.scan.split("|").map((x) => "#" + esc(x)).join(", ")}</span>` : ""}${cx.days ? `<span class="text-muted">in the last ${plural(+cx.days, "day")}</span>` : ""}<a href="#changes" class="ml-auto text-accent font-medium hover:underline">Show all changes</a></div>`); };
+      vv.firstElementChild.insertAdjacentHTML("afterbegin", `<div data-chfilter class="card px-4 py-2.5 flex flex-wrap items-center gap-2 text-[12.5px]"><span class="text-muted">Showing</span><span class="rounded-md bg-accent/12 text-accent px-2 py-0.5 font-medium">${esc(what)}</span>${cx.scan ? `<span class="text-muted">from scan ${cx.scan.split("|").map((x) => "#" + esc(x)).join(", ")}</span>` : ""}${cx.days ? `<span class="text-muted">in the last ${plural(+cx.days, "day")}</span>` : ""}${cx.target || cx.asn || cx.country ? `<span class="text-muted">in the chosen seed, ASN or country</span>` : ""}${cx.after_first ? `<span class="text-muted" title="Everything is seen for the first time on a host's first scan, so it is not listed as new">after each host's first scan</span>` : ""}<a href="#changes" class="ml-auto text-accent font-medium hover:underline">Show all changes</a></div>`); };
     await tableView(v, "changes", "/changes", [
     ["at", "When", (r) => `<span class="text-fg2 whitespace-nowrap">${rel(r.at)}</span>`],
     ["kind", "Change", (r) => { const m = devStyle(r.kind); return `<span class="inline-block rounded-md px-2 py-1 text-[11.5px] font-medium leading-tight ${m.cls}">${esc(m.tag)}</span>`; }],
