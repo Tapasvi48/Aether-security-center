@@ -64,6 +64,7 @@ STAGES = (
     ("screenshots", "Landing-page screenshots", ("screenshots",)),
     ("mirror", "Site mirror", ("mirror",)),
     ("identity", "Ownership (RDAP)", ("identity",)),
+    ("bbot", "BBOT (domains only)", ("bbot",)),
     ("deep", "Deep scan", ("deep",)),
 )
 
@@ -144,7 +145,7 @@ def _cells(pol, s):
         c["reputation_feeds"] = {**c["reputation_feeds"], "on": False, "text": "Off (source not included)"}
     if "osint" not in (pol.get("passive") or []):
         c["osint_sources"] = {**c["osint_sources"], "on": False, "text": "Off (source not included)"}
-    for k in ("udp", "katana", "nuclei", "screenshots", "mirror", "identity"):
+    for k in ("udp", "katana", "nuclei", "screenshots", "mirror", "identity", "bbot"):
         c[k] = {"on": bool(pol.get(k)), "text": "On" if pol.get(k) else "Off"}
     return c
 

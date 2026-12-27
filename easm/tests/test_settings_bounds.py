@@ -100,9 +100,9 @@ class NumberFieldBoundTests(unittest.TestCase):
         keys = {k for k, _ in _helper_calls(src, "num")} | {k for k, _ in _helper_calls(src, "selRow")}
         for name in ("sw", "swFlag", "toggleRow"):
             keys |= {k for k, _ in _helper_calls(src, name)}
-        # the per-tool switches moved to Scan Policies, so the page carries ~30 controls; fewer than 20 means a parser
+        # the per-tool switches moved to Scan Policies, so the page carries ~30 controls; (the two BBOT controls went too): 5 or fewer means a parser
         # stopped matching a helper and this test would pass vacuously
-        self.assertGreater(len(keys), 8, "the settings parsers found too little — they would pass vacuously")
+        self.assertGreater(len(keys), 5, "the settings parsers found too little — they would pass vacuously")
         self.assertFalse(sorted(keys - set(db.DEFAULT_SETTINGS)))
 
 
