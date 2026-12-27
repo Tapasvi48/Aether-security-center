@@ -415,6 +415,7 @@ class LiveRunTests(tsp.DBTestCase):
         p = mock.patch.object(tempfile, "tempdir", tmp)
         p.start()
         self.addCleanup(p.stop)
+        bbot_engine.ensure_schema()
         self.tid = self.add_target("example.com")
 
     def fake(self, after):
