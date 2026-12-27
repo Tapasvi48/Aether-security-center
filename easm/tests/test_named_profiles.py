@@ -253,7 +253,7 @@ class SeedProfileTests(DBCase):
     def test_seed_schedule_fields(self):
         self.make("Mine", **{"from": "fast"})
         db.set_settings({"weekly_scan_enabled": "1"})
-        a = self.add_target("45.33.32.1", profile="mine")
+        self.add_target("45.33.32.1", profile="mine")
         b = self.add_target("45.33.32.2", schedule=60)
         past = db.now() - timedelta(minutes=30)
         self.c.execute("UPDATE targets SET last_scan_at=? WHERE id=?", (db.iso(past), b)); self.c.commit()

@@ -1,4 +1,5 @@
 """nmap modes, nmap as the discovery engine, and plain reasons for blocked outside calls (Dec 24)."""
+import importlib
 import unittest
 
 from easm import policy, scanner, sources
@@ -92,7 +93,7 @@ class OutsideTls(unittest.TestCase):
 
     def test_requests_patched(self):
         import requests
-        from easm import sources  # noqa: F401 - installs the patch
+        importlib.import_module("easm.sources")   # installs the patch
         self.assertEqual(requests.sessions.Session.request.__name__, "request")
 
 

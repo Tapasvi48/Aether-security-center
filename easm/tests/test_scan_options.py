@@ -3,7 +3,7 @@ passive sources chosen one by one."""
 import unittest
 from unittest import mock
 
-from easm import db, enrich, osint, policy, ratebudget, scanner, sources, ui_assetpage
+from easm import db, osint, policy, ratebudget, scanner, sources, ui_assetpage
 
 
 def _pol(**kw):

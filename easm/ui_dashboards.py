@@ -22,7 +22,7 @@ from datetime import timedelta
 from fastapi import APIRouter, HTTPException, Request
 
 from . import db, evidence, firstscan, vulnview
-from .ui_explorer import NOT_TELCO, SEV_RANK, Where, _host_filters, _multi, finding_where, host_where, service_where
+from .ui_explorer import SEV_RANK, Where, _host_filters, _multi, finding_where, host_where, service_where
 from .ui_overview import after_first_scan
 
 router = APIRouter()

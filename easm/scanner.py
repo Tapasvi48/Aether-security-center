@@ -24,7 +24,6 @@ import math
 import os
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import tempfile
@@ -5864,7 +5863,6 @@ def command_preview(pol, s=None, profile=None):
     from . import policy as _policy
     s = _policy.effective_settings(dict(s or db.get_settings()), pol, profile)   # profile: whose tuning applies
     rng, host, url = "198.51.100.0/24", "198.51.100.10", "https://198.51.100.10:443"
-    top = f"<top-{s.get('warm_top_ports') or 1000}+major+known-open-ports>"
     rate = ratebudget.discovery_rate(s)
     engines = pol.get("engines") or []
     per = max(1, rate // max(1, len(engines)))

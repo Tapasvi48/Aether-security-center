@@ -3,7 +3,7 @@ risk scoring and cross-tool de-duplication. Recorded against a local python TLS 
 certificate that offers TLS 1.0 / 1.1 and only static-RSA suites (tests/fixtures/findings)."""
 import os
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from unittest import mock
 
 from easm import enrich, findings, scanner

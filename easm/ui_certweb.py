@@ -501,7 +501,7 @@ def web_exposure(request: Request):
         w.append(s_)
         prm += p_
     if p.get("status"):
-        parts, cl = [], []
+        parts = []
         for s in str(p["status"]).split("|"):
             s = s.strip().lower()
             if re.fullmatch(r"\d{3}", s):
