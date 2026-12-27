@@ -319,7 +319,15 @@ def _thresholds(c):
     for tid, st in c.execute(f"SELECT t.id, s.started_at FROM targets t JOIN scans s ON s.id=t.last_scan_id WHERE {_ended('s.')}"):
         if st and st > out.get(tid, ""):
             out[tid] = st
-    return out
+    # on a seed's first scan everything is new, so "new" would say nothing: it needs an earlier completed scan (the
+    # rule of easm/firstscan.py, per seed)
+    done = {}
+    for tid, end in c.execute("""SELECT t.id, MIN(s.finished_at) FROM targets t JOIN scans s ON s.status='ok'
+                                 AND (s.target_id=t.id OR (s.target_id IS NULL AND (COALESCE(s.target_ids,'') IN ('','[]')
+                                      OR EXISTS (SELECT 1 FROM json_each(s.target_ids) j WHERE j.value=t.id))))
+                                 GROUP BY t.id"""):
+        done[tid] = end or ""
+    return {tid: st for tid, st in out.items() if done.get(tid) and done[tid] <= st}
 
 
 def _thr_cte(thr):

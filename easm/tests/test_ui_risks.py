@@ -180,7 +180,7 @@ class RisksApiTests(unittest.TestCase):
         self.c.commit()
         d = self.get("/api/easm/risks")
         rows = self.byk(d)
-        self.assertEqual(rows["f:CVE-2024-6387"]["new"], 2)
+        self.assertEqual(rows["f:CVE-2024-6387"]["new"], 1)   # seed 2 had its first scan only: nothing there is new
         self.assertEqual(rows["svc:rdp"]["new"], 1)
         self.assertEqual(d["since"], self.scan_start)
         self.assertEqual({x["key"] for x in self.get("/api/easm/risks", new="1")["rows"]}, {"f:CVE-2024-6387", "svc:rdp"})

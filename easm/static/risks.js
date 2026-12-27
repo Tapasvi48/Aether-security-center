@@ -129,7 +129,7 @@
         kpi({ icon: "shield-warning", tone: "text-accent", label: F.status === "open" ? "Open risk types" : "Risk types", value: S.risks, sub: `${fmt(S.exposures)} are exposures` }),
         kpi({ icon: "monitor", tone: "text-fg2", label: "Assets at risk", value: S.assets, sub: "hosts, sub-domains" }),
         kpi({ icon: "seal-check", tone: "text-fg2", label: "Active findings", value: evn("active").findings, sub: evn("passive").findings ? `+ ${fmt(evn("passive").findings)} passive` : "no passive reports", attrs: `data-rkev="${F.evidence === "all" ? "active" : "all"}"`, on: F.evidence === "all" }),
-        kpi({ icon: "sparkle", tone: "text-serious", label: "New in last scan", value: S.new, sub: since ? `in ${plural(S.new_risks, "risk type")}` : "no finished scan yet", attrs: `data-rkf="new"`, on: F.new }),
+        kpi({ icon: "sparkle", tone: "text-serious", label: "New in last scan", value: S.new, sub: since ? `in ${plural(S.new_risks, "risk type")}` : "needs a second scan", attrs: `data-rkf="new"`, on: F.new }),
         kpi({ icon: "warning-octagon", tone: "text-crit", label: "Known exploited", value: S.kev, sub: "on the CISA KEV list", attrs: `data-rkf="kev"`, on: F.kev }),
         kpi({ icon: "timer", tone: "text-warn", label: "Past SLA", value: S.overdue, sub: "risk types overdue", attrs: `data-rkf="overdue"`, on: F.overdue }),
       ].join("");
