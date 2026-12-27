@@ -24,26 +24,84 @@
   const vulns = (evidence, o) => href("vulns", Object.assign({}, o, { evidence, status: OPEN }));
   const CONF_TIP = "Confirmed: our own scan measured it on the asset";
   const PASS_TIP = "Passive: databases such as Shodan InternetDB report it for the address; our scan has not confirmed it";
-  /* one box holding a row of numbers: { icon, n, label, go, tone, sub, passive: { n, go } }; `top` = a band above them.
-     The passive count is its own link beside the cell's, so the cell is a box with a stretched link, not one <a> */
-  const strip = (title, link, cells, cols, top) => `<section class="r7card overflow-hidden">
+  /* one box holding a row of numbers: { icon, n, label, go } */
+  const strip = (title, link, cells, cols) => `<section class="r7card overflow-hidden">
       <div class="px-4 h-11 flex items-center justify-between border-b border-border/70"><h2 class="text-[14px] font-semibold text-fg">${title}</h2>${link}</div>
-      ${top || ""}<div class="grid grid-cols-2 ${cols} gap-px bg-border/60">${cells.map((c) => `<div class="relative group bg-surface hover:bg-surface2/50 transition-colors px-4 py-3 min-w-0">
-        <span class="flex items-center gap-2">${c.n ? icon(c.icon, "text-[17px]") : `<span class="text-muted">${ph(c.icon, "text-[17px]")}</span>`}<span class="text-[21px] leading-none font-semibold tnum ${c.n == null ? "text-muted" : c.n && c.tone ? c.tone : "text-fg"}">${c.n == null ? "—" : fmt(c.n)}</span></span>
-        <a href="${c.go}" class="block text-[12.5px] text-fg2 mt-1.5 truncate group-hover:text-accent after:absolute after:inset-0 after:content-['']" title="${esc(c.label)}">${c.label}</a>${c.sub ? `<span class="block text-[11.5px] text-muted truncate">${c.sub}</span>` : ""}
-        ${c.passive ? passiveLink(c.passive.n, c.passive.go, "relative z-[1] text-[11.5px]") : ""}</div>`).join("")}</div></section>`;
-  const passiveLink = (n, go, cls) => n ? `<a href="${go}" class="${cls} inline-block align-top leading-4 text-muted hover:text-accent hover:underline tnum whitespace-nowrap" title="${PASS_TIP}">+ ${fmt(n)} passive</a>` : "";
+      <div class="grid grid-cols-2 ${cols} gap-px bg-border/60">${cells.map((c) => `<a href="${c.go}" class="block group bg-surface hover:bg-surface2/50 transition-colors px-4 py-3 min-w-0">
+        <span class="flex items-center gap-2">${c.n ? icon(c.icon, "text-[17px]") : `<span class="text-muted">${ph(c.icon, "text-[17px]")}</span>`}<span class="text-[21px] leading-none font-semibold tnum text-fg">${fmt(c.n)}</span></span>
+        <span class="block text-[12.5px] text-fg2 mt-1.5 truncate group-hover:text-accent" title="${esc(c.label)}">${c.label}</span></a>`).join("")}</div></section>`;
   const more = (go, label) => `<a href="${go}" class="text-[12.5px] font-medium text-accent hover:underline">${label}</a>`;
 
-  /* confirmed and passive findings side by side, each with its own severities; two numbers, never one sum */
-  function findingsBand(F) {
-    const side = (k, f, title, line, tip) => { const on = k === "active";
-      return `<div class="px-4 py-3 min-w-0 ${on ? "bg-surface" : "bg-surface2/40"}">
-        <div class="flex items-baseline gap-2 min-w-0"><a href="${vulns(k)}" class="group inline-flex items-baseline gap-2 shrink-0" title="${tip}"><span class="${on ? "text-[21px] text-fg" : "text-[17px] text-fg2"} leading-[21px] font-semibold tnum">${fmt(f.total)}</span><span class="text-[12.5px] ${on ? "font-medium text-fg" : "text-fg2"} group-hover:text-accent">${title}</span></a><span class="hidden lg:block text-[11.5px] text-muted truncate" title="${tip}">${line}</span></div>
-        <div class="flex flex-wrap gap-x-3 gap-y-1 mt-1.5 text-[12px]">${f.total ? Object.keys(SEV).filter((s) => f[s]).map((s) => `<a href="${vulns(k, { severity: s })}" class="inline-flex items-center gap-1.5 hover:underline"><span class="size-2 rounded-full ${SEV[s][2]} ${on ? "" : "opacity-60"}"></span><span class="tnum font-medium ${on ? "text-fg" : "text-fg2"}">${fmt(f[s])}</span><span class="text-muted">${SEV[s][0].toLowerCase()}</span></a>`).join("") : `<span class="text-muted">${on ? "None open" : "None reported"}</span>`}</div></div>`; };
-    return `<div class="grid md:grid-cols-2 gap-px bg-border/60 border-b border-border/60">
-      ${side("active", F.active, "Confirmed vulnerabilities", "measured by our scan", CONF_TIP)}
-      ${side("passive", F.passive, "Passive", "reported by databases, not confirmed by our scan", PASS_TIP)}</div>`;
+  /* ---------------------------------------------------------------- Priority Actions: what needs a look, confirmed or
+     not, in words; beside it the two kinds of finding by severity. Confirmed and passive are never added up. */
+  const CONF_TAG = `<span class="shrink-0 rounded px-1.5 py-0.5 text-[11px] leading-4 font-medium bg-crit/10 text-crit whitespace-nowrap" title="${CONF_TIP}">Confirmed</span>`;
+  const PASS_TAG = `<span class="shrink-0 rounded px-1.5 text-[11px] leading-[18px] font-medium border border-dashed border-borderStrong text-fg whitespace-nowrap" title="${PASS_TIP}">Passive · not confirmed yet</span>`;
+  const isCve = (x) => /^CVE-/i.test(x || "");
+  const onHost = (x) => `on ${x.hostname || x.ip}${x.port ? ":" + x.port : ""}`;
+  /* one finding: its id, name and asset; several: the worst ones and where they are */
+  function nameThem(rows, n) {
+    const id = (x) => (isCve(x.vuln_id) ? x.vuln_id.toUpperCase() : x.name || x.vuln_id);
+    if (n === 1 && rows[0]) { const x = rows[0], nm = x.name && !x.name.toUpperCase().includes(String(x.vuln_id).toUpperCase()) && isCve(x.vuln_id) ? ` ${x.name}` : "";
+      return `${id(x)} ${onHost(x)}${nm ? " ·" + nm : ""}`; }
+    const top = rows.slice(0, 2);
+    return top.map((x) => `${id(x)} ${onHost(x)}`).join(", ") + (n > top.length && top.length ? `, and ${fmt(n - top.length)} more` : "");
+  }
+  function priorityItems(ov, ins, F, since) {
+    const A = (ins && ins.attention) || {}, C = (ins && ins.certs) || {}, out = [], zero = [];
+    const sides = ["active", "passive"];
+    const vuln = (key, one, many, none, ic, params, note) => {
+      let any = false;
+      sides.forEach((k) => { const n = n0((F[k] || {})[key]); if (!n) return; any = true;
+        const rows = (A[k] || {})[key] || [], extra = note ? note(k, n) : "";
+        out.push({ icon: ic, n, text: n === 1 ? one : many, tag: k === "active" ? CONF_TAG : PASS_TAG, tone: "text-crit", detail: [extra, nameThem(rows, n)].filter(Boolean).join(" · "), go: vulns(k, params) }); });
+      if (!any) zero.push(none);
+    };
+    vuln("kev", "known-exploited vulnerability", "known-exploited vulnerabilities", "known-exploited vulnerabilities", "shield-warning", { kev: 1 });
+    vuln("critical", "critical vulnerability", "critical vulnerabilities", "critical vulnerabilities", "warning-octagon", { severity: "critical" },
+      (k, n) => { const x = n0((A[k] || {}).critical_kev); return !x ? "" : n === 1 ? "also known-exploited" : x === n ? "all known-exploited" : `${fmt(x)} also known-exploited`; });
+    const risky = n0(ov.risky_ports);
+    if (risky) out.push({ icon: "plugs-connected", n: risky, text: risky === 1 ? "high-risk service" : "high-risk services", tone: "text-serious", detail: "Open to the internet and rated high risk: close or restrict them", go: href("qservices", { risky: 1 }) });
+    else zero.push("high-risk services");
+    if (ins) {
+      const exp = n0(C.expired), soon = n0(C.soon), cert = (n) => (n === 1 ? "certificate" : "certificates");
+      if (exp) out.push({ icon: "certificate", n: exp, text: `expired ${cert(exp)}`, tone: "text-serious", detail: "Browsers and clients reject these", go: href("certificates", { bucket: "expired" }) });
+      if (soon) out.push({ icon: "certificate", n: soon, text: `${cert(soon)} expiring within 30 days`, tone: "text-warn", detail: "Renew before the end date", go: href("certificates", { bucket: "soon" }) });
+      if (!exp) zero.push(soon ? "expired certificates" : "certificates expiring");
+      if (since.known) {
+        if (since.n) out.push({ icon: "git-diff", n: since.n, text: since.n === 1 ? "new service since last scan" : "new services since last scan", tone: "text-fg", detail: "Check that each one is meant to be open", go: since.go });
+        else zero.push("new services");
+      }
+    }
+    return { out, zero };
+  }
+  /* Confirmed and Passive by severity: a small table, every number a link */
+  function severityTable(F) {
+    const num = (k, key, go) => { const n = n0(F[k][key]); return `<td style="padding:5px 0;text-align:right"><a href="${go}" class="tnum text-[14px] ${n ? "font-semibold text-fg" : "text-muted"} hover:text-accent hover:underline">${fmt(n)}</a></td>`; };
+    const row = (k, label, tip) => `<tr class="border-t border-border/60 hover:bg-transparent"><th scope="row" style="background:none;padding:5px 0"><a href="${vulns(k)}" class="text-[12.5px] font-medium text-fg hover:text-accent" title="${tip}">${label}</a></th>
+        ${num(k, "total", vulns(k))}${Object.keys(SEV).map((s) => num(k, s, vulns(k, { severity: s }))).join("")}</tr>`;
+    const head = (l, tone) => `<th scope="col" style="background:none;padding:0 0 5px;text-align:right"><span class="text-[11.5px] font-medium ${tone || "text-fg2"}">${l}</span></th>`;
+    return `<div class="px-4 py-2.5 min-w-0 border-t lg:border-t-0 lg:border-l border-border/60">
+      <table class="w-full" style="table-layout:fixed" data-tu-nobar data-native-filters="1"><colgroup><col style="width:18%"/></colgroup><thead><tr><th style="background:none;padding:0"><span class="sr-only">Kind</span></th>${head("All")}${Object.keys(SEV).map((s) => head(SEV[s][0], SEV[s][1])).join("")}</tr></thead>
+        <tbody>${row("active", "Confirmed", CONF_TIP)}${row("passive", "Passive", PASS_TIP)}</tbody></table>
+      <p class="text-[11.5px] leading-4 text-fg2 mt-1.5">Passive: reported by databases, not checked by our scan yet.</p></div>`;
+  }
+  function priorityBox(ov, ins, F, V, since) {
+    const known = F || { active: { kev: n0(V.kev), critical: n0(V.critical) }, passive: {} };
+    const { out, zero } = priorityItems(ov, ins, known, since);
+    const tight = out.length > 3, shown = out.slice(0, 4), rest = out.slice(4);
+    const line = (x) => `<a href="${x.go}" class="group flex items-center gap-3 px-4 ${shown.length > 2 ? "py-[5px]" : "py-2"} hover:bg-surface2/50 transition-colors min-w-0">
+        <span class="${x.tone} shrink-0">${ph(x.icon, "text-[18px]")}</span>
+        <span class="min-w-0 flex-1 ${tight ? "lg:flex items-center gap-2" : ""}"><span class="flex flex-wrap lg:flex-nowrap items-center gap-x-2 min-w-0 ${tight ? "lg:shrink-0" : ""}"><span class="truncate text-[13.5px] leading-5 font-semibold text-fg group-hover:text-accent"><span class="tnum">${fmt(x.n)}</span> ${x.text}</span>${x.tag || ""}</span>
+          ${x.detail ? `<span class="block truncate min-w-0 text-[12px] leading-4 text-fg2" title="${esc(x.detail)}">${esc(x.detail)}</span>` : ""}</span>
+        ${ph("caret-right", "text-[13px] text-muted group-hover:text-accent shrink-0")}</a>`;
+    const calm = `<div class="px-4 py-5 flex items-center gap-2.5 text-[13px] text-fg">${ph("seal-check", "text-[20px] text-good")}Nothing needs action right now.</div>`;
+    const foot = [rest.length ? `<span>Also: ${rest.map((x) => `<a href="${x.go}" class="font-medium text-fg hover:text-accent hover:underline"><span class="tnum">${fmt(x.n)}</span> ${x.text}</a>`).join(", ")}</span>` : "",
+      zero.length ? `<span class="text-muted">Nothing found: ${zero.join(", ")}</span>` : "",
+      !ins ? `<span class="text-serious">Could not load passive findings, certificates and new services. Reload the page to try again.</span>` : ""].filter(Boolean);
+    return `<section class="r7card overflow-hidden" id="ov-priority">
+      <div class="px-4 h-11 flex items-center justify-between border-b border-border/70"><h2 class="text-[14px] font-semibold text-fg">Priority Actions</h2>${more("#dashboards", "View dashboards")}</div>
+      <div class="grid ${F ? "lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]" : ""}"><div class="min-w-0 divide-y divide-border/50">${shown.length ? shown.map(line).join("") : ins ? calm : ""}</div>${F ? severityTable(F) : ""}</div>
+      ${foot.length ? `<div class="px-4 py-1.5 border-t border-border/60 text-[12px] leading-4 flex flex-wrap gap-x-4 gap-y-1">${foot.join("")}</div>` : ""}</section>`;
   }
 
   /* ---------------------------------------------------------------- sections */
@@ -105,7 +163,7 @@
         <span class="text-right shrink-0"><span class="block text-[14px] font-semibold tnum text-fg">${plural(r.assets, "host")}</span><span class="block text-[11.5px] text-muted tnum">${plural(r.count, r.noun)}</span></span>
         ${ph("caret-right", "text-[13px] text-muted group-hover:text-accent shrink-0")}</a>`; };
     const body = groups.length ? `<div class="divide-y divide-border/50">${list.map(row).join("")}</div>`
-      : `<div class="px-5 py-8 text-center text-[13px] text-muted">${ph("seal-check", "text-[22px] text-good block mx-auto mb-2")}No observations — nothing known-exploited, expired or risky is exposed right now.</div>`;
+      : `<div class="px-5 py-8 text-center text-[13px] text-muted">${ph("seal-check", "text-[22px] text-good block mx-auto mb-2")}No observations. Our scans confirmed nothing known-exploited, expired or risky.</div>`;
     return `<div class="r7card overflow-hidden xl:col-span-3 flex flex-col">
       <div class="px-4 min-h-11 py-2 border-b border-border/70 flex flex-wrap items-center gap-x-4 gap-y-1.5">
         <div class="flex items-center gap-2">${icon("lightbulb", "text-[18px]")}<span class="text-[14px] font-semibold text-fg">Top observations</span></div>
@@ -114,16 +172,15 @@
       <div class="pb-2 flex-1">${body}</div></div>`;
   }
 
+  const passChip = (n, l, tip, go) => `<a href="${go}" class="mr-1.5 inline-flex rounded border border-dashed border-crit/50 px-1 text-[10.5px] leading-4 font-semibold tnum text-crit hover:bg-crit/10" title="${tip}">${fmt(n)} ${l}</a>`;
   function seedsPanel(seeds) {
     const rows = (seeds || []).filter((s) => s.enabled || s.hosts).slice(0, 6);
     const tr = (s) => `<tr class="border-b border-border/50 last:border-0 hover:bg-surface2/40">
       <td class="pl-4 pr-1 py-2.5"><a href="${href("assets", { target: s.id })}" class="block text-[12.5px] font-medium text-fg hover:text-accent truncate max-w-[118px]" title="${esc(s.label || s.value)}">${esc(s.label || s.value)}</a><span class="block font-mono text-[11px] text-muted truncate max-w-[118px]">${esc(s.value)}</span></td>
       <td class="px-1 py-2.5 text-right"><a href="${href("qips", { target: s.id })}" class="tnum text-[12.5px] text-fg2 hover:text-accent">${fmt(s.hosts)}</a></td>
       <td class="px-1 py-2.5 text-right"><a href="${href("qservices", { target: s.id })}" class="tnum text-[12.5px] text-fg2 hover:text-accent">${fmt(s.services)}</a></td>
-      <td class="pl-1 pr-4 py-2.5 text-right whitespace-nowrap"><a href="${vulns("active", { target: s.id })}" class="block tnum text-[12.5px] font-medium text-fg hover:text-accent" title="${CONF_TIP}">${fmt(s.findings)}</a>
-        ${s.critical ? `<a href="${vulns("active", { target: s.id, severity: "critical" })}" class="mt-0.5 inline-flex rounded px-1.5 py-0.5 text-[10.5px] font-semibold tnum bg-crit/10 text-crit hover:bg-crit/20" title="Critical findings">${fmt(s.critical)} C</a>` : ""}
-        ${s.kev ? `<a href="${vulns("active", { target: s.id, kev: 1 })}" class="ml-0.5 inline-flex rounded px-1.5 py-0.5 text-[10.5px] font-semibold tnum bg-serious/10 text-serious hover:bg-serious/20" title="Known-exploited (KEV)">${fmt(s.kev)} KEV</a>` : ""}
-        ${s.findings_passive ? `<div>${passiveLink(s.findings_passive, vulns("passive", { target: s.id }), "text-[11px]")}</div>` : ""}</td></tr>`;
+      <td class="pl-1 pr-4 py-2.5 text-right whitespace-nowrap"><div>${s.critical ? `<a href="${vulns("active", { target: s.id, severity: "critical" })}" class="mr-1 inline-flex rounded px-1 text-[10.5px] leading-4 font-semibold tnum bg-crit/10 text-crit hover:bg-crit/20" title="Critical, confirmed">${fmt(s.critical)} C</a>` : ""}${s.kev ? `<a href="${vulns("active", { target: s.id, kev: 1 })}" class="mr-1 inline-flex rounded px-1 text-[10.5px] leading-4 font-semibold tnum bg-serious/10 text-serious hover:bg-serious/20" title="Known-exploited (KEV), confirmed">${fmt(s.kev)} KEV</a>` : ""}<a href="${vulns("active", { target: s.id })}" class="tnum text-[12.5px] font-medium text-fg hover:text-accent" title="${CONF_TIP}">${fmt(s.findings)}</a></div>
+        ${s.findings_passive ? `<div class="mt-0.5 text-[11.5px]">${s.kev_passive ? passChip(s.kev_passive, "KEV", "Known-exploited, passive: not confirmed yet", vulns("passive", { target: s.id, kev: 1 })) : s.critical_passive ? passChip(s.critical_passive, "C", "Critical, passive: not confirmed yet", vulns("passive", { target: s.id, severity: "critical" })) : ""}<a href="${vulns("passive", { target: s.id })}" class="tnum text-fg2 hover:text-accent hover:underline" title="${PASS_TIP}">${fmt(s.findings_passive)} passive</a></div>` : ""}</td></tr>`;
     return `<div class="r7card overflow-hidden flex flex-col xl:col-span-2">
       <div class="px-4 min-h-11 py-2 border-b border-border/70 flex items-center gap-2">${icon("crosshair", "text-[18px]")}<span class="text-[14px] font-semibold text-fg">By seed</span>
         <a href="#attacksurface?tab=seeds" class="ml-auto text-[12px] text-accent font-medium hover:underline">Seeds</a></div>
@@ -152,12 +209,8 @@
     const X = ins || { insights: [], trend: { points: [], now: {} }, since: null, inventory: {}, seeds: [], certs: {} };
     const inv = Object.assign({ hosts: ov.hosts_up || 0, on_prem: ov.hosts_up || 0, cloud: 0, services: ov.open_ports || 0, web: ov.web || 0,
       certificates: (ov.tls_stats || {}).total || 0, domains: 0, subdomains: 0, identities: 0, privileged_identities: 0 }, X.inventory || {});
-    const C = X.certs || {};
     const SF = ov.surfaces || { external: {}, internal: {} };
     const V = ov.vulns || {}, F = X.findings;                    // F: confirmed and passive, side by side (null if the call failed)
-    const kev = F ? n0(F.active.kev) : n0(V.kev), crit = F ? n0(F.active.critical) : n0(V.critical);
-    const pas = (k, o) => (F && n0(F.passive[k]) ? { n: F.passive[k], go: vulns("passive", o) } : null);
-    const certSoon = n0(C.soon);                                  // expiring within 30 days (d7 + d30)
     const sinceG = (X.since && X.since.groups) || {};
     const newServices = n0((sinceG.new_ports || {}).n);           // ports the latest scans opened, not those of a host's first scan
     const newSvcHref = X.since ? href("changes", { scan: (X.since.scan_ids || []).join("|"), kind: ((sinceG.new_ports || {}).kinds || []).join("|"), after_first: 1 }) : "#changes";
@@ -166,13 +219,7 @@
     const I = SF.internal || {}, internal = n0(I.targets) || n0(I.hosts);
     v.innerHTML = `<div class="space-y-3.5 anim ov-page">
       ${hero(ov, inv, X.since)}
-      ${strip("Priority Actions", more("#dashboards", "View dashboards"), [
-        { icon: "shield-warning", n: kev, label: "Known-exploited (KEV)", tone: "text-crit", go: vulns("active", { kev: 1 }), passive: pas("kev", { kev: 1 }) },
-        { icon: "warning-octagon", n: crit, label: "Critical findings", tone: "text-crit", go: vulns("active", { severity: "critical" }), passive: pas("critical", { severity: "critical" }) },
-        { icon: "plugs-connected", n: n0(ov.risky_ports), label: "High-risk services", tone: "text-serious", go: href("qservices", { risky: 1 }) },
-        { icon: "certificate", n: ins === null ? null : certSoon, label: "Certificates expiring", sub: ins !== null && n0(C.expired) ? `${fmt(C.expired)} already expired` : "", tone: "text-warn", go: "#certificates" },
-        { icon: "git-diff", n: ins === null || !(X.since && X.since.last_scan) ? null : newServices, label: "New services, last scan", go: newSvcHref },
-      ], "sm:grid-cols-3 lg:grid-cols-5", F ? findingsBand(F) : "")}
+      ${priorityBox(ov, ins, F, V, { known: !!(X.since && X.since.last_scan), n: newServices, go: newSvcHref })}
       ${strip("External Attack Surface", more("#attacksurface", "View all"), [
         { icon: "wifi-high", n: n0(inv.hosts), label: "IP addresses", go: "#qips" },
         { icon: "globe-hemisphere-west", n: n0(inv.domains) + n0(inv.subdomains), label: "Domains", go: "#domains" },

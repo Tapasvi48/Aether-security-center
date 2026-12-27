@@ -18,6 +18,8 @@ Certificates page so both count the same rows). It answers in a few tens of mill
              What a host's first scan found is not new and not counted (easm/firstscan.py; #changes?after_first=1).
   findings   open findings side by side: active (confirmed by our engines) and passive (only reported by databases),
              each with its severities and KEV count (vulnview.split). Never added together.
+  attention  the known-exploited and the critical open findings behind those counts, confirmed and passive apart: the
+             worst few by name, and how many of the critical ones are also known-exploited.
   seeds      per seed: live hosts, open services, open findings (critical, high, KEV; passive beside them), last scan.
 
 Every finding number counts the ?evidence= kind of easm/vulnview.py: active (default) | passive | all; the trend's
@@ -224,11 +226,14 @@ def _seeds(c, kind="active"):
     up = {r[0] for r in c.execute("SELECT ip FROM hosts WHERE up=1")}
     pc = dict(c.execute("SELECT ip, COUNT(*) FROM ports WHERE state='open' GROUP BY ip").fetchall())
     vkv = vulnview.sql(kind, "v")
-    cols = ("findings", "critical", "high", "kev", "findings_active", "findings_passive", "findings_all")
+    cols = ("findings", "critical", "high", "kev", "critical_passive", "kev_passive", "findings_active", "findings_passive", "findings_all")
+    pasv = vulnview.sql("passive", "v")
     vc = {r[0]: r[1:] for r in c.execute(f"""SELECT v.ip, SUM(CASE WHEN {vkv} THEN 1 ELSE 0 END),
                                                     SUM(CASE WHEN {vkv} AND v.severity='critical' THEN 1 ELSE 0 END),
                                                     SUM(CASE WHEN {vkv} AND v.severity='high' THEN 1 ELSE 0 END),
                                                     SUM(CASE WHEN {vkv} AND v.kev=1 THEN 1 ELSE 0 END),
+                                                    SUM(CASE WHEN {pasv} AND v.severity='critical' THEN 1 ELSE 0 END),
+                                                    SUM(CASE WHEN {pasv} AND v.kev=1 THEN 1 ELSE 0 END),
                                                     {vulnview.count_cols('v', 'findings')}
                                              FROM vulns v WHERE {vulnview.open_sql('v')} GROUP BY v.ip""")}
     for s in seeds:
@@ -241,6 +246,22 @@ def _seeds(c, kind="active"):
     return seeds
 
 
+def _attention(c, limit=3):
+    """{"active" | "passive": {"kev": [finding], "critical": [finding], "critical_kev": n}}: the worst findings behind the
+    KEV and critical counts of vulnview.split, so the Overview can name them. Same rows as the lists they link to."""
+    out = {}
+    for side in ("active", "passive"):
+        where = vulnview.sql(side, "v")
+        out[side] = {"critical_kev": _int(c.execute(
+            f"SELECT COUNT(*) FROM vulns v WHERE {where} AND v.severity='critical' AND v.kev=1").fetchone()[0])}
+        for key, cond in (("kev", "v.kev=1"), ("critical", "v.severity='critical'")):
+            out[side][key] = [dict(r) for r in c.execute(
+                f"""SELECT v.id, v.vuln_id, v.name, v.ip, v.port, v.severity, h.hostname FROM vulns v LEFT JOIN hosts h ON h.ip=v.ip
+                    WHERE {where} AND {cond}
+                    ORDER BY COALESCE(v.kev,0) DESC, COALESCE(v.cvss,0) DESC, COALESCE(v.epss,0) DESC, v.id LIMIT ?""", (limit,))]
+    return out
+
+
 def build(kind="active"):
     c = db.get_conn()
     insights, certs = _insights(c, kind)
@@ -251,6 +272,7 @@ def build(kind="active"):
         "insights": insights,
         "certs": certs,
         "findings": vulnview.split(),
+        "attention": _attention(c),
         "trend": _trend(c, kind=kind),
         "since": _since(c),
         "inventory": _inventory(c, certs["total"]),

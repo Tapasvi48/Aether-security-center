@@ -199,8 +199,8 @@
       return `<tr data-rkrow="${esc(r.key)}" tabindex="0" aria-haspopup="dialog" class="rk-row cursor-pointer border-b border-border/60 transition-colors ${ex ? "bg-accent/5" : "hover:bg-surface2/50"}">
         <td class="pl-4 pr-2 py-2.5 hidden sm:table-cell">${badge(r.severity)}</td>
         <td class="px-2 py-2.5 min-w-0 whitespace-normal"><div class="sm:hidden mb-1">${badge(r.severity)}</div>
-          <div class="font-medium text-fg leading-snug" style="${CLAMP}" title="${esc(r.name)}">${esc(r.name)}</div>
-          <div class="flex items-center gap-1.5 mt-0.5 min-w-0 overflow-hidden whitespace-nowrap">${tags.trim() ? `<span class="inline-flex gap-1 shrink-0">${tags}</span>` : ""}${sub.join(`<span class="text-muted" aria-hidden="true">·</span>`)}</div></td>
+          <div class="font-medium text-fg leading-5 truncate" title="${esc(r.name)}">${esc(r.name)}</div>
+          <div class="flex items-center gap-1.5 h-5 min-w-0 overflow-hidden whitespace-nowrap">${tags.trim() ? `<span class="inline-flex gap-1 shrink-0">${tags}</span>` : ""}${sub.join(`<span class="text-muted" aria-hidden="true">·</span>`)}</div></td>
         <td class="px-2 py-2.5 hidden lg:table-cell"><span class="inline-flex items-center gap-1.5 text-fg2 whitespace-nowrap">${ph(CAT_ICON[r.category] || "circle", "text-[14px] text-muted")}${esc(r.category_label)}</span></td>
         <td class="px-2 py-2.5 text-right"><span class="tnum font-semibold text-fg">${fmt(r.affected)}</span>${r.endpoints > r.affected ? `<div class="text-[11px] text-muted tnum whitespace-nowrap">${fmt(r.endpoints)} items</div>` : ""}</td>
         <td class="px-2 py-2.5 text-right hidden 2xl:table-cell">${num(r.open + r.in_progress, "text-fg")}${r.in_progress ? `<div class="text-[11px] text-info tnum whitespace-nowrap">${fmt(r.in_progress)} in progress</div>` : ""}</td>

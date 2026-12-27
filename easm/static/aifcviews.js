@@ -140,7 +140,7 @@
           <span class="ai-badge ml-auto">${ph("sparkle", "text-[12px]")}matched to your question</span></div>`
         + fcTable(["Severity", "Finding", "Asset", "Category", "CVSS / EPSS", "Status"],
             rows.map((r) => [badge(r.severity),
-              `<div class="flex items-center gap-1.5 flex-wrap">${r.kev ? kev() : ""}<span class="font-medium" style="color:${INK}">${esc(r.name)}</span>${/^CVE-/i.test(r.vuln_id) ? `<span class="font-mono text-[11px] rounded border px-1.5 py-0.5" style="border-color:${HAIR};color:${INK2}">${esc(r.vuln_id.toLowerCase())}</span>` : ""}</div>`,
+              `<div class="max-w-[360px]">${findingCell(r)}</div>`,
               `<button data-nlhost="${esc(r.ip)}" class="font-mono text-[12.5px] hover:underline" style="color:${INK}">${esc(r.ip)}</button>${r.port ? `<span class="font-mono text-[11px]" style="color:${GRAY}">:${r.port}</span>` : ""}<div class="text-[11px]" style="color:${GRAY}">${esc(r.hostname || r.org || "")}</div>`,
               `<span class="text-[12.5px]" style="color:${INK2}">${esc(r.category || "—")}</span>`,
               `<span class="tnum text-[12.5px]" style="color:${INK2}">${r.cvss ? "CVSS " + r.cvss : "—"}${r.epss ? " · EPSS " + Math.round(r.epss * 100) + "%" : ""}</span>`,
