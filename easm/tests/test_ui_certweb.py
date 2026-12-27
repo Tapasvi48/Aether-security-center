@@ -218,6 +218,43 @@ class CertWebApiTests(unittest.TestCase):
         bad = x("q=10.0.1.3")["rows"][0]
         self.assertEqual((bad["missing_headers"], bad["tech"]), ([], []))
 
+    def test_name_mismatch_comes_from_the_open_finding(self):
+        for i in range(1, 6):
+            self.port(f"10.0.2.{i}", 443, {"subject": f"CN=h{i}.example", "issuer": "R11", "expires": _iso(90, 1)})
+        find = lambda ip, info, status="open": self.c.execute(   # noqa: E731
+            "INSERT INTO vulns(ip, port, vuln_id, name, severity, info, status) VALUES(?,443,'tls-hostname-mismatch','x','medium',?,?)",
+            (ip, info, status))
+        find("10.0.2.1", json.dumps({"host": "www.example"}))
+        find("10.0.2.2", json.dumps({"host": "10.0.2.2"}))            # asked for the address: not a mismatch
+        find("10.0.2.3", json.dumps({"host": "www.example"}), "fixed")
+        find("10.0.2.4", "Hostname '10.0.2.4' does not match certificate names (CN: h4.example)")
+        self.c.commit()
+        d = self.client.get("/api/easm/certificates?mismatch=1&cols=all").json()
+        self.assertEqual([r["ip"] for r in d["rows"]], ["10.0.2.1"])
+        self.assertEqual((d["summary"]["mismatch"], d["rows"][0]["asked_for"]), (1, "www.example"))
+        self.assertEqual(self.client.get("/api/easm/certificates?c_problem=Wrong name").json()["total"], 1)
+        self.assertEqual(self.client.get("/api/easm/certificates?c_problem=None").json()["total"], 4)
+
+    def test_weak_covers_short_keys_and_old_signatures(self):
+        why = lambda **t: ui_certweb.cert_from(json.dumps({"subject": "CN=k", **t}), "h", 1)["weak_why"]   # noqa: E731
+        self.assertEqual(why(key="RSA 1024"), ["1024-bit key"])
+        self.assertEqual(why(key="RSA 2048", sig_algo="sha256WithRSAEncryption"), [])
+        self.assertEqual(why(key="ECDSA 256", sig_algo="ecdsa-with-SHA384"), [])
+        self.assertEqual(len(why(sig_algo="sha1WithRSAEncryption")), 1)
+        self.assertEqual(why(sig_algo="sha1WithRSAEncryption", self_signed=True), [])
+
+    def test_web_cdn_waf_and_network(self):
+        for i, (cdn, waf) in enumerate([("Cloudflare", ""), ("cloudflare", "Cloudflare"), ("", ""), (None, None)], 1):
+            self.web(f"10.0.3.{i}", 443)
+            self.c.execute("UPDATE web SET cdn=?, waf=? WHERE ip=?", (cdn, waf, f"10.0.3.{i}"))
+        self.c.execute("INSERT INTO hosts(ip, up, asn, asn_holder) VALUES('10.0.3.1',1,'AS64500','Example Net')")
+        self.c.commit()
+        s = self.client.get("/api/easm/web/summary").json()
+        self.assertEqual((s["cdns"][0]["n"], s["wafs"][0]["n"], s["no_edge"]), (2, 1, 2))
+        self.assertEqual(s["networks"], [{"asn": "AS64500", "name": "Example Net", "n": 1}])
+        x = lambda qs: self.client.get("/api/easm/web/exposure?" + qs).json()["total"]   # noqa: E731
+        self.assertEqual((x("cdn=Cloudflare"), x("waf=Cloudflare"), x("noedge=1"), x("asn=AS64500")), (2, 1, 2, 1))
+
     def test_empty_database(self):
         self.assertEqual(self.client.get("/api/easm/certificates").json()["total"], 0)
         s = self.client.get("/api/easm/web/summary").json()

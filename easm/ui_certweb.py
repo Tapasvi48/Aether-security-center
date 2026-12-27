@@ -10,6 +10,7 @@ GET /api/easm/web/exposure      the web services behind any of those numbers (fi
 
 The certificate list used to be assembled in the browser from /web?size=500 and /ports?size=500, so a surface with
 more than 500 TLS ports silently lost certificates. Everything here reads the database directly and never writes."""
+import ipaddress
 import json
 import math
 import re
@@ -30,6 +31,7 @@ BUCKETS = [
     ("later", "90+ days", lambda d: d >= 90),
 ]
 _WEAK_PROTOS = {"SSL2", "SSL3", "TLS1", "TLS1.0", "TLS1.1"}
+_WEAK_SIG_RE = re.compile(r"(?i)md5|md2|sha-?1(?!\d)")
 _CN_RE = re.compile(r"(?i)(?:^|[,/]\s*)CN\s*=\s*([^,/]+)")
 _SIZE_MAX = 1000
 
@@ -88,6 +90,42 @@ def _common_name(subject):
     return s
 
 
+def _key_weakness(key):
+    """'RSA 1024' for a public key that is too short, else "". Same limits as enrich.tls_findings()."""
+    s = str(key or "").upper()
+    m = re.search(r"\d{3,5}", s)
+    if not m:
+        return ""
+    bits = int(m.group())
+    if re.search(r"\bEC|ECDSA", s):
+        return f"{bits}-bit EC key" if bits < 224 else ""
+    return f"{bits}-bit key" if re.search(r"RSA|\bDSA|\bDH", s) and bits < 2048 else ""
+
+
+def _is_ip(s):
+    try:
+        ipaddress.ip_address(str(s or "").strip().strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+def _mismatches():
+    """{(ip, port): host name asked for} from the open "certificate does not match the host name" findings. A check
+    that asked for a bare address says nothing: public certificates name hosts, not addresses."""
+    out = {}
+    for r in db.rows("""SELECT ip, port, name, info FROM vulns WHERE vuln_id='tls-hostname-mismatch'
+                        AND COALESCE(status,'open')='open'"""):
+        info = _jload(r["info"], None)
+        host = str(info.get("host") or "").strip() if isinstance(info, dict) else ""
+        if not host:
+            m = re.search(r"(?i)hostname\W+([a-z0-9.:\-]+)", f"{r['name'] or ''} {r['info'] or ''}")
+            host = m.group(1) if m else ""
+        if not _is_ip(host):
+            out[(r["ip"], r["port"])] = host
+    return out
+
+
 def bucket_of(days):
     if days is None:
         return "unknown"
@@ -127,9 +165,14 @@ def cert_from(raw, ip, port, now=None):
     issuer = str(t.get("issuer") or "").strip()[:200]
     serial = str(t.get("serial") or "").strip()
     sig = str(t.get("sig_algo") or "")
+    weak_why = [f"{p} is on" for p in weak]
+    if _key_weakness(t.get("key")):
+        weak_why.append(_key_weakness(t.get("key")))
+    if sig and not self_signed and _WEAK_SIG_RE.search(sig):
+        weak_why.append(f"{sig} signature")
     return {
         "key": f"{ip}:{port}", "ip": ip, "port": port, "name": f"{ip}-tcp-{port}",
-        "cn": cn or f"CN={ip}", "sans": [str(x) for x in sans[:20]],
+        "cn": cn or f"CN={ip}", "sans": [str(x) for x in sans[:100]],
         "issuer": "Self-signed" if self_signed else (issuer or "Unknown issuer"), "issuer_raw": issuer,
         "self_signed": self_signed,
         "wild": cn.startswith("*") or any(str(x).startswith("*") for x in sans),
@@ -137,7 +180,8 @@ def cert_from(raw, ip, port, now=None):
         "serial": serial or "—", "ksize": str(t.get("key") or "") or "—",
         "sig": sig.upper().replace("-WITH-", " with ") if sig else "—",
         "proto": str(protos[0]) if protos else "—", "protocols": [str(p) for p in protos],
-        "weak": bool(weak), "weak_protocols": weak,
+        "weak": bool(weak), "weak_protocols": weak, "weak_why": weak_why, "cipher": str(t.get("cipher") or ""),
+        "org": str(t.get("org") or ""),
         "grade": str(t.get("grade") or "").strip().upper(),
     }
 
@@ -155,7 +199,7 @@ def _load_certs(ips=None):
                AND NOT EXISTS (SELECT 1 FROM ports p WHERE p.ip=w.ip AND p.port=w.port AND p.state='open'
                                AND p.tls IS NOT NULL AND p.tls NOT IN ('', '{{}}', 'null'))"""
     now = datetime.now(timezone.utc)
-    out, intercepted = [], 0
+    out, intercepted, bad_name = [], 0, _mismatches()
     for r in db.rows(q1, prm) + db.rows(q2, prm):
         c = cert_from(r["tls"], r["ip"], r["port"], now)
         if c is None:
@@ -163,7 +207,8 @@ def _load_certs(ips=None):
                 intercepted += 1
             continue
         c.update({"first": r.get("first_seen"), "last": r.get("last_seen"), "asn": r.get("asn") or "",
-                  "hostname": r.get("hostname") or ""})
+                  "hostname": r.get("hostname") or "", "mismatch": (r["ip"], r["port"]) in bad_name,
+                  "asked_for": bad_name.get((r["ip"], r["port"]), "")})
         out.append(c)
     # certificates seen on more than one endpoint: same serial from the same issuer
     groups = {}
@@ -194,7 +239,8 @@ def _summary(certs, groups, intercepted):
         "bucket_labels": dict([(k, l) for k, l, _t in BUCKETS] + [("unknown", "No expiry date")]),
         "self_signed": sum(1 for c in certs if c["self_signed"]),
         "wildcard": sum(1 for c in certs if c["wild"]),
-        "weak": sum(1 for c in certs if c["weak"]),
+        "weak": sum(1 for c in certs if c["weak_why"]),
+        "mismatch": sum(1 for c in certs if c["mismatch"]),
         "grades": dict(sorted(grades.items(), key=lambda kv: (kv[0] == "—", kv[0]))),
         "issuers": [{"name": k, "n": n} for k, n in sorted(issuers.items(), key=lambda kv: (-kv[1], kv[0].lower()))],
         "shared_certs": len(shared),
@@ -212,6 +258,7 @@ _SORTS = {
     "grade": lambda c: (not c["grade"], c["grade"]), "proto": lambda c: c["proto"], "sig": lambda c: c["sig"],
     "ksize": lambda c: c["ksize"], "first": lambda c: c["first"] or "", "last": lambda c: c["last"] or "",
     "shared": lambda c: -c["shared_n"],
+    "problem": lambda c: -sum(x != "None" for x in _problems(c)),
 }
 
 
@@ -223,7 +270,17 @@ def _cert_severity(c):
     return "Medium" if d is not None and str(c["grade"] or "").upper() == "F" else "Unspecified"
 
 
+def _problems(c):
+    """The Problems column: every reason to look at a certificate, in the words the page uses."""
+    d = c["days"]
+    out = ["Expired"] if d is not None and d < 0 else ["Expires soon"] if d is not None and d < 30 else []
+    out += [label for hit, label in ((c["mismatch"], "Wrong name"), (c["self_signed"], "Self-signed"),
+                                     (c["weak_why"], "Weak encryption")) if hit]
+    return out or ["None"]
+
+
 _CERT_COLS = {
+    "problem": _problems, "port": lambda c: c["port"], "grade": lambda c: c["grade"] or "No grade",
     "name": lambda c: c["ip"], "cn": lambda c: c["cn"], "issuer": lambda c: c["issuer"], "asn": lambda c: c["asn"],
     "ksize": lambda c: c["ksize"], "sig": lambda c: c["sig"], "proto": lambda c: c["proto"],
     "review": lambda c: "Unknown" if c["days"] is None else "Not Reviewed", "severity": _cert_severity,
@@ -243,7 +300,8 @@ def certificates(request: Request):
     """All certificates, filtered / sorted / paged on the server, with summary buckets over the whole scope.
 
     Scope: `ips` (comma list, e.g. a domain's addresses). Filters: `bucket` (expired|d7|d30|d90|later|unknown, several
-    joined with |), `issuer` (exact, | for several), `self_signed=1`, `wildcard=1`, `weak=1`, `shared=1`, `serial`,
+    joined with |), `issuer` (exact, | for several), `self_signed=1`, `wildcard=1`, `weak=1` (old protocol, short key or
+    old signature), `mismatch=1` (name on the certificate is wrong), `shared=1`, `serial`,
     `grade` (| for several), `q` (address, host name, CN, SAN, issuer, serial). Sort: `sort` + `dir`."""
     p = dict(request.query_params)
     ips = [x.strip() for x in str(p.get("ips") or "").split(",") if x.strip()][:5000]
@@ -266,7 +324,7 @@ def certificates(request: Request):
         want = {x.upper() for x in str(p["grade"]).split("|") if x}
         rows = [c for c in rows if (c["grade"] or "—") in want]
     for flag, test in (("self_signed", lambda c: c["self_signed"]), ("wildcard", lambda c: c["wild"]),
-                       ("weak", lambda c: c["weak"]), ("shared", lambda c: c["shared_n"] > 1)):
+                       ("weak", lambda c: c["weak_why"]), ("mismatch", lambda c: c["mismatch"]), ("shared", lambda c: c["shared_n"] > 1)):
         if str(p.get(flag) or "") in ("1", "true"):
             rows = [c for c in rows if test(c)]
     if p.get("serial"):
@@ -376,6 +434,17 @@ def web_summary():
         rec = servers.setdefault(name.lower(), {"name": name, "n": 0})
         rec["n"] += r[1]
     top_servers = sorted(servers.values(), key=lambda x: (-x["n"], x["name"].lower()))[:10]
+    edges = {}
+    for col in ("cdn", "waf"):
+        found = {}
+        for r in conn.execute(f"SELECT TRIM({col}) v, COUNT(*) n FROM web WHERE COALESCE(TRIM({col}),'')<>'' GROUP BY v"):
+            rec = found.setdefault(r[0].lower(), {"name": r[0], "n": 0})
+            rec["n"] += r[1]
+        edges[col] = sorted(found.values(), key=lambda x: (-x["n"], x["name"].lower()))
+    no_edge = one("SELECT COUNT(*) FROM web WHERE COALESCE(TRIM(cdn),'')='' AND COALESCE(TRIM(waf),'')=''")[0]
+    networks = [{"asn": r[0], "name": r[1] or r[0], "n": r[2]} for r in conn.execute(
+        """SELECT h.asn, MAX(COALESCE(NULLIF(TRIM(h.asn_holder),''), TRIM(h.org))), COUNT(*) n FROM web JOIN hosts h ON h.ip=web.ip
+           WHERE COALESCE(TRIM(h.asn),'')<>'' GROUP BY h.asn ORDER BY n DESC, h.asn LIMIT 8""")]
     titles, panels = [], 0
     for r in conn.execute("""SELECT TRIM(title) t, COUNT(*) n, COUNT(DISTINCT ip) h FROM web
                              WHERE COALESCE(TRIM(title),'')<>'' GROUP BY t ORDER BY n DESC"""):
@@ -393,6 +462,7 @@ def web_summary():
         "tls_grades": grades, "https_ungraded": no_grade_https,
         "top_tech": top_tech, "top_servers": top_servers,
         "top_titles": titles, "panels": panels, "panel_hosts": panel_hosts,
+        "cdns": edges["cdn"], "wafs": edges["waf"], "no_edge": no_edge, "networks": networks,
         "http_redirect": http_redirect, "http_cleartext": http_clear,
     }
 
@@ -405,7 +475,7 @@ def web_exposure(request: Request):
     """The web services behind a number on the Web exposure page. Filters (all optional, combined with AND):
     `status` (200|403 or 2xx|4xx), `header` (a missing header, lower case), `grade` (A|F, or `none` for HTTPS without a
     grade), `title` (exact), `tech` (technology name, version ignored), `server`, `panel=1` (login / admin titles),
-    `cleartext=1` (plain-HTTP 2xx), `scheme`, `q`, scope `target` / `asn` / `country` (| for several). Paged: page, size."""
+    `cleartext=1` (plain-HTTP 2xx), `cdn`, `waf`, `noedge=1` (neither), `scheme`, `q`, scope `target` / `asn` / `country` (| for several). Paged: page, size."""
     p = dict(request.query_params)
     w, prm = ["1=1"], []
     from .ui_dashboards import _ip_scope, scope_params   # seed / ASN / country scope, as a Dashboards link carries it
@@ -445,6 +515,12 @@ def web_exposure(request: Request):
     if p.get("server"):
         w.append("LOWER(web.server) LIKE ?")
         prm.append(str(p["server"]).strip().lower() + "%")
+    for col in ("cdn", "waf"):
+        if p.get(col):
+            w.append(f"LOWER(TRIM(web.{col}))=?")
+            prm.append(str(p[col]).strip().lower())
+    if str(p.get("noedge") or "") == "1":
+        w.append("COALESCE(TRIM(web.cdn),'')='' AND COALESCE(TRIM(web.waf),'')=''")
     if p.get("scheme") in ("http", "https"):
         w.append("web.scheme=?")
         prm.append(p["scheme"])
