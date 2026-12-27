@@ -245,7 +245,7 @@ def blacklist(excl=None, extra_hosts=()):
 def attributed_out_hosts():
     try:
         return [r["host"] for r in db.rows(
-            "SELECT host FROM subdomains WHERE attribution IN ('out-of-scope','third-party')")]
+            f"SELECT host FROM subdomains WHERE attribution IN {db.NOT_OURS_SQL}")]
     except Exception:  # noqa: BLE001 - older DB without the attribution column
         return []
 

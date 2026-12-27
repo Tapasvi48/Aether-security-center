@@ -218,6 +218,8 @@ function toastHost() {
 }
 function toast(msg, bad, detail) {
   const text = String(msg ?? "");
+  // a scan button hit a name or address no seed covers: offer to add it instead of a dead end (domains.js)
+  if (bad && typeof window.offerSeed === "function" && window.offerSeed(text)) return;
   // A detail block is the part that takes time to read, so it counts towards how long the toast stays.
   const ms = Math.min(TOAST_MAX_MS, Math.max(TOAST_MIN_MS, (text.length + String(detail || "").length * 0.6) * TOAST_MS_PER_CHAR));
   const t = el(`<div role="status" class="toast card pointer-events-auto max-w-[min(460px,calc(100vw-2.5rem))] px-3.5 py-2.5 text-[13px] shadow-lg">
@@ -2384,8 +2386,8 @@ function qsCmp(a, b) { const na = qsNum(a), nb = qsNum(b); if (!isNaN(na) && !is
 function qsScrapeCsv(tableEl, name) { if (!tableEl) { toast("Nothing to export yet."); return; } const rows = [...tableEl.querySelectorAll("tr")].map((tr) => [...tr.querySelectorAll("th,td")].map(qsCellText)).filter((r) => r.some((x) => x)); qsDownload((name || "export").replace(/\s+/g, "_") + ".csv", qsCsv(rows)); toast(`Exported ${Math.max(0, rows.length - 1)} rows to CSV`); }
 
 /* Discovery attribution control: mark a discovered host owned / third-party / out-of-scope (Rapid7 parity). */
-const ATTRS = [["unverified", "Unverified"], ["owned", "Owned"], ["third-party", "Third-party"], ["out-of-scope", "Out of scope"]];
-const ATTR_COLOR = { unverified: "#c77700;background:#fdf1e7", owned: "#1e7f4f;background:#dcefe4", "third-party": "#2b4bf2;background:#e7ecfe", "out-of-scope": "#6b7280;background:#eef0f3" };
+const ATTRS = [["unverified", "Unverified"], ["owned", "Owned"], ["third-party", "Third-party"], ["customer", "Customer"], ["out-of-scope", "Out of scope"]];
+const ATTR_COLOR = { unverified: "#c77700;background:#fdf1e7", owned: "#1e7f4f;background:#dcefe4", "third-party": "#2b4bf2;background:#e7ecfe", customer: "#2b4bf2;background:#e7ecfe", "out-of-scope": "#6b7280;background:#eef0f3" };
 function attrSelect(ip, value, cloudHint) {
   const v = value || "unverified";
   // when a cloud/SaaS network is detected and the asset is still unverified, hint that it is likely third-party

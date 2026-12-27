@@ -91,6 +91,7 @@ from . import ui_overview as _ui_overview; app.include_router(_ui_overview.route
 from . import ui_dashboards as _ui_dashboards; app.include_router(_ui_dashboards.router)   # Dashboards page tabs (read-only aggregates)
 from . import ui_assetpage as _ui_assetpage; app.include_router(_ui_assetpage.router)   # asset page: certs, related hosts, logbook, commands per IP
 from . import ui_risks as _ui_risks; app.include_router(_ui_risks.router)   # Risks: findings and exposures grouped by risk type (read-only)
+from . import ui_domains; app.include_router(ui_domains.router)   # noqa: E702 Domains page: names, owners, tags, scans of a name
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(ROOT, "static")
 
@@ -133,7 +134,7 @@ def _startup():
                                      # finding, its priority, and why each asset is attributed to the organisation
                                      _quiet(confidence.refresh), _quiet(priority.refresh),
                                      _quiet(lambda: attribution.refresh_hosts(record_changes=False)),
-                                     _quiet(attribution.catch_up)), daemon=True,
+                                     _quiet(attribution.catch_up), _quiet(ui_domains.catch_up)), daemon=True,
                      name="findings-upkeep").start()
 
 
@@ -1223,10 +1224,15 @@ def _stop_seed_scans(tid, wait_seconds=20):
 
 
 # ------------------------------------------------------------------ scans
-def _scan_groups(entries):
+def _scan_groups(entries, names=None, skipped=None):
     """{seed id: set of IPs, or None for the whole seed} for a selection of assets, plus the entries no seed covers.
     An IP maps to its host's seed (or the seed whose range contains it); a domain / host name maps to the domain seed
-    itself, a host carrying that name, or the seed whose sub-domain list holds it."""
+    itself, or to that name's own public addresses under the seed it belongs to (ui_domains.scan_plan): those are asked
+    for by name, so `names` receives {address: [names]}. `skipped` receives why an entry is not scanned (it is marked
+    as somebody else's, does not resolve, has only a private address)."""
+    names = {} if names is None else names
+    skipped = [] if skipped is None else skipped
+    hostnames = []
     seeds = db.rows("SELECT id, value FROM targets")
     groups, unknown = {}, []
 
@@ -1247,28 +1253,43 @@ def _scan_groups(entries):
                     if ss and ss[0] == sp[0] and ss[1] <= sp[1] <= ss[2]:
                         tid = s["id"]
                         break
-            if tid:
+            sub = None if tid else ui_domains.seed_of_address(e)   # not a scanned host: an address one of our names has
+            if sub and sub[2] in db.NOT_OURS:
+                skipped.append(f"{e} belongs to {sub[1]}, which is marked {ui_domains.OWNER_LABEL[sub[2]].lower()}, so it is not scanned")
+            elif sub and not intel.is_public(e):
+                skipped.append(f"{e} is a private address, which cannot be reached from here")
+            elif sub:
+                add(sub[0], e)
+                names.setdefault(e, []).append(sub[1])
+            elif tid:
                 add(tid, e)
             else:
                 unknown.append(e)
         elif kind == "host":
-            name = e.lower().rstrip(".")
-            seed = next((s for s in seeds if str(s["value"] or "").strip().lower() == name), None)
-            if seed:
-                add(seed["id"])
-                continue
-            h = db.one("SELECT ip, target_id FROM hosts WHERE lower(hostname)=? AND target_id IS NOT NULL", (name,))
-            if h:
-                add(h["target_id"], h["ip"])
-                continue
-            sd = db.one("SELECT target_id FROM subdomains WHERE lower(host)=? AND target_id IS NOT NULL", (name,))
-            if sd:
-                add(sd["target_id"])
-            else:
-                unknown.append(e)
+            hostnames.append(e)
         else:
             unknown.append(e)
+    plan = ui_domains.scan_plan(hostnames)
+    ui_domains.remember(plan)
+    for p in plan:
+        if p["target_id"] is None:
+            unknown.append(p["name"])
+        elif p["skip"]:
+            skipped.append(p["skip"])
+        elif p["whole"]:
+            add(p["target_id"])
+        else:
+            for ip in p["ips"]:
+                add(p["target_id"], ip)
+                names.setdefault(ip, []).append(p["name"])
     return groups, unknown
+
+
+def _not_in_a_seed(unknown):
+    """The refusal every scan button shows. The console turns this sentence into an "Add as seed" dialog (domains.js)."""
+    if len(unknown) == 1:
+        return f"{unknown[0][:253]} is not part of any seed — add it as a seed first"
+    return f"{', '.join(x[:253] for x in unknown[:20])} are not part of any seed — add them as seeds first"
 
 
 def _node_public_base(request: Request):
@@ -1545,13 +1566,17 @@ def start_scan(request: Request, data: dict = Body(default={})):
     if len(raw_ips) > 4096:
         raise HTTPException(400, "Too many assets in one scan (max 4096)")
     entries = sorted({str(ip).strip() for ip in raw_ips if str(ip).strip()})
-    asset_ips, groups = [], None
+    asset_ips, groups, asset_names, skipped = [], None, {}, []
     if entries:
         # each selected asset — an IP or a domain / host name — is resolved to the seed it belongs to; a selection
         # that spans several seeds becomes one scan per seed. Domains used to be refused as "not an IP address".
-        groups, unknown = _scan_groups(entries)
+        groups, unknown = _scan_groups(entries, asset_names, skipped)
+        if unknown and (tid or not groups):
+            raise HTTPException(400, _not_in_a_seed(unknown))
+        if not groups:
+            raise HTTPException(400, ". ".join(skipped[:3]) + (f". And {len(skipped) - 3} more" if len(skipped) > 3 else ""))
         if unknown:
-            raise HTTPException(400, f"{unknown[0][:80]} is not part of any seed — add it as a seed first")
+            skipped.append(_not_in_a_seed(unknown))
         if tid and set(groups) != {tid}:
             raise HTTPException(400, "Selected assets do not all belong to the chosen seed")
         if len(groups) == 1:
@@ -1600,10 +1625,15 @@ def start_scan(request: Request, data: dict = Body(default={})):
         plan_seeds = db.rows("SELECT id, label, value, scan_profile FROM targets WHERE enabled=1 ORDER BY id")
     runs = policy.run_plan(plan_seeds, choice, chosen, mode)
     plan = {"profile_choice": choice, "runs": runs[:500], "runs_total": len(runs)}
+    not_scanned = "; ".join(skipped[:3]) + (f"; and {len(skipped) - 3} more" if len(skipped) > 3 else "")
+    node_id = data.get("node_id")
+    if asset_names and (node_id not in (None, "", 0) or scanner.remote_only()
+                        or any(scanner._bound_node(x) for x in (groups or [tid]) if x)):
+        # a remote scanner only accepts addresses inside its seed's own range, and it does not know this name list
+        raise HTTPException(400, "A remote scanner cannot scan a single name yet. Scan its whole seed, or add the name as a seed.")
     if tid and runs:
         plan.update(profile_source=runs[0]["profile_source"], profile_name=runs[0]["profile_name"],
                     effective_profile=runs[0]["profile"])
-    node_id = data.get("node_id")
     if node_id not in (None, "", 0):
         if groups:
             raise HTTPException(400, "A remote scan covers one seed at a time — choose a seed or scan locally")
@@ -1634,23 +1664,31 @@ def start_scan(request: Request, data: dict = Body(default={})):
                 refused.append(f"{(t or {}).get('label') or g_tid}: seed is disabled")
                 continue
             jid = scanner.run_scan(g_tid, None, trigger="manual", mode=mode, asset_ips=sorted(g_ips) if g_ips else None, deep=deep,
-                                   policy="ondemand", scan_profile=chosen, seed_profiles=seed_profiles)
+                                   policy="ondemand", scan_profile=chosen, seed_profiles=seed_profiles,
+                                   **_names_of(asset_names, g_ips))
             if jid is None:
                 refused.append(f"{t['label']}: {scanner.refusal_reason(g_tid)}")
             else:
                 jobs.append(jid)
+        refused += [not_scanned] if not_scanned else []
         return {"ok": bool(jobs), "mode": mode, "profile": chosen, **plan, "job_id": jobs[0] if jobs else None,
                 "jobs": jobs, "started": len(jobs),
                 "refused": refused, "message": "; ".join(refused) if refused else ""}
     job_id = scanner.run_scan(tid, None, trigger="manual", mode=mode, asset_ips=asset_ips or None, deep=deep, policy="ondemand",
-                              scan_profile=scan_profile, profile_source=profile_source, seed_profiles=seed_profiles)
+                              scan_profile=scan_profile, profile_source=profile_source, seed_profiles=seed_profiles,
+                              **_names_of(asset_names, asset_ips))
     if job_id is None:
         return {"ok": False, "message": scanner.refusal_reason(tid), **plan}
     if job_id < 0:   # remote-only console: queued on a scanner
         node = db.one("SELECT n.name FROM remote_jobs j JOIN scanner_nodes n ON n.id=j.node_id WHERE j.id=?", (-job_id,)) or {}
         return {"ok": True, "mode": mode, "profile": scan_profile, **plan, "job_id": job_id, "remote_job_id": -job_id,
                 "node": node.get("name"), "message": f"Scan queued on {node.get('name') or 'a remote scanner'}"}
-    return {"ok": True, "mode": mode, "profile": scan_profile, **plan, "job_id": job_id}
+    return {"ok": True, "mode": mode, "profile": scan_profile, **plan, "job_id": job_id, "message": not_scanned}
+
+
+def _names_of(asset_names, ips):
+    got = {ip: asset_names[ip] for ip in ips or () if ip in asset_names}
+    return {"asset_names": got} if got else {}
 
 
 def _rows_by_ids(sql, ids):
@@ -2617,7 +2655,7 @@ def tags_list():
         for t in r["tags"].split(","):
             if t.strip():
                 use[t.strip()] = use.get(t.strip(), 0) + 1
-    for r in db.rows("SELECT COALESCE(tags,'') tags FROM hosts"):
+    for r in db.rows("SELECT COALESCE(tags,'') tags FROM hosts UNION ALL SELECT COALESCE(tags,'') FROM subdomains WHERE COALESCE(tags,'')<>''"):
         for t in r["tags"].split(","):
             if t.strip():
                 use[t.strip()] = use.get(t.strip(), 0) + 1
@@ -3106,15 +3144,15 @@ def update_takeover(tid: int, data: dict = Body(default={})):
 
 @app.post("/api/easm/attribution")
 def set_attribution(data: dict = Body(default={})):
-    """Discovery attribution review — mark a host (or sub-domain) owned | third-party | out-of-scope | unverified."""
+    """Discovery attribution review — mark a host (or sub-domain) owned | third-party | customer | out-of-scope | unverified."""
     value = str(data.get("attribution") or "").strip().lower()
-    if value not in ("unverified", "owned", "third-party", "out-of-scope"):
-        raise HTTPException(400, "attribution must be unverified, owned, third-party or out-of-scope")
+    if value not in db.OWNERSHIP:
+        raise HTTPException(400, "attribution must be unverified, owned, third-party, customer or out-of-scope")
     ip, host = data.get("ip"), data.get("host")
     if ip:
         n = db.get_conn().execute("UPDATE hosts SET attribution=? WHERE ip=?", (value, ip)).rowcount
     elif host:
-        n = db.get_conn().execute("UPDATE subdomains SET attribution=? WHERE host=?", (value, host)).rowcount
+        n = ui_domains.set_ownership([str(host).strip().lower()], value)
     else:
         raise HTTPException(400, "provide ip or host")
     db.get_conn().commit()
@@ -3453,7 +3491,7 @@ def subdomains(target_id: int = 0):
         w.append("s.target_id=?")
         prm.append(target_id)
     rows = db.rows(f"""SELECT s.host, s.ips, s.source, s.first_seen, s.last_seen, t.label target FROM subdomains s
-                       LEFT JOIN targets t ON t.id=s.target_id WHERE {' AND '.join(w)} ORDER BY s.host LIMIT 500""", prm)
+                       LEFT JOIN targets t ON t.id=s.target_id WHERE {' AND '.join(w)} ORDER BY s.host LIMIT 50000""", prm)
     return {"rows": rows, "total": db.one("SELECT COUNT(*) n FROM subdomains")["n"]}
 
 

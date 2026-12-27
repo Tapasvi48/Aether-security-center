@@ -1817,10 +1817,11 @@ def enrich_host(ip, rec, s, profile, phase=lambda m: None, allow_shot=True):
     tool_notes = []
     _note_sink.set(tool_notes)
     name = rec.get("hostname") or ""
+    web_host = rec.get("scan_name") or ip   # a scan of a name asks for the site by that name (Host header and SNI)
     probed = bool(web_t and s.get("httpx_enabled", "1") == "1")
     if probed:
         phase(f"web probe ({'httpx' if sources.tool_exe('httpx') else 'curl + whatweb'}) {ip}")
-        out["web"], hv = httpx_probe(ip, web_t, hostname=name, s=s)
+        out["web"], hv = httpx_probe(web_host, web_t, hostname=name, s=s)
         out["vulns"] += hv
     if web_t and out["web"] and allow_shot and s.get("screenshot_enabled", "1") == "1":
         phase(f"screenshot {ip}")
@@ -1873,14 +1874,14 @@ def enrich_host(ip, rec, s, profile, phase=lambda m: None, allow_shot=True):
         # nikto and ZAP go to what answered HTTP, with the scheme it answered with: a guessed http://ip:443, or a port
         # that accepts connections and then says nothing, only ran them into their time limits (nikto's HTTPS
         # handshake has no limit of its own; ZAP's spider waited out a redirect to an https port that never answered).
-        deep_t = deep_web_targets(ip, out["web"], web_t, probed)
+        deep_t = deep_web_targets(web_host, out["web"], web_t, probed)
         if probed and len(deep_t) < len(web_t):
             # a web port the probe got nothing from: nikto / ZAP were not run there, so they prove nothing about it
             bad.update(e for e, on in (("nikto", s.get("nikto_enabled", "1") == "1"),
                                        ("zap", s.get("zap_enabled", "0") == "1" and sources.tool_exe("zap"))) if on)
         if s.get("nikto_enabled", "1") == "1" and deep_t:
             phase(f"nikto {ip}")
-            jobs += [("nikto", _submit(ex, nikto_probe, ip, port, scheme)) for port, scheme, _m in deep_t[:2]]
+            jobs += [("nikto", _submit(ex, nikto_probe, web_host, port, scheme)) for port, scheme, _m in deep_t[:2]]
         if s.get("zap_enabled", "0") == "1" and deep_t and sources.tool_exe("zap"):
             answered = {p_ for p_, _s, _m in deep_t}
             zap_t = []
@@ -1892,15 +1893,15 @@ def enrich_host(ip, rec, s, profile, phase=lambda m: None, allow_shot=True):
                 # answering services; anywhere else (another host, or a port that did not answer) ZAP would only
                 # wait on it, so it is skipped and said so
                 fin = _origin(moved)
-                if not (fin and fin[1] == str(ip).lower() and fin[2] in answered):
+                if not (fin and fin[1] == str(web_host).lower() and fin[2] in answered):
                     tool_notes.append({"engine": "zap", "text": f"ZAP skipped {scheme}://{ip}:{port}: it only redirects to "
                                                                 f"{moved[:120]}, which the web probe did not reach on this host"})
             if zap_t:
                 phase(f"zap {ip}")
-                jobs.append(("zap", _submit(ex, _zap_host, ip, zap_t, s.get("zap_include_info") == "1")))
+                jobs.append(("zap", _submit(ex, _zap_host, web_host, zap_t, s.get("zap_include_info") == "1")))
         if out["web"]:
             # works on the httpx rows in place (waf / tech fields only); the TLS merge below touches other fields
-            jobs.append(("fp", _submit(ex, _augment_web_fingerprint, ip, out["web"], s, phase)))
+            jobs.append(("fp", _submit(ex, _augment_web_fingerprint, web_host, out["web"], s, phase)))
         for kind, fut in jobs:
             try:
                 res = fut.result()
@@ -1930,6 +1931,8 @@ def enrich_host(ip, rec, s, profile, phase=lambda m: None, allow_shot=True):
         w.pop("_final", None)   # only for picking nikto / ZAP targets above; not stored
     out["failed"] = bad
     out["silent"] = silent_ports(ip)
+    if web_host != ip:
+        out["silent"] = {**(silent_ports(web_host) or {}), **(out["silent"] or {})}
     if tool_notes:
         out["tool_notes"] = tool_notes
     return out
@@ -2109,22 +2112,24 @@ def subdomains(domain, s, phase=lambda m: None, emails=None, records=None):
     for part in parts:
         for n, src in part.items():
             found[n] = "+".join(dict.fromkeys([*found[n].split("+"), *str(src).split("+")])) if n in found else str(src)
-    names = sorted(found)[:2000]
-    ips = {}
+    names = sorted(found)[:5000]
+    ips, looked_up = {}, False
     if s.get("dnsx_enabled", "1") == "1":
         # ONE dig pass over the domain and every name found, with every record type. It used to be two: an A-only pass
         # here, then a full-record pass capped at the first 200 names (resolving ones first) — so the names that do NOT
         # resolve, typically dangling CNAMEs, never reached the takeover check.
-        recs = dns_records([domain] + names, s, phase, cap=2001)
+        recs = dns_records([domain] + names, s, phase, cap=5001)
+        looked_up = bool(recs)   # not one answer, not even for the domain itself: the lookup failed, it proves nothing
         for r in recs:
-            if r["type"] == "A":
+            if r["type"] in ("A", "AAAA"):   # a name may have an IPv6 address only
                 ips.setdefault(r["host"], []).append(r["value"])
         if records is not None:
             records.extend(recs)
     if not names:
         return []
     # names that resolve first (they are the live ones), then the rest alphabetically
-    return [{"host": n, "ips": ips.get(n, []), "source": found.get(n, "assetfinder")}
+    # `resolved`: the names were looked up, so no address means "does not resolve" (scanner._store_subdomains)
+    return [{"host": n, "ips": ips.get(n, []), "source": found.get(n, "assetfinder"), "resolved": looked_up}
             for n in sorted(names, key=lambda n: (not ips.get(n), n))]
 
 
@@ -2143,11 +2148,11 @@ def subfinder_cmd(exe, domain, s=None):
     return cmd
 
 
-def dnsx_cmd(exe, s=None):
-    """ProjectDiscovery dnsx over names on stdin: A / AAAA / CNAME / MX / NS / TXT, JSON, through this machine's own
-    resolvers. -duc: no update check."""
-    cmd = [exe, "-silent", "-json", "-duc", "-nc", "-a", "-aaaa", "-cname", "-mx", "-ns", "-txt", "-resp", "-retry", "2",
-           "-t", "50"]
+def dnsx_cmd(exe, s=None, address_only=False):
+    """ProjectDiscovery dnsx over names on stdin: A / AAAA / CNAME / MX / NS / TXT (or only A / AAAA), JSON, through
+    this machine's own resolvers. -duc: no update check."""
+    kinds = ["-a", "-aaaa"] if address_only else ["-a", "-aaaa", "-cname", "-mx", "-ns", "-txt"]
+    cmd = [exe, "-silent", "-json", "-duc", "-nc", *kinds, "-resp", "-retry", "2", "-t", "25" if address_only else "50"]
     res = pd_resolvers()
     if res:
         cmd += ["-r", res]
@@ -2156,7 +2161,16 @@ def dnsx_cmd(exe, s=None):
 
 def _dnsx_records(exe, hosts, s, phase):
     phase(f"dnsx records · {len(hosts)} names")
-    raw = _run(dnsx_cmd(exe, s), stdin="\n".join(hosts), timeout=_tset("dnsx_timeout", 300), engine="dnsx")
+    # partial: a run that reaches its time limit keeps the answers it already printed (they were all dropped)
+    raw = _run(dnsx_cmd(exe, s), stdin="\n".join(hosts), timeout=_tset("dnsx_timeout", 300), engine="dnsx", partial=True) or ""
+    # dnsx leaves out a name that does not exist and a name whose lookup timed out alike. The names without any answer
+    # are asked once more, for their addresses only and at half the load, so a busy resolver does not hide live names.
+    answered = set(re.findall(r'"host":\s*"([^"]+)"', raw.lower()))
+    silent = [h for h in hosts if h not in answered]
+    if answered and len(hosts) >= 20 and silent:
+        phase(f"dnsx second look · {len(silent)} names without an answer")
+        raw += "\n" + (_run(dnsx_cmd(exe, s, address_only=True), stdin="\n".join(silent), timeout=min(90, _tset("dnsx_timeout", 300)),
+                            engine="dnsx", partial=True) or "")
     want, seen, out = set(hosts), set(), []
     for line in (raw or "").splitlines():
         try:

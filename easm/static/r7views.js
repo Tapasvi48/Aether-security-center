@@ -572,7 +572,6 @@
   }
 
   /* ---------------------------------------------------------------- 2.7 Domains ---------------------------------------------------------------- */
-  const r7isAddr = (v) => /^\d{1,3}(\.\d{1,3}){3}$/.test(String(v || "")) || String(v || "").includes(":");
   /* Special-use suffixes (RFC 6761 / RFC 8375) are never delegated, so a name ending in one is a
      local hostname, not a registered domain — the label is read from the name itself. */
   const r7specialUse = (labels) => ["internal", "local", "localhost", "test", "example", "invalid", "localdomain"].includes(String(labels[labels.length - 1] || "").toLowerCase());
@@ -584,91 +583,7 @@
     return labels.length >= 3 ? "Subdomain" : "Top-Level Domain";
   }
 
-  async function r7domains(v) {
-    const [dm, sd, hs, nm] = await Promise.all([
-      api("/domains").catch(() => ({ rows: [], total: 0 })),
-      api("/subdomains").catch(() => ({ rows: [] })),
-      api("/hosts?size=500").catch(() => ({ rows: [] })),
-      // every named live host — /hosts above is a 500-row sample, which listed a third of the names the tiles count
-      api("/domains/names").catch(() => null),
-    ]);
-    if (nm && nm.rows) { const have = new Set((hs.rows || []).map((x) => x.ip)); hs.rows = [...(hs.rows || []), ...nm.rows.filter((h) => !have.has(h.ip))]; }
-    const ipsByTarget = {}, asnByIp = {};
-    (hs.rows || []).forEach((h) => { const k = h.target_id; (ipsByTarget[k] = ipsByTarget[k] || []).push(h.ip); asnByIp[h.ip] = h.asn || ""; });
-    const asnsFor = (ips) => [...new Set((ips || []).map((ip) => asnByIp[ip]).filter(Boolean))].join(", ") || "—";
-    const ipList = (ips) => { const a = (ips || []).filter(Boolean); return { txt: a.slice(0, 2).join(", ") + (a.length > 2 ? ` +${a.length - 2}` : "") || "—", first: a[0] || "" }; };
-    const rows = [];
-    (dm.rows || []).forEach((r) => {
-      // the API resolves a domain from its linked hosts, its sub-domain addresses and any host whose hostname
-      // belongs to it — use that list first so a domain seed and the IP seed that resolves to it agree.
-      const resolved = (r.ips_list && r.ips_list.length) ? r.ips_list : String(r.ips || "").split(/,\s*/).filter(Boolean);
-      const all = resolved.length ? resolved : (ipsByTarget[r.id] || []);
-      const l = ipList(all);
-      const hostLike = /[a-z]/i.test(String(r.value)) && !/^[0-9.:]+$/.test(String(r.value).replace(/\/.*$/, ""));
-      if (!hostLike) return;   // a CIDR / bare-IP seed is a network target, not a domain — don't list it as one
-      rows.push({
-        name: r.value, type: r7domType(r.value), reg: r.registrar || "—", expiry: r.expiry || "",
-        org: r.label || r.value, ips: l.txt, ipsFull: all.join(", "), asn: asnsFor(all), ip: l.first,
-        active: l.txt !== "—", registered: true,
-        first: r.created_at, last: r.last_scan_at,
-        _s: [r.value, r.label, r.kind, "Domain", r.registrar || ""].join(" "),
-      });
-    });
-    (sd.rows || []).forEach((r) => {
-      const raw = jparse(r.ips, []) || [];
-      const ips = (Array.isArray(raw) ? raw : [raw]).filter(Boolean);
-      const l = ipList(ips);
-      rows.push({
-        name: r.host, type: r7domType(r.host), reg: "—", org: r.target || (String(r.host).split(".").slice(-2).join(".")),
-        ips: l.txt, ipsFull: ips.join(", "), asn: asnsFor(ips), ip: l.first || r.host,
-        active: ips.length > 0, src: r.source,
-        first: r.first_seen, last: r.last_seen,
-        _s: [r.host, r.source || "", "Subdomain"].join(" "),
-      });
-    });
-    (hs.rows || []).forEach((h) => {
-      if (!h.hostname) return;
-      if (rows.some((x) => x.name === h.hostname)) return;
-      const l = ipList([h.ip]);
-      rows.push({ name: h.hostname, type: r7domType(h.hostname), reg: "—", org: h.org || h.asn_holder || "—", ips: l.txt, ipsFull: h.ip, asn: h.asn || "—", ip: h.ip, active: !!h.up, first: h.first_seen, last: h.last_seen, _s: h.hostname + " Subdomain" });
-    });
-    // a sub-domain row repeats the seed when both names are the same — merge them into one row with all addresses.
-    const merged = new Map();
-    rows.forEach((r) => {
-      const k = String(r.name || "").toLowerCase(), prev = merged.get(k);
-      if (!prev) { merged.set(k, r); return; }
-      const ips = [...new Set([...(prev.ipsFull || "").split(/,\s*/), ...(r.ipsFull || "").split(/,\s*/)])].filter((x) => x && x !== "—");
-      const l = ipList(ips);
-      prev.ips = l.txt; prev.ipsFull = ips.join(", "); prev.active = prev.active || r.active;
-      if (!prev.reg || prev.reg === "—") prev.reg = r.reg;
-      if (!prev.org || prev.org === "—") prev.org = r.org;
-      if (!prev.asn || prev.asn === "—") prev.asn = r.asn;
-      if (!prev.ip) prev.ip = l.first;
-      if (!prev.src) prev.src = r.src;
-      // keep the widest observed window, not whichever row happened to be inserted first
-      if (r.first && (!prev.first || String(r.first) < String(prev.first))) prev.first = r.first;
-      if (r.last && (!prev.last || String(r.last) > String(prev.last))) prev.last = r.last;
-      prev._s = [prev.name, prev.type, prev.reg, prev.org, prev.ips, prev.asn, prev.ip, prev.active ? "active" : ""].join(" ");
-    });
-    const uniq = [...merged.values()];
-    uniq.sort((a, b) => String(b.last || "").localeCompare(String(a.last || "")));
-    rows.length = 0; rows.push(...uniq);
-    await qpage(v, "qdoms", "All Domains", "DOMAIN",
-      ["Name", "Type", "Registrar", "Organization", "IP Addresses", "ASN", "Found by", "First Discovered", "Last Discovered"], "Name",
-      r7local(rows),
-      (r) => { const dk = qreg("domain", r.name, r); return `<tr class="border-b border-border/50 last:border-0 hover:bg-surface2/40">
-        <td class="pl-5 pr-2 py-3.5">${r7link(r.name, `data-qkind="domain" data-qrow="${esc(dk)}"`)}</td>
-        <td class="px-2 py-3.5 text-fg2">${esc(r.type)}</td>
-        <td class="px-2 py-3.5 text-fg2">${esc(r.reg)}</td>
-        <td class="px-2 py-3.5 text-fg2"><span class="block truncate max-w-[260px]" title="${esc(r.org)}">${esc(r.org)}</span></td>
-        <td class="px-2 py-3.5 font-mono text-[12.5px]"><span class="block truncate max-w-[260px]" title="${esc(r.ips)}">${esc(r.ips)}</span></td>
-        <td class="px-2 py-3.5 font-mono">${esc(r.asn || "—")}</td>
-        <td class="px-2 py-3.5 text-fg2">${esc(String(r.src || "").split("+").filter(Boolean).join(", ") || "—")}</td>
-        <td class="px-2 py-3.5 text-fg2 whitespace-nowrap">${r7date(r.first)}</td>
-        <td class="px-2 py-3.5 text-fg2 whitespace-nowrap">${r7date(r.last)}</td>
-        <td class="relative px-2 py-3.5 text-right"><button data-qm-open class="btn btn-ghost size-7 grid place-items-center text-muted" aria-label="Workflows">${ph("dots-three-vertical", "text-[14px]")}</button>${wfMenu("DOMAIN", r.ip || r.name, !r7isAddr(r.ip))}</td></tr>`; },
-      "No domains or subdomains yet — add a registered domain as a discovery seed.");
-  }
+  /* the Domains page itself is domains.js (server-side list) */
 
   /* ---------------------------------------------------------------- shared table-card page renderer ---------------------------------------------------------------- */
   /* Client-side paginated table card with the spec §4.3 chrome.
@@ -884,7 +799,7 @@
       const [dm, sd, hs] = await Promise.all([api("/domains").catch(() => ({ rows: [] })), api("/subdomains").catch(() => ({ rows: [] })), api("/hosts?size=500").catch(() => ({ rows: [] }))]);
       const rows = [...(dm.rows || []).map((r) => ({ value: r.value, type: r7domType(r.value), registrar: r.registrar || "", active: (r.hosts || 0) > 0,
           subdomains: r.subdomains || 0, expiry: r.expiry || "", first_seen: r.created_at, last_seen: r.last_scan_at || "", _r: r })),
-        ...(sd.rows || []).map((r) => ({ value: r.host, type: r7domType(r.host), registrar: "", active: (jparse(r.ips, []) || []).length > 0,
+        ...(sd.rows || []).map((r) => ({ value: r.host, type: r7domType(r.host), registrar: "", active: !!String(r.ips || "").replace(/^\[\]$/, ""),
           subdomains: 0, expiry: "", first_seen: r.first_seen, last_seen: r.last_seen, _r: r }))];
       // hostnames seen on assets are listed on the Domains page, so :Domain must expose the same set of names
       (hs.rows || []).forEach((h) => {
@@ -2168,9 +2083,9 @@
   }
 
   /* ---------------------------------------------------------------- register the views ---------------------------------------------------------------- */
-  const R7_ROUTES = ["assets", "identities", "certificates", "domains", "vector", "workspace", "savedqueries", "referencelists", "workflows", "connectors", "importfeeds"];
+  const R7_ROUTES = ["assets", "identities", "certificates", "vector", "workspace", "savedqueries", "referencelists", "workflows", "connectors", "importfeeds"];
   Object.assign(VIEWS, {
-    assets: r7assets, identities: r7identities, certificates: r7certificates, domains: r7domains,
+    assets: r7assets, identities: r7identities, certificates: r7certificates,
     vector: r7vector, workspace: r7workspace, savedqueries: r7savedqueries, referencelists: r7referencelists,
     workflows: r7workflows, connectors: r7connectors, importfeeds: r7importfeeds,
   });

@@ -183,7 +183,7 @@
   };
 
   /* ---------------------------------------------------------------- Assets tab */
-  const ASSET_FACETS = ["ips", "port", "service", "severity", "risk_band", "kev", "asn", "netname", "org", "country", "target", "os", "ipver", "public", "cloud", "type", "nessus", "web", "cert", "attribution", "seen_days"];
+  const ASSET_FACETS = ["ips", "port", "service", "severity", "risk_band", "kev", "asn", "netname", "org", "country", "target", "os", "ipver", "public", "cloud", "type", "nessus", "web", "cert", "attribution", "tag", "seen_days"];
   const ASSET_LEAD = ["port", "service", "severity"];
   const ASSET_SORTS = { ip: "ip", network: "netname", asn: "asn", owner: "org", os: "os", ports: "ports", findings: "findings", risk: "risk", last: "last_seen" };
 
@@ -217,6 +217,7 @@
           <span id="as-tokens" class="flex flex-wrap items-center gap-1"></span>
           <button id="as-cols" class="tu-btn ml-auto" title="Show or hide columns">${ph("columns", "text-[14px]")}Columns${ph("caret-down", "text-[11px] opacity-70")}</button></div>
         <div id="as-facets"></div></div>
+      <div id="as-silent" class="hidden"></div>
       <div class="card overflow-hidden"><div class="overflow-auto max-h-[70vh]"><table id="as-table" data-native-filters="1" class="text-[13px] w-full">
         <thead id="as-head"></thead>
         <tbody id="as-body"></tbody></table></div>
@@ -390,6 +391,7 @@
     };
     renderHead();
     updateSel();
+    if (window.silentLine) silentLine($("#as-silent", v));   // scanned addresses that showed no open port (domains.js)
     await load();
   }
   window.exAssets = exAssets;
@@ -402,6 +404,7 @@
       const rq = state.routeQuery || {};
       if (state.r7asTab === "seeds" && Object.keys(rq).some((k) => k !== "tab")) state.r7asTab = "assets";
       if (rq.tab === "seeds") state.r7asTab = "seeds";
+      if (rq.status === "no-open-ports" && window.silentAssets) return silentAssets(v);
       return state.r7asTab === "seeds" ? seedsView(v) : exAssets(v);
     };
   }
