@@ -128,6 +128,12 @@ Change them through the settings API as an admin, e.g.
   disable.
 - **Passive per-IP limit** (`passive_max_ips`) — above this scope size the per-IP passive lookups are skipped;
   they cannot keep up with very large ranges.
+- **Domain names' addresses** (`passive_name_ips_max`, default 512) — a domain seed's apex and sub-domains are
+  resolved and every public IPv4 address they point at (outside the scan's own scope) gets the same internet-database
+  lookups as an IP seed, filed under the domain as known-but-not-live: no packet is sent to those addresses.
+  Private addresses, CDN / shared-edge addresses and names marked customer / third-party / out-of-scope are skipped;
+  this caps how many addresses one domain's names may add per scan (0 turns it off). A host name is never sent to
+  InternetDB itself (it answers for addresses only).
 - **NVD CVE enrichment budget** (`nvd_max_lookups`) — NIST NVD allows 5 requests / 30 s without a key (about a
   minute for the default 10) and 50 / 30 s with a free key. CVEs are served KEV-first, then by EPSS, answers are
   cached for a day, and the next scan picks up whatever the budget did not reach. Set 0 to skip NVD entirely.

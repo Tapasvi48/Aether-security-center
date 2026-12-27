@@ -3490,6 +3490,20 @@ def _seed_names_at(target_id, ip, names):
     return False
 
 
+def name_only_addresses(target_id, seed_value, scope_ips=()):
+    """Addresses that a domain seed's sub-domains point at and its own scope (the apex's addresses, `scope_ips`) does
+    not hold. A full scan of the domain sweeps the apex only, so such an address is not measured by it."""
+    from .attribution import split_ips
+    apex = str(seed_value or "").strip().lower().rstrip(".")
+    if not apex or db.parse_scope(apex)[0] != "host":
+        return set()
+    out = set()
+    for r in db.rows("SELECT host, ips FROM subdomains WHERE target_id=? AND COALESCE(ips,'')<>''", (target_id,)):
+        if str(r["host"] or "").strip().lower().rstrip(".") != apex:
+            out.update(split_ips(r["ips"]))
+    return out - set(scope_ips or ())
+
+
 def _name_resolves_to(name, ip):
     """True when DNS name `name` resolves to `ip`. A host name from rDNS or a passive database is only used to reach
     a service (SNI / virtual host) when it actually points at the scanned address — otherwise fetching by name could
@@ -3687,11 +3701,15 @@ def retry_passive_source(failure_id):
                 conn.execute("UPDATE scan_engine_failures SET status='failed',error=?,updated_at=? WHERE id=?", (str(err)[:300], db.iso(), failure_id))
                 conn.execute("UPDATE scans SET status='error',finished_at=?,message=? WHERE id=?", (db.iso(), str(err)[:300], scan_id))
             else:
-                if rec.get("intel"):
-                    db.save_intel(conn, row["ip"], rec["intel"])
                 baseline = not db.one("SELECT 1 FROM ports p JOIN hosts h ON h.ip=p.ip WHERE h.target_id=? LIMIT 1",
                                       (row["target_id"],))   # first-scan baseline is per seed
-                _apply_host(scan_id, row["ip"], rec, settings, baseline, partial=True, target_id=row["target_id"])
+                # a host name is looked up through its addresses: each one's answer is filed by address
+                per = rec["addresses"] if isinstance(rec.get("addresses"), dict) else {row["ip"]: rec}
+                for addr, arec in per.items():
+                    if arec.get("intel"):
+                        db.save_intel(conn, addr, arec["intel"])
+                    if addr == row["ip"] or arec.get("ports") or arec.get("vulns"):
+                        _apply_host(scan_id, addr, arec, settings, baseline, partial=True, target_id=row["target_id"])
                 conn.execute("UPDATE scan_engine_failures SET status='resolved',error='',updated_at=? WHERE id=?", (db.iso(), failure_id))
                 conn.execute("UPDATE scans SET status='ok',finished_at=?,ips_total=1,ips_up=1,ports_found=?,vulns_found=?,message=? WHERE id=?",
                              (db.iso(), len(rec.get("ports") or []), len(rec.get("vulns") or []), f"Retried {row['engine']} for {row['ip']}", scan_id))
@@ -3920,6 +3938,17 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                         return btid
             return None
 
+        # public addresses of a domain seed's names (apex + sub-domains) outside this scan's scope -> that seed. They
+        # get the internet-database lookups only (_name_passive): no active engine is ever handed one, because every
+        # active scope guard asks tgt_of, which does not know them.
+        name_ip_tid = {}
+
+        def owner_of(ip):
+            """The seed a stored record is filed under: the scope's own (tgt_of), else the domain seed whose names
+            point at this address (a passive-only record)."""
+            tid = tgt_of(ip)
+            return tid if tid is not None else name_ip_tid.get(ip)
+
         STATUS["total"] = scope_total
         # First-scan baseline is per seed: a seed with no stored ports yet captures its baseline silently. (It was
         # DB-wide, so adding a new seed to a populated install raised a "new port" alert for every one of its ports.)
@@ -3941,7 +3970,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         first_baseline = bool(by_target) and baseline_tids == set(by_target)
 
         def fb(ip):
-            return tgt_of(ip) in baseline_tids
+            return owner_of(ip) in baseline_tids
         # Active phases run on every enabled seed and never on an excluded / out-of-scope address. (Seeds used to carry
         # an `authorized` flag as well; the operator never sets it anywhere in the console, so honouring it silently
         # reduced whole scans to passive data with no way to fix it from the UI.)
@@ -4027,7 +4056,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                 r = merged.get(ip)
             if not r or not (r["ports"] or r["vulns"] or r.get("web")):
                 return
-            tid = tgt_of(ip)
+            tid = owner_of(ip)
             STATUS["target_id"] = tid
             # The connection is autocommit, so each of the host's ~20 statements used to be its own write
             # transaction: that many trips through SQLite's single write lock per host, contended by the parallel
@@ -4052,45 +4081,71 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             db.get_conn().commit()
 
         # ---------------- phase 1: passive — internet databases (no packets to the target) ----------------
-        def _passive_pass(progress=True):
-            """Internet-database lookups for the expanded addresses. Runs on the worker thread, or alongside the
-            port sweep on a thread of its own (its own SQLite connection, merges under the lock)."""
+        name_passive_ips = set()   # addresses of names looked up by _name_passive (passive-only, see owner_of)
+
+        def _land_passive(pc, ip, prec, tid, errs, errs_why):
+            """Store one address's internet-database answer: failures (per source), intel and the passive record."""
+            for srcname, _e in (prec.get("errors") or {}).items():
+                errs[srcname] = errs.get(srcname, 0) + 1
+                errs_why.setdefault(srcname, str(_e))
+                with _apply_lock:
+                    failed_by_ip.setdefault(ip, set()).add(str(srcname).lower())
+                pc.execute("""INSERT INTO scan_engine_failures(scan_id,target_id,ip,engine,error,status,created_at,updated_at)
+                             VALUES (?,?,?,?,?,'failed',?,?) ON CONFLICT(scan_id,ip,engine) DO UPDATE SET error=excluded.error,status='failed',updated_at=excluded.updated_at""",
+                           (sid, tid, ip, srcname, str(_e)[:300], db.iso(), db.iso()))
+            if not (prec.get("errors") or {}):
+                # A later successful attempt clears an older outstanding failure for this provider/asset.
+                for srcname in (s.get("passive_sources") or "").split(","):
+                    pc.execute("UPDATE scan_engine_failures SET status='resolved',error='',updated_at=? WHERE target_id=? AND ip=? AND engine=? AND status='failed'",
+                               (db.iso(), tid, ip, srcname.strip()))
+            if prec.get("intel"):
+                db.save_intel(pc, ip, prec["intel"])
+            if prec.get("ports") or prec.get("vulns") or prec.get("hostnames"):
+                merge_into(ip, prec)
+                with _apply_lock:
+                    rec = merged[ip]
+                    if prec.get("hostnames") and not rec.get("hostname"):
+                        rec["hostname"] = prec["hostnames"][0]
+                apply_ip(ip, partial=True)
+
+        def _passive_lookups(ips, progress=True):
+            """Internet-database lookups of these addresses, landed as they answer. Returns ({source: failures},
+            {source: first reason})."""
             pc = db.get_conn()
-            if progress:
-                STATUS.update(total=len(small_ips), done=0, phase="passive · internet databases")
             errs, errs_why, n_done = {}, {}, 0
-            for ip, prec in sources.passive_many([ip for _, ip in small_ips], s):
+            for ip, prec in sources.passive_many(ips, s):
                 _checkpoint(job)
-                tid = tgt_of(ip)
-                for srcname, _e in (prec.get("errors") or {}).items():
-                    errs[srcname] = errs.get(srcname, 0) + 1
-                    errs_why.setdefault(srcname, str(_e))
-                    with _apply_lock:
-                        failed_by_ip.setdefault(ip, set()).add(str(srcname).lower())
-                    pc.execute("""INSERT INTO scan_engine_failures(scan_id,target_id,ip,engine,error,status,created_at,updated_at)
-                                 VALUES (?,?,?,?,?,'failed',?,?) ON CONFLICT(scan_id,ip,engine) DO UPDATE SET error=excluded.error,status='failed',updated_at=excluded.updated_at""",
-                               (sid, tid, ip, srcname, str(_e)[:300], db.iso(), db.iso()))
-                if not (prec.get("errors") or {}):
-                    # A later successful attempt clears an older outstanding failure for this provider/asset.
-                    for srcname in (s.get("passive_sources") or "").split(","):
-                        pc.execute("UPDATE scan_engine_failures SET status='resolved',error='',updated_at=? WHERE target_id=? AND ip=? AND engine=? AND status='failed'",
-                                   (db.iso(), tid, ip, srcname.strip()))
-                if prec.get("intel"):
-                    db.save_intel(pc, ip, prec["intel"])
-                if prec.get("ports") or prec.get("vulns") or prec.get("hostnames"):
-                    merge_into(ip, prec)
-                    with _apply_lock:
-                        rec = merged[ip]
-                        if prec.get("hostnames") and not rec.get("hostname"):
-                            rec["hostname"] = prec["hostnames"][0]
-                    apply_ip(ip, partial=True)
+                tid = owner_of(ip)
+                if not intel.is_ip(ip) and prec.get("addresses"):
+                    # a name left unresolved when the scope was expanded, resolved by the lookup: its addresses are
+                    # filed by address (InternetDB answers for addresses only), passive-only like a domain's names
+                    if "dns" in (prec.get("errors") or {}):
+                        _land_passive(pc, ip, {"errors": {"dns": prec["errors"]["dns"]}}, tid, errs, errs_why)
+                    for addr, arec in prec["addresses"].items():
+                        with _apply_lock:
+                            if tgt_of(addr) is None and addr not in name_ip_tid and tid is not None:
+                                name_ip_tid[addr] = tid
+                            name_passive_ips.add(addr)
+                        _land_passive(pc, addr, arec, owner_of(addr), errs, errs_why)
+                else:
+                    _land_passive(pc, ip, prec, tid, errs, errs_why)
                 n_done += 1
                 if progress:
                     STATUS["done"] = n_done
             pc.commit()
+            return errs, errs_why
+
+        def _passive_failed_note(errs, errs_why, what=""):
             if errs:
-                notes.append("passive sources that failed: " + "; ".join(
+                notes.append(f"passive sources that failed{what}: " + "; ".join(
                     f"{k} ({_why(errs_why.get(k, ''))}, {v} address(es))" for k, v in errs.items()))
+
+        def _passive_pass(progress=True):
+            """Internet-database lookups for the expanded addresses. Runs on the worker thread, or alongside the
+            port sweep on a thread of its own (its own SQLite connection, merges under the lock)."""
+            if progress:
+                STATUS.update(total=len(small_ips), done=0, phase="passive · internet databases")
+            _passive_failed_note(*_passive_lookups([ip for _, ip in small_ips], progress))
 
         # The internet-database lookups send nothing to the target and the port sweep needs nothing from them (it
         # reads the ports already stored; passive claims are never 'open'), so they run side by side and the
@@ -4141,6 +4196,88 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                 ui_domains.schedule_owners()
 
 
+        def _name_passive(tid, t, found, recs, report):
+            """The internet-database lookups of a domain seed's names: every public IPv4 address its apex and
+            sub-domains resolve to that this scan's scope does not already hold. Passive only — nothing is sent to
+            those addresses; their claims are filed under the seed (owner_of) as known, not live. Addresses on a CDN /
+            shared edge, private ones and those only names marked not ours point at are skipped."""
+            try:
+                cap = max(0, int(s.get("passive_name_ips_max") or 512))
+            except (TypeError, ValueError):
+                cap = 512
+            if not cap:
+                return
+            apex = str(t["value"] or "").strip().lower().rstrip(".")
+            v4 = lambda a: db.ip_to_num(a) is not None and ":" not in str(a)   # noqa: E731 - InternetDB is IPv4
+            by_name = {}
+            for r in recs or []:
+                if r.get("type") == "A" and v4(r.get("value")):
+                    by_name.setdefault(str(r.get("host") or "").strip().lower().rstrip("."), set()).add(r["value"])
+            unresolved = []
+            for f in found or []:
+                host = str(f.get("host") or "").strip().lower().rstrip(".")
+                for a in f.get("ips") or []:
+                    if v4(a):
+                        by_name.setdefault(host, set()).add(a)
+                if host and not by_name.get(host) and not f.get("resolved"):
+                    unresolved.append(host)   # no DNS pass ran for it (dnsx off): resolve it here, DNS only
+            if apex not in by_name:
+                unresolved.insert(0, apex)
+            if unresolved:
+                with ThreadPoolExecutor(max_workers=16, thread_name_prefix=f"easm-names-{sid}") as rex:
+                    for host, (addrs, _e) in zip(unresolved[:cap], rex.map(sources.resolve_ipv4, unresolved[:cap])):
+                        if addrs:
+                            by_name.setdefault(host, set()).update(addrs)
+            by_name = {n: a for n, a in by_name.items() if n and a}
+            if not by_name:
+                return
+            not_ours = {str(r["host"]).lower() for r in db.rows(
+                f"SELECT host FROM subdomains WHERE target_id=? AND attribution IN {db.NOT_OURS_SQL}", (tid,))}
+            addr_names = {}
+            for n in sorted(by_name, key=lambda n: (n != apex, n)):   # the apex's addresses first
+                for a in sorted(by_name[n]):
+                    addr_names.setdefault(a, []).append(n)
+            skipped = {"private": 0, "not ours": 0}
+            cands = []
+            for a, ns in addr_names.items():
+                if tgt_of(a) is not None:
+                    continue   # in this scan's scope: the passive pass looks it up already
+                if not intel.is_public(a):
+                    skipped["private"] += 1
+                elif all(n in not_ours for n in ns) or a in excl.hosts:
+                    skipped["not ours"] += 1
+                else:
+                    cands.append(a)
+            cdn = {}
+            if cands:
+                try:
+                    from . import cdnranges
+                    cdn = cdnranges.classify(cands)   # local published-range check, no packet
+                except Exception:  # noqa: BLE001 - a broken list classifies nothing
+                    cdn = {}
+            skipped["CDN"] = len(cdn)
+            cands = [a for a in cands if a not in cdn]
+            with _apply_lock:
+                cands = [a for a in cands if a not in name_ip_tid]   # another seed of this batch has it already
+                take = cands[:cap]
+                for a in take:
+                    name_ip_tid[a] = tid
+                    name_passive_ips.add(a)
+            if not take:
+                return
+            report(f"passive · internet databases · {len(take)} address(es) of {apex}'s names")
+            errs, errs_why = _passive_lookups(take, progress=False)
+            n_names = len({n for a in take for n in addr_names[a]})
+            want = [x.strip().lower() for x in (s.get("passive_sources") or "internetdb").split(",") if x.strip()]
+            label = "InternetDB" if want == ["internetdb"] else "internet databases (" + ", ".join(want) + ")"
+            extra = [f"{v} {k}" for k, v in skipped.items() if v]
+            if len(cands) > cap:
+                extra.append(f"{len(cands) - cap} over the passive_name_ips_max cap of {cap}")
+            with _apply_lock:
+                notes.append(f"{label} looked up {len(take)} address(es) behind {n_names} name(s) of {apex}"
+                             + (f" (skipped: {', '.join(extra)})" if extra else ""))
+            _passive_failed_note(errs, errs_why, f" for {apex}'s names")
+
         def _recon_pass(report):
             """Name/DNS/takeover recon of the domain seeds. `report(msg)` names the current phase for the timeline."""
             for tid, (t, _ips) in by_target.items():
@@ -4166,6 +4303,8 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                         n_new = _store_takeovers(tid, sid, tk)
                         if tk:
                             notes.append(f"{len(tk)} takeover candidate(s)" + (f", {n_new} new" if n_new else ""))
+                if "passive" in phases and not asset_ips:
+                    _name_passive(tid, t, found, recs, report)
                 _owners_later()
 
         # ---------------- recon: BBOT (optional engine, off by default, passive) ------
@@ -5412,8 +5551,11 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         if "passive" in phases:
             ran |= {x.strip().lower() for x in (s.get("passive_sources") or "internetdb").split(",") if x.strip()}
             ran.add("passive")
-            passive_ips = {ip for _t, ip in small_ips}
+            passive_ips = {ip for _t, ip in small_ips} | name_passive_ips
         passive_names = {x.strip().lower() for x in (s.get("passive_sources") or "internetdb").split(",") if x.strip()} | {"passive"}
+        # a remote scanner (easm/agent.py) hands these to the console with its result (tuples: kept off the status API)
+        job["_passive_only_ips"] = tuple(sorted(ip for ip in name_ip_tid if tgt_of(ip) is None))
+        job["_scope_ips"] = tuple(sorted(small_map)) if len(small_map) <= 20000 else ()
         if can_discover and "fast" in phases:
             choice = (s.get("tcp_discovery_engine") or "both").lower()
             chosen = {"naabu", "masscan"} if choice == "both" else {choice}
@@ -5448,8 +5590,11 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             r = merged[ip]
             if not (r["ports"] or r["vulns"] or r.get("web")):
                 continue
-            tid = tgt_of(ip)
+            tid = owner_of(ip)
             STATUS["target_id"] = tid
+            # an address only a domain's names point at was looked up in the internet databases and nothing else:
+            # only those sources may close what they claimed there (measured() keeps its ports from closing)
+            name_only = tgt_of(ip) is None and ip in name_ip_tid
             with _apply_lock:
                 probed_udp = ip in udp_probe_ips
                 failed = set(failed_by_ip.get(ip, set()))
@@ -5459,7 +5604,8 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             if not measured(ip):
                 failed |= {"nmap", "discovery", "active", "telecom", "naabu", "masscan"}
             _apply_host(sid, ip, r, s, fb(ip), partial=final_partial, target_id=tid,
-                        close_vulns=close_vulns, udp_probed=probed_udp and measured(ip), ran_engines=ran,
+                        close_vulns=close_vulns, udp_probed=probed_udp and measured(ip),
+                        ran_engines=(ran & passive_names) if name_only else ran,
                         close_ports=measured(ip), failed_engines=failed, nuclei_skipped=nuc_skip,
                         refuted=refuted_of(ip) if measured(ip) else ())
             if i % 10 == 0:
@@ -5538,9 +5684,16 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             # swept their addresses too, so their silence is a miss like any other
             cand = list({r["ip"]: r for r in list(cand) + seed_range_live_hosts(
                 c, [by_target[x][0].get("value") for x in down_tids])}.values())
+            # a domain seed's full scan sweeps the apex's addresses only: a sub-domain's address (stored under the
+            # seed by a scan of that name on the Domains page) was not swept, so its silence is no miss
+            not_swept = set()
+            for x in down_tids:
+                not_swept |= name_only_addresses(x, by_target[x][0].get("value"), small_map)
             for row in cand:
                 ip, mc = row["ip"], row["mc"] + 1
                 if ip in active_seen or ip in unreliable_ips or excl.excluded(ip):
+                    continue
+                if ip in not_swept and tgt_of(ip) is None:
                     continue
                 if mc < need:
                     c.execute("UPDATE hosts SET miss_count=? WHERE ip=?", (mc, ip))

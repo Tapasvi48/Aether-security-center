@@ -485,9 +485,71 @@ def _leakix_leaks(ip, leaks):
     return out
 
 
+def resolve_ipv4(name):
+    """(sorted IPv4 addresses of a host name, error or None). A lookup in DNS only: nothing is sent to the name."""
+    import socket
+    name = str(name or "").strip().rstrip(".")
+    try:
+        addrs = sorted({ai[4][0] for ai in socket.getaddrinfo(name, None, socket.AF_INET)})
+    except (OSError, UnicodeError, ValueError):
+        addrs = []
+    return (addrs, None) if addrs else ([], f"could not resolve {name}")
+
+
+# a name behind more addresses than this (a round-robin pool) is looked up on the first ones only
+NAME_ADDRESSES_MAX = 16
+
+
 def passive_lookup(ip, s, sources=None):
     """One passive lookup across the enabled internet databases. Returns a scanner-style record:
-    {"ports": [...], "vulns": [...], "hostnames": [...], "errors": {...}}. Never touches the target."""
+    {"ports": [...], "vulns": [...], "hostnames": [...], "errors": {...}}. Never touches the target.
+
+    InternetDB and the other address databases answer for an IP only: a host name sent to them came back "404, not
+    seen", so a domain scan silently showed no passive data. A name is resolved here (DNS only) and each public IPv4
+    address is looked up; the per-address records come back under "addresses" ({ip: record}) — intel is kept per
+    address there, never under the name — and their ports / findings / host names merged at the top. A name that
+    does not resolve is reported under errors["dns"]."""
+    from . import intel
+    target = str(ip or "").strip()
+    if target and not intel.is_ip(target):
+        return _passive_lookup_name(target, s, sources)
+    return _passive_lookup_ip(target, s, sources)
+
+
+def _passive_lookup_name(name, s, sources=None):
+    from . import intel
+    out = {"ports": [], "vulns": [], "hostnames": [], "source": "passive", "errors": {}, "addresses": {}, "resolved": []}
+    addrs, err = resolve_ipv4(name)
+    out["resolved"] = addrs
+    if err:
+        out["errors"]["dns"] = err
+        return out
+    seen_ports, seen_vulns = set(), set()
+    errs = {}
+    for a in [x for x in addrs if intel.is_public(x)][:NAME_ADDRESSES_MAX]:
+        rec = _passive_lookup_ip(a, s, sources)
+        out["addresses"][a] = rec
+        for p in rec.get("ports") or []:
+            k = (p.get("port"), p.get("proto", "tcp"))
+            if k not in seen_ports:
+                seen_ports.add(k)
+                out["ports"].append(dict(p))
+        for v in rec.get("vulns") or []:
+            k = (v.get("vuln_id"), v.get("port") or 0)
+            if k not in seen_vulns:
+                seen_vulns.add(k)
+                out["vulns"].append(dict(v))
+        for h in rec.get("hostnames") or []:
+            if h not in out["hostnames"]:
+                out["hostnames"].append(h)
+        for src, e in (rec.get("errors") or {}).items():
+            errs.setdefault(src, []).append(f"{a}: {e}")
+    out["hostnames"] = out["hostnames"][:2]
+    out["errors"].update({src: "; ".join(v)[:300] for src, v in errs.items()})
+    return out
+
+
+def _passive_lookup_ip(ip, s, sources=None):
     want = {str(x).strip().lower() for x in sources} if sources is not None else \
            {x.strip().lower() for x in (s.get("passive_sources") or "internetdb").split(",") if x.strip()}
     out = {"ports": [], "vulns": [], "hostnames": [], "source": "passive", "errors": {}}
@@ -928,8 +990,8 @@ def backfill_cves(s=None, limit=3000):
 
 
 def passive_many(ips, s, sources=None, workers=None):
-    workers = workers or max(1, min(24, int((s or {}).get("passive_workers") or 8)))
     """Yield (ip, record) for a batch of IPs as lookups finish (InternetDB rate-limits bursts, so keep workers low)."""
+    workers = workers or max(1, min(24, int((s or {}).get("passive_workers") or 8)))
     ips = list(ips)
     if not ips:
         return

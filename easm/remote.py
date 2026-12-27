@@ -484,6 +484,10 @@ def ingest(job, payload, cancelled=False):
         if ip:
             rec(ip)["web"].append(_web(w, files))
 
+    # addresses of a domain's names the scanner only asked the internet databases about: nothing it swept, so only
+    # those databases may close what they claimed there, and no port of theirs closes on this result
+    passive_only = {str(x) for x in (payload.get("passive_only_ips") or [])}
+    passive_ran = {x for x in ran if evidence.classify(x) == "passive"} | {"passive"}
     errors = []
     applied = 0
     for ip in sorted(recs):
@@ -497,8 +501,9 @@ def ingest(job, payload, cancelled=False):
             with _INGEST_LOCK:
                 scanner._apply_host(
                     sid, ip, recs[ip], settings, first_baseline, partial=partial, target_id=tid,
-                    close_vulns=close_vulns, udp_probed=udp_probed,
-                    ran_engines=ran, close_ports=close_ports and not failed,
+                    close_vulns=close_vulns, udp_probed=udp_probed and ip not in passive_only,
+                    ran_engines=(ran & passive_ran) if ip in passive_only else ran,
+                    close_ports=close_ports and not failed and ip not in passive_only,
                     failed_engines=failed, nuclei_skipped=set(payload.get("nuclei_skipped") or ()),
                     refuted=refuted.get(ip, set()))
             applied += 1
@@ -527,9 +532,15 @@ def ingest(job, payload, cancelled=False):
             answered = {str(h.get("ip") or "") for h in host_rows} | {
                 ip for ip, r in recs.items()
                 if any(evidence.classify(x.get("source")) != "passive" for x in (r.get("ports") or []) + (r.get("web") or []))}
+            # a sub-domain's address the worker did not sweep (the domain's own scan covers the apex only)
+            not_swept = scanner.name_only_addresses(tid, seed_value, payload.get("scope_ips") or ())
+            if not payload.get("scope_ips"):
+                not_swept -= {str(r.get("value") or "") for r in (payload.get("dns_records") or [])
+                              if str(r.get("host") or "").lower().rstrip(".") == str(seed_value or "").lower().rstrip(".")
+                              and r.get("type") == "A"}
             for h in sorted(live.values(), key=lambda r: r["ip"]):
                 ip = h["ip"]
-                if ip in answered:
+                if ip in answered or ip in passive_only or ip in not_swept:
                     continue
                 failed = failed_by_ip.get(ip, set())
                 if {"nmap", "discovery", "naabu", "masscan"} & failed:
