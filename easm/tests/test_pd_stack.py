@@ -16,7 +16,7 @@ class GuardTests(unittest.TestCase):
     def test_pd_tools_are_not_banned_but_callback_tools_are(self):
         for t in ("nuclei", "httpx", "tlsx", "dnsx", "subfinder", "katana", "/usr/local/bin/nuclei"):
             self.assertFalse(egress.banned(t), t)
-        for t in ("interactsh-client", "interactsh-server", "bbot", "amass", "notify", "naabu", "rustscan", "pdtm", "chaos"):
+        for t in ("interactsh-client", "interactsh-server", "amass", "notify", "naabu", "rustscan", "pdtm", "chaos"):
             self.assertTrue(egress.banned(t), t)
         self.assertIn("OAST", egress.banned_reason("interactsh-client"))
         self.assertIn("masscan + nmap", egress.banned_reason("naabu"))
@@ -268,7 +268,7 @@ class ReconTests(unittest.TestCase):
 class PolicyTests(unittest.TestCase):
     def test_nuclei_is_a_step_again(self):
         self.assertNotIn("nuclei", policy.REMOVED_STEPS)
-        self.assertIn("bbot", policy.REMOVED_STEPS)
+        self.assertNotIn("bbot", policy.REMOVED_STEPS)
         self.assertTrue(policy.PROFILES["standard"]["nuclei"])
         self.assertTrue(policy.PROFILES["complete"]["nuclei"])
         self.assertIn("httpx", policy.PROFILES["basic"]["web"])

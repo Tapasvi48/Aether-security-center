@@ -115,8 +115,10 @@ STEPS = [
      "what": "Follows each site's own links (up to mirror_pages_per_host pages), keeps their HTML and screenshots the "
              "crawled pages. Slow: off in the Standard profile."},
     {"key": "identity", "label": "Identity", "type": "bool", "what": "ASN / whois owner for hosts that lack it (cached a day)."},
-    {"key": "bbot", "label": "BBOT (removed)", "type": "bool", "removed": True,
-     "what": "Not used: BBOT has an interactsh (OAST) module."},
+    {"key": "bbot", "label": "BBOT", "type": "bool",
+     "what": "Extra public-source search for a domain seed: code repositories, container images, mobile apps, open "
+             "storage, sister domains and people. Sends nothing to your hosts. Its callback (interactsh) code is deleted "
+             "from the image. Does nothing for an IP address."},
     {"key": "deep", "label": "Deep scan (Nessus / OpenVAS)", "type": "deep",
      "what": "off · when due (Settings: first-scan / every-14-days deep toggles) · on every run of this policy."},
 ]
@@ -638,7 +640,9 @@ def effective_settings(s, pol, profile=None):
     gate(pol["mirror"], "mirror_enabled")
     if not pol["mirror"]:
         e["page_shots_per_host"] = "0"   # crawled-page screenshots belong to the mirror step (one Chromium per page)
-    e["bbot_enabled"] = "0"     # removed: can call OAST services (egress.BANNED_TOOLS)
+    # one switch: on = the passive free modules, whatever the older BBOT settings hold (egress.py keeps callbacks out)
+    gate(pol.get("bbot"), "bbot_enabled")
+    e.update(bbot_preset="aether-free", bbot_active="0", bbot_modules="", bbot_exclude_modules="")
     e["policy_sweep"] = pol["ports"]
     e["policy_deep"] = pol["deep"]
     e["policy_identity"] = "1" if pol["identity"] else "0"

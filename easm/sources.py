@@ -44,7 +44,7 @@ TOOLS = [
     {"key": "nuclei", "label": "nuclei", "bins": ["nuclei"], "cat": "active", "what": "Template vulnerability scan (non-intrusive only; -ni, no OAST templates)", "wired": "Active phase"},
     {"key": "httpx", "label": "httpx", "bins": ["httpx"], "cat": "web", "what": "Web probe, tech and header fingerprinting", "must_match": "current version", "wired": "Web apps"},
     {"key": "amass", "label": "OWASP Amass", "bins": ["amass"], "cat": "recon", "what": "Passive subdomain enumeration (OWASP)", "wired": "Domain targets"},
-    {"key": "bbot", "label": "BBOT", "bins": ["bbot"], "cat": "recon", "what": "Recursive OSINT/recon engine (blacklanternsecurity); passive modules unless active modules are enabled", "wired": "Passive / recon phase"},
+    {"key": "bbot", "label": "BBOT", "bins": ["bbot"], "cat": "recon", "what": "Public-source search for a domain: code, storage, sister domains, people. Callback code deleted", "wired": "Passive / recon phase"},
     {"key": "subfinder", "label": "subfinder", "bins": ["subfinder"], "cat": "recon", "what": "Passive subdomain discovery", "wired": "Domain targets"},
     {"key": "theharvester", "label": "theHarvester", "bins": ["theHarvester", "theharvester"], "cat": "recon", "what": "OSINT harvest: mail, domains, hosts", "wired": "Domain targets"},
     {"key": "testssl", "label": "testssl.sh", "bins": ["testssl.sh", "testssl"], "cat": "web", "what": "Fast TLS protocol and cipher checks", "wired": "TLS audit"},
@@ -162,12 +162,14 @@ def _candidates(bins):
 
 def _resolve(t):
     """(path, version) of the first candidate that really is this tool, else ('', ''). A tool that can call OAST /
-    webhook / paste services or is not used (egress.BANNED_TOOLS: interactsh, BBOT, amass, naabu ...) is never resolved,
+    webhook / paste services or is not used (egress.BANNED_TOOLS: interactsh, amass, naabu ...) is never resolved,
     even when installed."""
     from . import egress
     if egress.banned(t["key"]) or any(egress.banned(b) for b in t["bins"]):
         return "", ""
     for path in _candidates(t["bins"]):
+        if t["key"] == "bbot" and egress.bbot_problems(egress.bbot_package(path)):
+            continue   # an ordinary install still has its interactsh client
         ver = {"zap_jar": _zap_jar_version, "package": _package_version}.get(t.get("version_from"), _version_banner)(path)
         if t.get("must_match") and t["must_match"] not in ver.lower():
             continue  # e.g. the Python httpx CLI, not ProjectDiscovery's

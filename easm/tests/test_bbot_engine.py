@@ -338,5 +338,14 @@ class PipelineStepTests(tsp.DBTestCase):
         self.assertIn("crt_db", dropped)
 
 
+class EmptyRunTests(unittest.TestCase):
+    def test_a_run_that_never_started_is_an_error_not_an_empty_result(self):
+        proc = mock.Mock(returncode=0, stdout="", stderr='\x1b[1m[ERRR]\x1b[0m Could not find module "x"\n')
+        _p, err, _b, _c = bbot_engine.run_seed("example.com", {}, False, runner=lambda *a: proc)
+        self.assertIn('Could not find module "x"', err)
+        proc.stderr = ""
+        self.assertIn("no output", bbot_engine.run_seed("example.com", {}, False, runner=lambda *a: proc)[1])
+
+
 if __name__ == "__main__":
     unittest.main()

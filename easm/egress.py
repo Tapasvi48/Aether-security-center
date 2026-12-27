@@ -6,7 +6,7 @@ ProjectDiscovery fast stack (nuclei, httpx, tlsx, dnsx, subfinder, katana) is ba
 out-of-band callback service is closed, not just switched off:
 
 1. A tool whose purpose is a callback (the interactsh client / server) or that carries a callback module it cannot be
-   kept from using (BBOT, amass's Pastebin source, notify's webhooks) is never run (BANNED_TOOLS below), even when
+   kept from using (amass's Pastebin source, notify's webhooks) is never run (BANNED_TOOLS below), even when
    installed. The tool lookup and the process runner (procutil.run_bounded) both refuse it.
 2. nuclei always runs with -ni (its interactsh client off) and -duc (no update check, no template download), never with
    an interactsh server / token, a template update or a cloud upload (guard_argv refuses those flags at the process
@@ -14,7 +14,10 @@ out-of-band callback service is closed, not just switched off:
    deleted from the template tree at image build (strip_templates) and again before a scan when a refresh brought one
    back. Every ProjectDiscovery tool gets -duc, and its environment loses PDCP_API_KEY and gets the cloud upload off
    (tool_env).
-3. Anything else in the container resolves one of those names (a redirect a tool follows, a script, a page Chromium
+3. BBOT runs only from a cleaned install (clean_bbot, run at image build): its interactsh client, every module and preset
+   that uses it, its webhook / chat outputs and its lookups at its maker's own server (asndb.api.bbot.io) are deleted
+   from the package. guard_argv checks the package before every start and refuses one that still has any of it.
+4. Anything else in the container resolves one of those names (a redirect a tool follows, a script, a page Chromium
    renders). The images run a local DNS filter (dnsmasq, started by easm/egress-entrypoint.sh) that answers 0.0.0.0
    for every blocked domain and all its sub-domains, and add the exact names to /etc/hosts as a second line.
 
@@ -45,8 +48,9 @@ OAST_SERVERS = (
 #   bit.ly               the short links in ZAP's news / help
 #   pdtm.sh              ProjectDiscovery's version-check API (api.pdtm.sh/api/v1/tools/<tool>), asked at every start
 #                        unless -duc
+#   bbot.io, blacklanternsecurity.com  BBOT's maker: its network-owner lookup service and site
 #   projectdiscovery.io  ProjectDiscovery's cloud: scan-result upload (api. / cloud.), the chaos dataset; never needed
-TOOL_CALLHOME = ("zaproxy.org", "bit.ly", "pdtm.sh", "projectdiscovery.io")
+TOOL_CALLHOME = ("zaproxy.org", "bit.ly", "pdtm.sh", "projectdiscovery.io", "bbot.io", "blacklanternsecurity.com")
 DOMAINS = tuple(dict.fromkeys(USER_LIST + OAST_SERVERS + TOOL_CALLHOME))
 
 
@@ -74,11 +78,11 @@ def is_blocked(host, s=None):
 # Tools that exist to call back, or carry a callback / paste module that no switch reliably keeps off. Refused here as
 # well as left out of the images, in case one is on PATH (a console run natively on a laptop):
 #   interactsh-*    the OAST client and server themselves
-#   bbot            has an interactsh module and uses it in its web modules
+#   (bbot is not here: it runs, but only from a cleaned install; see bbot_problems)
 #   amass           has a Pastebin data source (resources/scripts/api/pastebin.ads, via psbdmp)
 #   theharvester    queries many third-party sources; not vetted, so not used
 #   notify          ProjectDiscovery's webhook sender (Slack, Discord, custom webhooks)
-CALLBACK_TOOLS = frozenset({"interactsh", "interactsh-client", "interactsh-server", "bbot", "amass", "theharvester",
+CALLBACK_TOOLS = frozenset({"interactsh", "interactsh-client", "interactsh-server", "amass", "theharvester",
                             "notify"})
 # Not used for other reasons (no callback code, but no place in the pipeline):
 #   naabu, rustscan   masscan + nmap are the port engines (the user's choice)
@@ -139,6 +143,8 @@ def guard_argv(cmd):
     name = _tool_name(cmd[0])
     if name in BANNED_TOOLS:
         raise Banned(f"{name}: {banned_reason(name)}")
+    if name == "bbot":
+        return _guard_bbot(cmd)
     if name not in PD_TOOLS:
         return cmd
     flags = {str(a).split("=", 1)[0].lower() for a in cmd[1:] if str(a).startswith("-")}
@@ -161,6 +167,181 @@ def tool_env(env=None):
             e.pop(k, None)
     e.update(DISABLE_CLOUD_UPLOAD="true", DISABLE_CLOUD_UPLOAD_WRN="true", ZAP_SILENT="1")
     return e
+
+
+# ------------------------------------------------------------------ BBOT without its callback code
+# Checked against BBOT 3.0.2. Modules that register with an interactsh server, or that only wrap them / run nuclei:
+BBOT_CALLBACK_MODULES = ("generic_ssrf", "host_header", "dotnetnuke", "lightfuzz", "nuclei")
+# Outputs that post results to an outside service, and modules that use one (Postman's public workspaces are a paste
+# service in effect; trajan downloads its own program from GitHub at run time)
+BBOT_SEND_OUTPUTS = ("webhook", "websocket", "discord", "slack", "teams", "splunk", "elastic", "kafka", "nats",
+                     "rabbitmq", "zeromq", "mongo", "mysql", "postgres", "neo4j")
+BBOT_OTHER_MODULES = ("postman", "postman_download", "trajan", "waf_bypass", "legba", "webbrute_shortnames")
+BBOT_REMOVED = BBOT_CALLBACK_MODULES + BBOT_OTHER_MODULES
+_BBOT_MARK = "aether-clean"
+_BBOT_STUBS = {
+    "core/helpers/interactsh.py": '''# aether-clean: the interactsh (OAST) client was removed from this install (easm/egress.py)
+from bbot.errors import InteractshError
+
+
+class Interactsh:
+    def __init__(self, *args, **kwargs):
+        raise InteractshError("callback client removed from this install")
+''',
+    "core/helpers/asn.py": '''# aether-clean: lookups at the maker's own server were removed (easm/egress.py)
+from bbot.errors import ASNResolutionError
+
+
+class ASNHelper:
+    UNKNOWN_ASN = {"asn": 0, "subnets": [], "name": "Unknown", "description": "Unknown ASN", "country": "Unknown"}
+
+    def __init__(self, parent_helper):
+        self.parent_helper = parent_helper
+
+    async def ip_to_subnets(self, ip):
+        return self.UNKNOWN_ASN
+
+    async def asn_to_subnets(self, asn):
+        raise ASNResolutionError(f"AS{asn}: ASN targets are not supported in this install")
+
+    async def cleanup(self):
+        return None
+''',
+}
+
+
+# BBOT installs system packages (ansible-galaxy + the package manager) at every start; a scan never installs software
+_BBOT_INSTALLER = "core/helpers/depsinstaller/installer.py"
+_BBOT_INSTALL_DEF = "    async def install_core_deps(self):\n"
+_BBOT_NO_INSTALL = _BBOT_INSTALL_DEF + "        return   # aether-clean: nothing is installed while a scan runs\n"
+
+
+def bbot_package(exe_path):
+    """The `bbot` package directory behind a bbot executable (<venv>/bin/bbot), or ""."""
+    import glob
+    venv = os.path.dirname(os.path.dirname(os.path.realpath(str(exe_path or ""))))
+    hits = glob.glob(os.path.join(venv, "lib", "python3*", "site-packages", "bbot", "__init__.py"))
+    return os.path.dirname(hits[0]) if hits else ""
+
+
+def _bbot_files(root):
+    for dirpath, dirnames, files in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+        for f in files:
+            if f.endswith((".py", ".yml", ".yaml")):
+                yield os.path.join(dirpath, f)
+
+
+def clean_bbot(root):
+    """Delete BBOT's callback client, the modules, presets and outputs that use it or send results out, and its lookups
+    at its maker's server. `root` is the installed `bbot` package. Safe to run again. Returns the paths changed."""
+    import shutil
+    done = []
+
+    def rm(path):
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+        elif os.path.exists(path):
+            os.remove(path)
+        else:
+            return
+        done.append(os.path.relpath(path, root))
+    if not os.path.isfile(os.path.join(root, "__init__.py")) or os.path.basename(os.path.normpath(root)) != "bbot":
+        raise ValueError(f"{root} is not an installed bbot package")
+    for rel, text in _BBOT_STUBS.items():
+        with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        done.append(rel)
+    path = os.path.join(root, _BBOT_INSTALLER)
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    if _BBOT_INSTALL_DEF in text and _BBOT_NO_INSTALL not in text:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text.replace(_BBOT_INSTALL_DEF, _BBOT_NO_INSTALL, 1))
+        done.append(_BBOT_INSTALLER)
+    for m in BBOT_REMOVED:
+        rm(os.path.join(root, "modules", m + ".py"))
+        rm(os.path.join(root, "modules", m))
+    for m in BBOT_SEND_OUTPUTS:
+        rm(os.path.join(root, "modules", "output", m + ".py"))
+    rm(os.path.join(root, "modules", "report", "asn.py"))   # network owners come from RDAP / RIPEstat
+    rm(os.path.join(root, "test"))                          # its fixtures name callback hosts
+    rm(os.path.join(os.path.dirname(os.path.normpath(root)), "asndb"))
+    # a preset that names a deleted module fails to load, so it goes too
+    names = re.compile(r"(?m)(?:^\s*-\s*|^\s*)(?:" + "|".join(BBOT_REMOVED) + r")\b")
+    for path in list(_bbot_files(os.path.join(root, "presets"))):
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            if names.search(fh.read()):
+                rm(path)
+    return done
+
+
+def bbot_problems(root, s=None):
+    """What still lets an installed bbot package call out, as short texts; [] when it is clean."""
+    if not root or not os.path.isdir(root):
+        return ["bbot package not found"]
+    out = []
+    for rel in _BBOT_STUBS:
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as fh:
+                if _BBOT_MARK not in fh.readline():
+                    out.append(f"{rel} is the original")
+        except OSError:
+            out.append(f"{rel} is missing")
+    try:
+        with open(os.path.join(root, _BBOT_INSTALLER), encoding="utf-8") as fh:
+            if _BBOT_NO_INSTALL not in fh.read():
+                out.append("it installs software at start")
+    except OSError:
+        out.append(f"{_BBOT_INSTALLER} is missing")
+    for m in BBOT_REMOVED:
+        if os.path.exists(os.path.join(root, "modules", m + ".py")) or os.path.isdir(os.path.join(root, "modules", m)):
+            out.append(f"module {m} is present")
+    for m in BBOT_SEND_OUTPUTS:
+        if os.path.exists(os.path.join(root, "modules", "output", m + ".py")):
+            out.append(f"output {m} is present")
+    hosts = re.compile(r"(?<![a-z0-9-])(?:" + "|".join(re.escape(d) for d in OAST_SERVERS + ("interact.sh", "bbot.io"))
+                       + r")(?![a-z0-9-])", re.I)
+    for path in _bbot_files(root):
+        try:
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        # comments and log texts may still say "bbot.io"; code that would contact a host names it in a URL or a string
+        for line in text.splitlines():
+            if hosts.search(line) and not line.lstrip().startswith("#") and re.search(r"[\"\']|://", line):
+                if "ASN API could not be reached" in line:
+                    continue
+                out.append(f"{os.path.relpath(path, root)} names a callback host")
+                break
+    return out
+
+
+def _guard_bbot(cmd):
+    """A bbot command made safe: started only from a cleaned install, with interactsh off, JSON output only and none of
+    the removed modules. Raises Banned otherwise."""
+    bad = bbot_problems(bbot_package(cmd[0]))
+    if bad:
+        raise Banned(f"bbot: this install was not cleaned of its callback code ({bad[0]})")
+    if len(cmd) == 2 and cmd[1] == "--version":
+        return cmd
+    args = [str(a) for a in cmd[1:]]
+    if any(re.match(r"(?i)(?:interactsh_(?:server|token)|bbot_io_api_key|modules\.)", a) for a in args):
+        raise Banned("bbot: refused (a setting that could reach a callback server)")
+    if "interactsh_disable=true" not in args:
+        raise Banned("bbot: refused (started without interactsh_disable=true)")
+    flag, asked = "", set()
+    for a in args:
+        if a.startswith("-"):
+            flag = a
+        elif flag in ("-m", "--modules"):
+            asked.add(a.lower())
+        elif flag in ("-om", "--output-modules") and a.lower() != "json":
+            raise Banned(f"bbot: refused (output {a} may send results out)")
+    if asked & set(BBOT_REMOVED):
+        raise Banned(f"bbot: refused (module {sorted(asked & set(BBOT_REMOVED))[0]} is removed)")
+    return cmd
 
 
 class Banned(OSError):
@@ -358,10 +539,17 @@ def _main(argv):
             sys.stdout.write(f"CALLS OUT: {os.path.relpath(p, argv[1])}\n")
         sys.stdout.write(f"nuclei templates that call out: {len(bad)}\n")
         return 1 if bad else 0
+    if len(argv) == 2 and argv[0] == "clean-bbot":
+        done = clean_bbot(argv[1])
+        bad = bbot_problems(argv[1])
+        sys.stdout.write(f"bbot: {len(done)} callback / outside-service files removed or replaced\n")
+        for b in bad:
+            sys.stdout.write(f"STILL CALLS OUT: {b}\n")
+        return 1 if bad else 0
     if argv == ["selftest"]:
         return selftest()
     sys.stderr.write("usage: python -m easm.egress dnsmasq-conf <upstream ...> | hosts | list | strip-templates <dir> | "
-                     "check-templates <dir> | selftest\n")
+                     "check-templates <dir> | clean-bbot <package dir> | selftest\n")
     return 2
 
 

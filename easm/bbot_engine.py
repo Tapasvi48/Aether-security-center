@@ -6,7 +6,9 @@ EMAIL_ADDRESS, ASN, STORAGE_BUCKET, ...). Aether runs it as a subprocess with `-
 own tables.
 
 Rules this module keeps:
-  * Off by default (`bbot_enabled` = "0"). When on, it runs inside the passive / recon phase.
+  * Off by default; one on / off switch per scan profile. When on, it runs inside the passive / recon phase.
+  * No callbacks: it starts only from an install whose interactsh client and every module using it were deleted
+    (egress.clean_bbot at image build; checked again before every start by egress.guard_argv).
   * Domain seeds only. On an address it re-checks what the active engines already measured (see `eligible`).
   * Extra modules only: a curated module is dropped when an enabled Aether engine already does its job
     (`DUPLICATE_OF` / `extra_modules`), so BBOT never spends its budget repeating a lookup the scan already made.
@@ -32,7 +34,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-from . import db, evidence
+from . import db, egress, evidence
 
 PINNED_VERSION = "3.0.2"           # the version the Dockerfile installs and the module list in evidence.py is from
 DEFAULT_PRESET = "subdomain-enum"
@@ -45,7 +47,7 @@ FREE_PASSIVE_MODULES = (
     "crt_db", "myssl", "subdomaincenter",                      # extra certificate / sub-domain sources
     "azure_tenant", "affiliates", "viewdns",                   # sister domains: same Microsoft tenant, shared records
     "dnscaa", "dnsbimi", "dnstlsrpt",                          # domains named in CAA / BIMI / TLS-RPT records
-    "github_org", "code_repository", "dockerhub", "trajan",    # public code, images and CI/CD pipelines
+    "github_org", "code_repository", "dockerhub",              # public code and container images
     "google_playstore", "bucket_file_enum",                    # mobile apps, files in open buckets
     "emailformat", "pgp", "skymem", "social",                  # people: e-mail addresses, social profiles
 )
@@ -96,10 +98,6 @@ DEFAULT_TIMEOUT = 180             # seconds per seed. Measured on airtel.com wit
                                   # had not finished at 420 s. The budget therefore cuts the tail, and because BBOT's
                                   # json module writes each event as it is found the cut keeps everything already found.
 MAX_CVES_PER_FINDING = 200
-# BBOT modules that use an out-of-band callback server (interactsh) or run nuclei (Aether runs nuclei itself, with its
-# OAST templates excluded)
-OAST_MODULES = ("generic_ssrf", "host_header", "lightfuzz", "dotnetnuke", "nuclei")
-
 # preset / module names go to argv as separate items, but BBOT's -p also accepts a YAML *path*: only bare names
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _HOST_RE = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
@@ -122,11 +120,13 @@ def ensure_schema(conn=None):
 
 
 def exe():
-    """Path of the bbot binary, or None. Always None: BBOT has an interactsh (OAST) module, and a tool that can call
-    such a service is not used (egress.BANNED_TOOLS), so the engine stays off even where bbot is installed."""
-    from . import egress
-    if egress.banned("bbot"):
-        return None
+    """Path of a bbot binary whose package holds no callback code (egress.bbot_problems), or None. An ordinary
+    `pip install bbot` still has its interactsh client, so it is treated as not installed."""
+    p = _find_exe()
+    return p if p and not egress.bbot_problems(egress.bbot_package(p)) else None
+
+
+def _find_exe():
     try:
         from . import sources
         p = sources.tool_exe("bbot")
@@ -145,7 +145,7 @@ def version(path=None):
     if not path:
         return ""
     try:
-        p = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=60)
+        p = subprocess.run(egress.guard_argv([path, "--version"]), capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return ""
     m = re.search(r"\b(\d+\.\d+\.\d+)\b", (p.stdout or "") + (p.stderr or ""))
@@ -229,16 +229,19 @@ def build_cmd(seed, settings, allow_active, out_dir, name, black=()):
     cmd = [path, "-t", seed]
     if presets:
         cmd += ["-p", *presets]
-    cmd += ["-y", "--json", "--silent", "--no-color", "-n", name, "-o", out_dir, "-om", "json"]
+    cmd += ["-y", "--json", "--no-color", "-n", name, "-o", out_dir, "-om", "json"]
     mods = list(extra_modules(settings, allow_active)[0]) if curated else []
     mods = list(dict.fromkeys(mods + _names(settings.get("bbot_modules"))))
-    # never anything that makes a target call back to an out-of-band server (interact.sh / OAST): BBOT's interactsh
-    # client is switched off and the modules built on it are excluded whatever the preset or bbot_modules asks for
-    mods = [m for m in mods if m not in OAST_MODULES]
+    # never anything that makes a target call back to an out-of-band server (interact.sh / OAST): those modules are
+    # deleted from the install (egress.clean_bbot), and never asked for here whatever bbot_modules says
+    mods = [m for m in mods if m not in egress.BBOT_REMOVED]
     if mods:
         cmd += ["-m", *mods]
-    cmd += ["-c", "interactsh_disable=true"]
-    excl_mods = list(dict.fromkeys(_names(settings.get("bbot_exclude_modules")) + list(OAST_MODULES)))
+    # deps.behavior=disable: BBOT must not download or install anything while a scan runs
+    cmd += ["-c", "interactsh_disable=true", "deps.behavior=disable"]
+    excl_mods = list(dict.fromkeys(_names(settings.get("bbot_exclude_modules"))))
+    # BBOT exits without scanning when told to exclude a module it does not have, so the deleted ones are not named
+    excl_mods = [m for m in excl_mods if m not in egress.BBOT_REMOVED]
     excl_flags = []
     if curated:
         # the curated profile never runs what BBOT itself marks invasive (fuzzing, password guessing) or loud
@@ -623,7 +626,7 @@ def run_seed(seed, settings, allow_active, black=(), runner=None, cancel_event=N
         if runner is not None:
             proc = runner(cmd, timeout, cancel_event)
         else:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            proc = subprocess.run(egress.guard_argv(cmd), capture_output=True, text=True, timeout=timeout)
         stdout = proc.stdout or ""
         if proc.returncode != 0:
             tail = re.sub(r"\x1b\[[0-9;]*m", "", proc.stderr or "").strip().splitlines()[-3:]
@@ -639,6 +642,12 @@ def run_seed(seed, settings, allow_active, black=(), runner=None, cancel_event=N
             file_lines = fh.read().splitlines()
         if len(file_lines) > len(lines):
             lines = file_lines
+    elif not err:
+        # it leaves with exit code 0 when it rejects its arguments: no output file means it never scanned
+        said = re.sub(r"\x1b\[[0-9;]*m", "", proc.stderr or "")
+        why = next((ln.strip() for ln in said.splitlines() if ln.startswith("[ERR")), "")
+        if why or not any(ln.lstrip().startswith("{") for ln in lines):
+            err = f"bbot did not run: {why or 'it wrote no output'}"[:300]
     shutil.rmtree(out_dir, ignore_errors=True)
     return parse_events(lines), err, budget, cmd
 
@@ -650,7 +659,7 @@ def pipeline_step(by_target, settings, excl, scan_id, tgt_of, merge_into, apply_
     notes, ran, errors = [], set(), []
     path = exe()
     if not path:
-        return [], ran, ["BBOT enabled but not installed on this scanner — skipped"]
+        return [], ran, ["BBOT is on, but this scanner has no BBOT without callback code — skipped"]
     ensure_schema()
     black = blacklist(excl, attributed_out_hosts())
     want_active = settings.get("bbot_active", "0") == "1"

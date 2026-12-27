@@ -4502,7 +4502,7 @@ const VIEWS = {
 
     const installedCount = Object.values(tools).filter((t) => t.found).length, totalCount = Object.keys(tools).length;
     // Which tools a scan runs is the Scan Policies page's job (On-demand / Weekly). Settings keeps only what applies to
-    // every scan whatever its policy: how nmap fingerprints, the deep-scan engine, range sharding and BBOT's flavour.
+    // every scan whatever its policy: how nmap fingerprints, the deep-scan engine, and range sharding.
     const swFlag = (k) => sw(k, s[k] === '1');
     const selRow = (k, label, opts, hint = '') => `<div class="flex items-center gap-3 py-2.5 border-b border-border/40 last:border-0"><div class="flex-1 min-w-0"><div class="text-[13px] font-medium">${label}</div>${hint ? `<div class="text-[11.5px] text-muted mt-0.5 leading-snug">${hint}</div>` : ''}</div><select data-set="${k}" class="${inp.replace('w-full ', '')} w-[160px] sm:w-[240px] shrink-0">${opts.map(([val, l]) => `<option value="${val}" ${String(s[k]) === String(val) ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`;
     const policyLink = `<div class="flex flex-wrap items-center gap-3 rounded-xl border border-[#cfe0fb] bg-[#f5f9ff] px-4 py-3.5">
@@ -4516,9 +4516,7 @@ const VIEWS = {
           ${toggleRow('verify_major_ports', 'Always check the major ports', 'Verification also probes 22, 80, 443, 3389 and the other well-known service ports on every live host, so a missed packet in the sweep never hides them.')}
           ${toggleRow('mapcidr_enabled', 'Split large ranges', 'Ranges bigger than the discovery shard size are swept as parallel shards.')}
           ${toggleRow('artifacts_enabled', 'Scan artifacts', 'Record every command a scan runs — the exact arguments, exit code, duration and output — for the Scan Artifacts page. Off: nothing is recorded (already stored commands stay until they age out or are deleted).')}</div>
-        <div>${selRow('deep_scan_engine', 'Deep vulnerability engine', [['openvas', 'OpenVAS / Greenbone'], ['nessus', 'Nessus'], ['nessus,openvas', 'Both'], ['off', 'Off']], 'Used when a policy runs a deep scan. Credentials are on Connectors.')}
-          ${selRow('bbot_preset', 'BBOT preset', [['aether-free', 'Free modules Aether lacks'], ['subdomain-enum', 'subdomain-enum'], ['subdomain-enum,email-enum', 'subdomain-enum + email-enum'], ['subdomain-enum,cloud-enum', 'subdomain-enum + cloud-enum'], ['email-enum', 'email-enum'], ['web', 'web (needs active modules)']], 'Only used when a policy switches BBOT on (off by default).')}
-          ${toggleRow('bbot_active', 'BBOT active modules', 'Lets BBOT send packets in the recon phase. Off: BBOT stays passive, whatever the preset says.')}</div></div>`;
+        <div>${selRow('deep_scan_engine', 'Deep vulnerability engine', [['openvas', 'OpenVAS / Greenbone'], ['nessus', 'Nessus'], ['nessus,openvas', 'Both'], ['off', 'Off']], 'Used when a policy runs a deep scan. Credentials are on Connectors.')}</div></div>`;
 
     // Health check: every engine, data source and integration probed in one go. Alert channels are left out on purpose:
     // their test sends a real sample alert, so they are tested one by one on Connectors.

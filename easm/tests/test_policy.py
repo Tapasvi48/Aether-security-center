@@ -92,8 +92,8 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(full["ports"], "full")
         self.assertEqual(full["web"], list(policy.DEFAULT_WEB_TOOLS))   # whatweb is opt-in (httpx -td covers it)
         self.assertIn("zap", full["web"])                                # OWASP ZAP baseline: Complete only
-        self.assertTrue(all(full[k] for k in policy.BOOL_STEPS if k not in policy.REMOVED_STEPS))
-        self.assertFalse(any(full[k] or std[k] for k in policy.REMOVED_STEPS))   # nuclei, BBOT: removed (egress.py)
+        self.assertTrue(all(full[k] for k in policy.BOOL_STEPS if k not in policy.REMOVED_STEPS + ("bbot",)))
+        self.assertFalse(any(full[k] or std[k] for k in policy.REMOVED_STEPS))
         self.assertEqual(full["deep"], "due")
         # BBOT is off in every default: it is the one engine an operator opts into
         self.assertFalse(any(p["bbot"] for p in list(d.values()) + list(policy.PROFILES.values())))
@@ -291,9 +291,10 @@ class EffectiveSettingsTests(unittest.TestCase):
     def test_the_policy_decides_not_a_stale_settings_switch(self):
         """Settings lost its per-tool switches; a value an older Settings page left behind must neither block a tool
         the policy runs nor run one the policy leaves off."""
-        e = policy.effective_settings(dict(self.S, nikto_enabled="0", bbot_enabled="1"), dict(policy.PROFILES["complete"], bbot=True))
+        e = policy.effective_settings(dict(self.S, nikto_enabled="0", bbot_enabled="0", bbot_active="1", bbot_modules="lightfuzz"), dict(policy.PROFILES["complete"], bbot=True))
         self.assertEqual(e["nikto_enabled"], "1")
-        self.assertEqual(e["bbot_enabled"], "0")      # BBOT is removed (egress.py): never on, whatever is stored
+        self.assertEqual(e["bbot_enabled"], "1")      # one switch, and always the passive free modules
+        self.assertEqual((e["bbot_active"], e["bbot_preset"], e["bbot_modules"]), ("0", "aether-free", ""))
         e = policy.effective_settings(dict(self.S, bbot_enabled="1", nikto_enabled="1"), dict(policy.DEFAULTS["weekly"], web=["httpx"]))
         self.assertEqual(e["bbot_enabled"], "0")      # off in every default policy
         self.assertEqual(e["nikto_enabled"], "0")

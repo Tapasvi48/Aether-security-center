@@ -45,8 +45,8 @@
       input: "Web URLs", output: "A screenshot and an HTML snapshot of each site's home page; the site mirror also follows its links", next: "Shown on Web apps" },
     { keys: ["identity"], icon: "identification-card", title: "Ownership", tone: "#475569",
       input: "Hosts without an owner yet", output: "ASN, owner, network and country (RDAP / RIPEstat, cached a day)", next: "Shown on every asset" },
-    { keys: ["bbot"], icon: "robot", title: "BBOT (removed)", tone: "#94a3b8",
-      input: "Not used", output: "BBOT has an interactsh (OAST) module, so it is not run", next: "Nothing" },
+    { keys: ["bbot"], icon: "robot", title: "BBOT", tone: "#0f766e",
+      input: "Domain seeds (skipped for an IP address)", output: "Code repositories, container images, mobile apps, open storage, sister domains and people, from public sources. Callback code is deleted", next: "Shown on Recon intelligence" },
     { keys: ["deep"], icon: "shield-check", title: "Deep scan", tone: "#1e40af",
       input: "Live hosts", output: "Nessus / OpenVAS plugin findings", next: "Merged with the findings above" },
   ];
@@ -145,7 +145,7 @@
       hackertarget: "Sub-domains from host search", wayback: "Host names in the web archive", certspotter: "Names in certificate logs", anubis: "Sub-domain database",
       rapiddns: "Names in a public DNS index", gau: "Host names in archived links", findomain: "Names from several certificate logs", urlscan: "Host names in public page scans", subfinder: "subfinder + assetfinder: passive sub-domain enumeration", dnsx: "dnsx (dig as fallback): resolves the names found",
       takeover: "Dangling CNAMEs a third party could claim", masscan: "Fast raw SYN port sweep",
-      rdap: "Owner, ASN and country of each host", bbot: "Removed: has an interactsh (OAST) module", nuclei: "Vulnerability templates; interactsh off, callback templates removed",
+      rdap: "Owner, ASN and country of each host", bbot: "Domains only: code, storage, sister domains and people from public sources. No callbacks", nuclei: "Vulnerability templates; interactsh off, callback templates removed",
       nessus: "Plugin-based deep vulnerability scan", openvas: "Greenbone deep vulnerability scan" };
     const stageState = (cad, sg) => {
       const p = work[cad];

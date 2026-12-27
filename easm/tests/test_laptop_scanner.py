@@ -76,8 +76,7 @@ class NucleiCommandTests(unittest.TestCase):
         self.assertIn("interactsh_disable=true", cmd)
         mods = cmd[cmd.index("-m") + 1:]
         self.assertNotIn("generic_ssrf", mods[:mods.index("-c")] if "-c" in mods else mods)
-        em = cmd[cmd.index("-em") + 1:]
-        self.assertIn("generic_ssrf", em)
+        self.assertNotIn("generic_ssrf", cmd)   # deleted from the install; naming it at all makes BBOT stop
 
 
 class InterceptedTlsTests(unittest.TestCase):

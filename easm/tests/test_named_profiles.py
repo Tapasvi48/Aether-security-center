@@ -318,7 +318,7 @@ class ApiTests(DBCase):
     def test_steps_catalogue_and_preview(self):
         d = self.client.get("/api/easm/profiles/steps").json()
         keys = [s["key"] for s in d["steps"]]
-        self.assertNotIn("bbot", keys)
+        self.assertIn("bbot", keys)
         self.assertEqual(set(keys), set(policy.STEP_KEYS) - set(policy.REMOVED_STEPS))
         types = {s["key"]: s["type"] for s in d["steps"]}
         self.assertEqual((types["udp"], types["web"], types["ports"], types["nmap_mode"]), ("bool", "tools", "choice", "choice"))

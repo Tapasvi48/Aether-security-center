@@ -4,7 +4,7 @@
 
 # The ProjectDiscovery fast stack is back (the user's rule, Dec 24): nuclei, httpx, tlsx, dnsx, subfinder, katana. What
 # must never happen is a callback, so every way to one is closed (easm/egress.py):
-#   * no interactsh client / server, BBOT, amass, theHarvester or notify in the image; refused at run time if present
+#   * no interactsh client / server, amass, theHarvester or notify in the image; refused at run time if present
 #   * nuclei always -ni (no interactsh) and -duc; never -iserver / -itoken / -ut / cloud upload (refused by the runner)
 #   * the nuclei templates are a PINNED set fetched here, at build time only; every template that names interactsh,
 #     an OAST host or another blocked domain, and every self-contained template (requests to fixed third-party hosts),
@@ -188,6 +188,18 @@ RUN case "${TARGETARCH:-amd64}" in \
       rm -f /usr/local/bin/findomain; echo "WARN: findomain install failed (OSINT sources run without it)"; \
     fi; \
     rm -f /tmp/findomain.zip
+# BBOT (one switch in a scan profile, domain seeds only) in its own venv, then cleaned: `egress clean-bbot` deletes its
+# interactsh client, every module / preset / output that calls an outside callback or chat service, and the lookups at
+# its maker's server, and exits 1 if any is left. An install that cannot be cleaned is deleted, never shipped.
+COPY easm/__init__.py easm/egress.py /tmp/eg/easm/
+RUN for i in 1 2 3; do \
+      python -m venv /opt/bbot && /opt/bbot/bin/pip install --no-cache-dir --timeout 120 --retries 5 bbot==3.0.2 asyncpg \
+      && break || { echo "pip retry $i"; sleep 10; }; \
+    done; \
+    if cd /tmp/eg && python -m easm.egress clean-bbot "$(ls -d /opt/bbot/lib/python3*/site-packages/bbot)"; then \
+      find /opt/bbot -name __pycache__ -prune -exec rm -rf {} +; ln -sf /opt/bbot/bin/bbot /usr/local/bin/bbot; \
+    else rm -rf /opt/bbot; echo "WARN: BBOT not installed or not clean (scans run without it)"; fi; \
+    rm -rf /tmp/eg
 # nikto: clone from GitHub (sullo/nikto) and symlink the Perl entry point so `nikto` is on PATH
 RUN git clone --depth 1 https://github.com/sullo/nikto.git /opt/nikto \
     && ln -s /opt/nikto/program/nikto.pl /usr/local/bin/nikto \
