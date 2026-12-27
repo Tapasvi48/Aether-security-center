@@ -378,10 +378,24 @@ class RisksApiTests(unittest.TestCase):
         self._every_kind()
         d = self.get("/api/easm/risks")
         self.assertNotIn("f:CVE-2019-0211", self.byk(d))
-        self.assertEqual(d["summary"]["evidence"], {"active": {"risks": 5, "findings": 5}, "passive": {"risks": 1, "findings": 1}})
+        E = d["summary"]["evidence"]
+        self.assertEqual({k: (x["risks"], x["findings"]) for k, x in E.items()}, {"active": (5, 5), "passive": (1, 1)})
         self.assertEqual([x["key"] for x in self.get("/api/easm/risks", evidence="passive")["rows"]], ["f:CVE-2019-0211"])
+        # known-exploited and critical: each count is the list its tile opens
+        self.vuln("198.18.1.1", 443, "CVE-2021-41773", "critical", kev=1, name="Path traversal")
+        self.c.execute("UPDATE vulns SET source='internetdb' WHERE vuln_id='CVE-2021-41773'")
+        self.c.commit()
+        E = self.get("/api/easm/risks")["summary"]["evidence"]
+        for ev in ("active", "passive"):
+            for key, flt in (("kev", {"kev": "1"}), ("critical", {"severity": "critical"})):
+                rows = self.get("/api/easm/risks", evidence=ev, **flt)["rows"]
+                want = [x for x in rows if x["kind"] == "finding"]
+                self.assertEqual(E[ev][key]["n"], len(want), (ev, key))
+                self.assertLessEqual({x["key"] for x in E[ev][key]["top"]}, {x["key"] for x in want})
+        self.assertEqual([x["name"] for x in E["passive"]["kev"]["top"]], ["Path traversal"])
+        self.assertNotIn("f:CVE-2021-41773", [x["key"] for x in E["active"]["kev"]["top"]])
         # the counts follow the page's filters
-        self.assertEqual(self.get("/api/easm/risks", severity="critical")["summary"]["evidence"]["passive"]["risks"], 0)
+        self.assertEqual(self.get("/api/easm/risks", severity="low")["summary"]["evidence"]["passive"]["risks"], 0)
 
     def test_csv_cells_never_start_a_formula(self):
         self.vuln("198.18.1.1", 443, "X-1", "low", name="=HYPERLINK(\"x\")")
