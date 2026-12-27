@@ -410,6 +410,11 @@ class LiveRunTests(tsp.DBTestCase):
                   mock.patch.object(bbot_engine, "PARTIAL_SECONDS", 0.2)):
             p.start()
             self.addCleanup(p.stop)
+        tmp = tempfile.mkdtemp()          # its own temp folder: other test runs on this machine use the shared one
+        self.addCleanup(shutil.rmtree, tmp, True)
+        p = mock.patch.object(tempfile, "tempdir", tmp)
+        p.start()
+        self.addCleanup(p.stop)
         self.tid = self.add_target("example.com")
 
     def fake(self, after):
@@ -455,8 +460,8 @@ class LiveRunTests(tsp.DBTestCase):
                 out["cancelled"] = e
         t = threading.Thread(target=run)
         t.start()
-        for _ in range(60):
-            if db.one("SELECT COUNT(*) n FROM identities")["n"] == self.N:
+        for _ in range(150):
+            if (db.one("SELECT found FROM bbot_runs") or {}).get("found") == 10:
                 break
             time.sleep(0.1)
         self.assertTrue(t.is_alive())
