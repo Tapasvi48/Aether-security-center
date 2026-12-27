@@ -253,10 +253,34 @@ class OverviewInsightsTests(unittest.TestCase):
             self.assertEqual(s["findings"], tot(evidence="active", target=s["id"]))
             self.assertEqual(s["critical"], tot(evidence="active", target=s["id"], severity="critical"))
             self.assertEqual(s["findings_passive"], tot(evidence="passive", target=s["id"]))
+            self.assertEqual(s["critical_passive"], tot(evidence="passive", target=s["id"], severity="critical"))
+            self.assertEqual(s["kev_passive"], tot(evidence="passive", target=s["id"], kev=1))
+        # the findings named under Priority Actions are rows of the same lists
+        ids = lambda **p: {r["id"] for r in c.get("/api/easm/explore/findings", params=dict(p, status="open|in-progress", facets=0, size=100)).json()["rows"]}   # noqa: E731
+        for side in ("active", "passive"):
+            A = d["attention"][side]
+            for key, p in (("kev", {"kev": 1}), ("critical", {"severity": "critical"})):
+                self.assertEqual(len(A[key]), min(3, F[side][key]), (side, key))
+                self.assertLessEqual({r["id"] for r in A[key]}, ids(evidence=side, **p))
+            self.assertEqual(A["critical_kev"], tot(evidence=side, severity="critical", kev=1))
         for r in d["insights"]:
             if r["key"] in ("kev", "critical"):
                 p = dict(kv.split("=") for kv in r["href"].split("?")[1].split("&"))
                 self.assertEqual(r["count"], c.get("/api/easm/explore/findings", params=dict(p, facets=0)).json()["total"])
+
+    def test_one_passive_kev_is_named_and_kept_apart(self):
+        """A known-exploited CVE only a database reports is named with its asset under passive, never under confirmed."""
+        c = db.get_conn()
+        c.execute("INSERT INTO hosts(ip,ip_num,up,hostname) VALUES ('192.0.2.42',1,1,'host.example.net')")
+        c.execute("""INSERT INTO vulns(ip,port,vuln_id,name,severity,status,kev,source)
+                     VALUES ('192.0.2.42',443,'CVE-2021-41773','Path traversal','critical','open',1,'internetdb')""")
+        c.commit()
+        A = self.get("/overview/insights")["attention"]
+        self.assertEqual(A["active"], {"kev": [], "critical": [], "critical_kev": 0})
+        self.assertEqual(A["passive"]["critical_kev"], 1)
+        r = A["passive"]["kev"][0]
+        self.assertEqual((r["vuln_id"], r["name"], r["ip"], r["port"], r["hostname"]),
+                         ("CVE-2021-41773", "Path traversal", "192.0.2.42", 443, "host.example.net"))
 
     # ------------------------------------------------------------------ what "new" means (easm/firstscan.py)
     def test_first_scan_of_a_host_is_not_new(self):

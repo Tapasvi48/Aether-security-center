@@ -86,18 +86,17 @@
     /* Rapid7-style tables: every cell stays on one line; long-text cells carry truncate/max-w at render (add .cell-wrap to opt out) */
     td { white-space: nowrap; }
     .cell-wrap, .cell-wrap td { white-space: normal; }
-    /* findings table: every column fits the card. Cells clip to an ellipsis by default; the Finding cell opts into
-       wrapping via .cell-wrap. No min-width, so the table never forces a horizontal scrollbar on a normal screen. */
+    /* findings table: every column fits the card. Every cell, the finding's name included, stays on one line and
+       clips to an ellipsis. No min-width, so the table never forces a horizontal scrollbar on a normal screen. */
     .vuln-table td { overflow: hidden; text-overflow: ellipsis; }
     /* below a very wide screen the list drops Exploit (the KEV mark repeats it), Tags and First seen, so the finding's
-       name shows in full beside CVSS and EPSS; "All columns" brings them back */
+       name has room beside CVSS and EPSS; "All columns" brings them back */
     .vuln-cols { display: none; }
     @media (max-width: 1679px) {
       .vuln-cols { display: inline-flex; }
-      .vuln-table:not(.all-cols) :is(th, td).vx, .vuln-table:not(.all-cols) col:is(:nth-child(7), :nth-child(8), :nth-child(11)) { display: none; }
+      .vuln-table:not(.all-cols) :is(th, td).vx, .vuln-table:not(.all-cols) col:is(:nth-child(6), :nth-child(7), :nth-child(10)) { display: none; }
       .vuln-table.all-cols { min-width: 1260px; }
     }
-    .vuln-table td.cell-wrap { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
     tbody tr { transition: background .12s; } tbody tr:hover { background: #f7f9fc; }
     .anim { animation: fade .32s var(--ease); } @keyframes fade { from { opacity: 0; transform: translateY(6px); } }
     .spin { animation: spin 1s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }

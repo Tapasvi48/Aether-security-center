@@ -347,6 +347,14 @@ function askText({ title, label, value = "", placeholder = "", verb = "Save", hi
 /* severity: pill with tinted fill + hairline, sentence case */
 const SEV = { critical: "bg-crit/10 text-crit border-crit/25", high: "bg-serious/10 text-serious border-serious/25", medium: "bg-warn/10 text-warn border-warn/25", low: "bg-info/10 text-info border-info/25", info: "bg-surface2 text-fg2 border-border", unknown: "bg-surface2 text-fg2 border-border" };
 const SEVC = { critical: "#dc2626", high: "#ea580c", medium: "#c77700", low: "#2563eb", info: "#77828f" };
+/* a finding in a table: its name on one line, cut with "…" (full name on hover, and in the panel the row opens), and its
+   CVE or check id as a small second line unless the name already says it. `o.id` replaces that line, `o.tail` follows it */
+const findingCell = (r, o = {}) => {
+  const id = String(r.vuln_id || ""), name = String(r.name || id), more = id && !name.toUpperCase().includes(id.toUpperCase());
+  const line2 = `${more ? o.id || `<span class="font-mono truncate min-w-0" title="${esc(id)}">${esc(id)}</span>` : ""}${o.tail || ""}`;
+  return `<div class="min-w-0"><div class="flex items-center min-w-0">${r.kev ? `<span class="shrink-0 inline-flex">${kev()}</span>` : ""}<span class="truncate min-w-0 text-[13px] leading-5 font-medium ${o.cls || ""}" title="${esc(name)}">${esc(name)}</span></div>
+    ${line2 ? `<div class="flex items-center gap-1.5 min-w-0 text-[11.5px] leading-4 text-muted">${line2}</div>` : ""}</div>`;
+};
 const badge = (sev) => `<span class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11.5px] font-medium capitalize leading-none ${SEV[sev] || SEV.info}">${esc(sev === "unknown" ? "info" : sev)}</span>`;
 const chip = (txt, cls = "") => `<span class="inline-flex items-center rounded-md bg-surface2 border border-border px-1.5 py-0.5 text-[11px] mr-1 mb-1 text-fg2 ${cls}">${esc(txt)}</span>`;
 const kev = () => `<span class="inline-flex items-center rounded-md bg-crit/12 text-crit border border-crit/30 px-1.5 py-0.5 text-[10px] font-semibold mr-1.5 leading-none" title="Known exploited (CISA KEV)">KEV</span>`;
@@ -1099,7 +1107,7 @@ async function openHost(ip) {
               <tbody>${list.map((v) => { const cve = /^CVE-/i.test(v.vuln_id || ""); const exploited = v.kev || (v.epss && v.epss >= 0.5);
                 return `<tr data-vuln-open="${v.id}" class="border-b border-border/50 last:border-0 hover:bg-surface2/40 cursor-pointer align-top">
                   <td class="pl-5 pr-2 py-3">${badge(v.severity)}</td>
-                  <td class="cell-wrap px-2 py-3"><div class="text-[13px] font-medium leading-snug">${esc(v.name)}${v.kev ? ` <span class="inline-block align-middle">${kev()}</span>` : ""}</div>${v.remediation ? `<div class="text-[11.5px] text-muted mt-0.5 leading-snug line-clamp-1" title="${esc(v.remediation)}">${esc(v.remediation)}</div>` : ""}</td>
+                  <td class="px-2 py-3">${findingCell(v)}</td>
                   <td class="px-2 py-3 whitespace-nowrap">${cve ? `<span class="font-mono text-[12px] font-medium">${esc(v.vuln_id.toUpperCase())}</span>` : `<span class="text-muted">—</span>`}</td>
                   <td class="px-2 py-3 tnum">${cvssText(v.cvss)}</td><td class="px-2 py-3 tnum">${epssText(v.epss)}</td>
                   <td class="px-2 py-3">${v.port ? chip(":" + v.port) : `<span class="text-muted">—</span>`}</td>
@@ -3506,10 +3514,10 @@ const VIEWS = {
         <button data-bulk="fixed" class="h-8 px-3 rounded-lg border border-good/30 bg-good/10 text-[12.5px] text-good hover:bg-good/20">Fixed</button>
         <button data-bulk="open" class="h-8 px-3 rounded-lg border border-border bg-surface text-[12.5px] text-fg2 hover:border-borderStrong">Reopen</button>
         <button id="v-bulk-clear" class="ml-auto h-8 px-2.5 text-[12.5px] text-muted hover:text-fg">Clear selection</button></div>
-      <div class="card overflow-hidden"><div class="overflow-x-auto"><table data-colkey="vulns-v5" data-native-filters="1" class="vuln-table w-full min-w-[940px] table-fixed text-[13px]"><thead><tr class="border-b border-border bg-[#fafbfc] text-left">
+      <div class="card overflow-hidden"><div class="overflow-x-auto"><table data-colkey="vulns-v6" data-native-filters="1" class="vuln-table w-full min-w-[940px] table-fixed text-[13px]"><thead><tr class="border-b border-border bg-[#fafbfc] text-left">
         <th style="width:36px" class="pl-4 pr-1 py-3"><input id="v-all" type="checkbox" class="size-4 accent-[#2b4bf2]"/></th>
-        ${th("Severity", "severity", "px-1.5", "width:86px")}${th("Finding", "name", "px-1.5")}${th("CVE", "cve", "px-1.5", "width:116px")}${th("CVSS", "cvss", "px-1.5", "width:66px")}${th("EPSS", "epss", "px-1.5", "width:66px")}
-        ${th("Exploit", "exploit", "vx px-1.5", "width:82px")}${th("Tags", "category", "vx px-1.5", "width:96px")}${th("Source", "source", "px-1.5", "width:80px")}${th("Asset", "asset", "px-1.5", "width:142px")}
+        ${th("Severity", "severity", "px-1.5", "width:86px")}${th("Finding", "name", "px-1.5")}${th("CVSS", "cvss", "px-1.5", "width:66px")}${th("EPSS", "epss", "px-1.5", "width:66px")}
+        ${th("Exploit", "exploit", "vx px-1.5", "width:82px")}${th("Tags", "category", "vx px-1.5", "width:96px")}${th("Source", "source", "px-1.5", "width:88px")}${th("Asset", "asset", "px-1.5", "width:156px")}
         ${th("First seen", "first", "vx px-1.5", "width:88px")}${th("Last seen", "last", "px-1.5", "width:94px")}${th("Status", "status", "pl-1.5 pr-3", "width:112px")}</tr></thead><tbody id="v-body"></tbody></table></div>
         <div id="v-pager" class="flex items-center justify-between gap-3 px-5 py-3 border-t border-border text-[12.5px] text-muted"></div></div></div>`;
     let timer, vFacets = {}, vSig = null, vLast = null, vReplace = false;
@@ -3556,7 +3564,7 @@ const VIEWS = {
     const refresh = async () => {
       const my = ++vSeq, o = vParams(), sig = EX.qs({ ...o, sort: "", dir: "" }), want = sig !== vSig;
       const qs = EX.qs({ ...vApi(o), page: F.page, size: 25, facets: want ? VFACETS.join(",") : "0" });
-      let d; try { d = await api("/explore/findings?" + qs); } catch (e) { if (!viewStale(v) && $("#v-body")) $("#v-body").innerHTML = emptyRow(13, `Could not load findings: ${e.message}`); return; }
+      let d; try { d = await api("/explore/findings?" + qs); } catch (e) { if (!viewStale(v) && $("#v-body")) $("#v-body").innerHTML = emptyRow(12, `Could not load findings: ${e.message}`); return; }
       if (my !== vSeq || viewStale(v) || !$("#v-body")) return;   // a newer filter, or the reader left the page mid-request
       if (want) { vFacets = d.facets || {}; vSig = sig; }
       vLast = d;
@@ -3592,22 +3600,19 @@ const VIEWS = {
         const tags = [r.category, ].filter(Boolean).map((t) => chip(t)).join("");
         const stCls = r.status === "open" ? "border-good/30 text-good bg-good/5" : r.status === "fixed" ? "border-border text-muted bg-surface" : "border-warn/30 text-warn bg-warn/5";
         const stNorm = r.status === "accepted" ? "in-progress" : (r.status || "open");
-        return `<tr class="border-b border-border/50 last:border-0 align-top">
-          <td class="pl-4 pr-1 py-3"><input type="checkbox" data-vck="${r.id}" class="size-4 accent-[#2b4bf2]"/></td>
+        return `<tr class="border-b border-border/50 last:border-0 h-[54px]">
+          <td class="pl-4 pr-1 py-2"><input type="checkbox" data-vck="${r.id}" class="size-4 accent-[#2b4bf2]"/></td>
           <td class="px-1.5 py-3">${badge(r.severity)}</td>
-          <td data-open="${r.id}" class="cell-wrap px-1.5 py-3 cursor-pointer group"><div class="text-[13px] font-medium leading-snug group-hover:text-accent transition-colors">${esc(r.name)}${r.kev ? ` <span class="inline-block align-middle">${kev()}</span>` : ""}</div>
-            <div class="text-[12px] text-muted mt-0.5 leading-snug line-clamp-1" title="${esc(r.remediation || "")}">${esc(r.remediation || (cve ? "" : r.vuln_id))}</div></td>
-          <td class="px-1.5 py-3 whitespace-nowrap">${cve
-            ? `<button data-cvef="${esc(r.vuln_id.toUpperCase())}" class="font-mono text-[12px] font-medium ${F.cveid === r.vuln_id.toUpperCase() ? "text-accent" : "text-fg"} hover:text-accent hover:underline" title="Show every asset with ${esc(r.vuln_id.toUpperCase())}">${esc(r.vuln_id.toUpperCase())}</button>`
-            : `<span class="text-muted" title="Configuration, weak-crypto and end-of-life checks have no CVE">—</span>`}</td>
-          <td class="px-1.5 py-3 tnum">${cvssText(r.cvss)}</td><td class="px-1.5 py-3 tnum">${epssText(r.epss)}</td>
-          <td class="vx px-1.5 py-3 whitespace-nowrap">${exploitCell}</td>
-          <td class="vx px-1.5 py-3"><div class="flex flex-wrap items-center gap-1">${tags}</div></td>
-          <td class="px-1.5 py-3"><div class="flex flex-wrap items-start gap-1.5">${srcCell(r)}</div></td>
-          <td class="px-1.5 py-3">${ipLink(r.ip, r.port ? `<span class="font-mono text-[12px] text-muted">:${r.port}</span>` : "")}<div class="text-[11.5px] text-muted mt-0.5 truncate" title="${esc(r.hostname || r.asn || "")}">${esc(r.hostname || r.asn || "")}</div></td>
-          <td class="vx px-1.5 py-3 text-fg2 tnum whitespace-nowrap">${dshort(r.first_seen)}</td><td class="px-1.5 py-3 text-fg2 tnum whitespace-nowrap">${dshort(r.last_seen)}</td>
-          <td class="pl-1.5 pr-3 py-3"><select data-vuln="${r.id}" class="h-7 w-full max-w-full rounded-lg border px-2 text-[12px] outline-none cursor-pointer ${stCls}">${[["open", "Open"], ["in-progress", "In Progress"], ["fixed", "Fixed"]].map(([s, l]) => `<option ${s === stNorm ? "selected" : ""} value="${s}">${l}</option>`).join("")}</select></td></tr>`; };
-      $("#v-body").innerHTML = d.rows.map(rowTr).join("") || emptyRow(13,
+          <td data-open="${r.id}" class="px-1.5 py-2 cursor-pointer group">${findingCell(r, { cls: "group-hover:text-accent transition-colors", id: cve
+            ? `<button data-cvef="${esc(r.vuln_id.toUpperCase())}" class="font-mono ${F.cveid === r.vuln_id.toUpperCase() ? "text-accent" : "text-fg2"} hover:text-accent hover:underline" title="Show every asset with ${esc(r.vuln_id.toUpperCase())}">${esc(r.vuln_id.toUpperCase())}</button>` : "" })}</td>
+          <td class="px-1.5 py-2 tnum">${cvssText(r.cvss)}</td><td class="px-1.5 py-2 tnum">${epssText(r.epss)}</td>
+          <td class="vx px-1.5 py-2 whitespace-nowrap">${exploitCell}</td>
+          <td class="vx px-1.5 py-2"><div class="flex items-center gap-1 overflow-hidden" title="${esc(r.category || "")}">${tags}</div></td>
+          <td class="px-1.5 py-2"><div class="flex items-center gap-1.5 overflow-hidden">${srcCell(r)}</div></td>
+          <td class="px-1.5 py-2">${ipLink(r.ip, r.port ? `<span class="font-mono text-[12px] text-muted">:${r.port}</span>` : "")}<div class="text-[11.5px] text-muted mt-0.5 truncate" title="${esc(r.hostname || r.asn || "")}">${esc(r.hostname || r.asn || "")}</div></td>
+          <td class="vx px-1.5 py-2 text-fg2 tnum whitespace-nowrap">${dshort(r.first_seen)}</td><td class="px-1.5 py-2 text-fg2 tnum whitespace-nowrap">${dshort(r.last_seen)}</td>
+          <td class="pl-1.5 pr-3 py-2"><select data-vuln="${r.id}" class="h-7 w-full max-w-full rounded-lg border px-2 text-[12px] outline-none cursor-pointer ${stCls}">${[["open", "Open"], ["in-progress", "In Progress"], ["fixed", "Fixed"]].map(([s, l]) => `<option ${s === stNorm ? "selected" : ""} value="${s}">${l}</option>`).join("")}</select></td></tr>`; };
+      $("#v-body").innerHTML = d.rows.map(rowTr).join("") || emptyRow(12,
         passiveElsewhere ? `No active findings match. ${fmt(es.passive)} passive finding${es.passive === 1 ? "" : "s"} are reported by third-party intelligence but not confirmed by our scans — choose Passive to review them.`
           : any ? "No findings match these filters." : "No findings yet.", any ? null : ["Run a scan", "#dashboard"]);
       $("#v-body").querySelectorAll("[data-cvef]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); F.cveid = F.cveid === b.dataset.cvef ? "" : b.dataset.cvef; F.page = 1; refresh(); });
