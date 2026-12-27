@@ -21,11 +21,22 @@ Certificates page so both count the same rows). It answers in a few tens of mill
   attention  the known-exploited and the critical open findings behind those counts, confirmed and passive apart: the
              worst few by name, and how many of the critical ones are also known-exploited.
   seeds      per seed: live hosts, open services, open findings (critical, high, KEV; passive beside them), last scan.
+  week       what is new in the last 7 days, each number equal to the list its link opens: new hosts and new / reopened
+             services (#changes, after the host's first scan), new confirmed findings and, apart, new passive claims
+             (#vulns?new=1&first_days=7), fixed findings.
+  exposure   live hosts with a confirmed critical finding or a high-risk service open (#qips?critical=1), with the parts
+             behind it; hosts whose only critical findings are passive claims are counted on their own, never as exposed.
+  top_assets the live hosts with the most confirmed critical / known-exploited / high findings: plain counts, sorted by
+             severity (no priority score), with their open services and passive claims beside them.
+  recent     the latest changes, first-scan sightings left out; a finding change says whether the finding is confirmed
+             or only a passive claim today.
+  coverage   seeds enabled / never scanned / not scanned for 7 days, scans ended in the last 7 days, last and running scans.
 
 Every finding number counts the ?evidence= kind of easm/vulnview.py: active (default) | passive | all; the trend's
 `now`, each seed and the response carry findings_active / findings_all beside it.
 """
 import json
+from datetime import timedelta
 
 from fastapi import APIRouter, Request
 
@@ -262,6 +273,133 @@ def _attention(c, limit=3):
     return out
 
 
+# ------------------------------------------------------------------ executive tiles: new this week, exposure, assets
+def _week(c, days=7):
+    """New in the last `days` days. Hosts and services are rows of the Changes page (what a host's first scan found is not
+    new: after_first_scan); findings are the Vulnerabilities page's own `new` rows first seen in the window, confirmed and
+    passive apart."""
+    cut = db.iso(db.now() - timedelta(days=days))
+    G = ui_exposure._CHANGE_GROUPS
+
+    def changes(kinds):
+        qm = ",".join("?" * len(kinds))
+        late, lp = after_first_scan(f"c.at>=? AND c.kind IN ({qm})", [cut, *kinds])
+        return _int(c.execute(f"SELECT COUNT(*) FROM changes c WHERE c.at>=? AND c.kind IN ({qm}) AND {late}",
+                              [cut, *kinds, *lp]).fetchone()[0])
+
+    def findings(kind):
+        r = c.execute(f"""SELECT COUNT(*), SUM(v.severity='critical'), SUM(v.severity='high'), SUM(v.kev=1)
+                          FROM vulns v LEFT JOIN hosts h ON h.ip=v.ip
+                          WHERE {vulnview.sql(kind, 'v')} AND v.first_seen>=? AND {firstscan.new_sql('v')}""", (cut,)).fetchone()
+        return {"total": _int(r[0]), "critical": _int(r[1]), "high": _int(r[2]), "kev": _int(r[3]),
+                "href": _q("vulns", new=1, first_days=days, evidence=kind, status=vulnview.OPEN_STATUS_PARAM)}
+
+    out = {"days": days}
+    for key, kinds in (("new_hosts", ("new_host",)), ("new_services", G["new_ports"]), ("fixed_findings", G["fixed_findings"])):
+        out[key] = {"n": changes(kinds), "href": _q("changes", days=days, kind="|".join(kinds), after_first=1)}
+    out["findings"] = findings("active")
+    out["findings_passive"] = findings("passive")
+    return out
+
+
+def _exposure(c):
+    """Live hosts and how many of them are exposed: a confirmed critical finding or a high-risk service open (risk >= 80),
+    the Hosts list's own `critical=1` filter. Passive claims never make a host exposed: hosts whose critical findings
+    are only claims are counted apart (passive_only)."""
+    act, pas = vulnview.sql("active", "v"), vulnview.sql("passive", "v")
+    r = c.execute(f"""SELECT COUNT(*) live,
+                             SUM(COALESCE(vv.crit,0)>0 OR COALESCE(pp.risky,0)>0) exposed,
+                             SUM(COALESCE(vv.crit,0)>0) critical, SUM(COALESCE(vv.kev,0)>0) kev,
+                             SUM(COALESCE(vv.high,0)>0) high, SUM(COALESCE(pp.risky,0)>0) risky,
+                             SUM(COALESCE(vv.n,0)>0) with_findings,
+                             SUM(COALESCE(vv.pcrit,0)>0 AND COALESCE(vv.crit,0)=0 AND COALESCE(pp.risky,0)=0) passive_only
+                      FROM hosts h
+                      LEFT JOIN (SELECT v.ip,
+                                        SUM(CASE WHEN {act} THEN 1 ELSE 0 END) n,
+                                        SUM(CASE WHEN {act} AND v.severity='critical' THEN 1 ELSE 0 END) crit,
+                                        SUM(CASE WHEN {act} AND v.severity='high' THEN 1 ELSE 0 END) high,
+                                        SUM(CASE WHEN {act} AND v.kev=1 THEN 1 ELSE 0 END) kev,
+                                        SUM(CASE WHEN {pas} AND v.severity='critical' THEN 1 ELSE 0 END) pcrit
+                                 FROM vulns v WHERE {vulnview.open_sql('v')} GROUP BY v.ip) vv ON vv.ip=h.ip
+                      LEFT JOIN (SELECT ip, COUNT(*) risky FROM ports WHERE state='open' AND risk>=80 GROUP BY ip) pp ON pp.ip=h.ip
+                      WHERE h.up=1""").fetchone()
+    keys = ("live", "exposed", "critical", "kev", "high", "risky", "with_findings", "passive_only")
+    out = {k: _int(r[i]) for i, k in enumerate(keys)}
+    out["href"] = _q("qips", critical=1)
+    return out
+
+
+def _top_assets(c, limit=6):
+    """Live hosts with confirmed open findings, most critical / known-exploited / high first: counts only, no score."""
+    act = vulnview.sql("active", "v")
+    rows = [dict(r) for r in c.execute(
+        f"""SELECT v.ip, h.hostname, COALESCE(NULLIF(h.org,''), NULLIF(h.asn_holder,''), '') network, h.target_id,
+                   COUNT(*) findings, SUM(v.severity='critical') critical, SUM(v.severity='high') high,
+                   SUM(v.severity='medium') medium, SUM(v.kev=1) kev
+            FROM vulns v JOIN hosts h ON h.ip=v.ip AND h.up=1 WHERE {act}
+            GROUP BY v.ip ORDER BY critical DESC, kev DESC, high DESC, findings DESC, h.ip_num, v.ip LIMIT ?""", (limit,))]
+    if not rows:
+        return []
+    ips = [r["ip"] for r in rows]
+    qm = ",".join("?" * len(ips))
+    svc = {r[0]: (r[1], r[2]) for r in c.execute(
+        f"SELECT ip, COUNT(*), SUM(risk>=80) FROM ports WHERE state='open' AND ip IN ({qm}) GROUP BY ip", ips)}
+    pas = dict(c.execute(f"SELECT v.ip, COUNT(*) FROM vulns v WHERE {vulnview.sql('passive', 'v')} AND v.ip IN ({qm}) GROUP BY v.ip",
+                         ips).fetchall())
+    for r in rows:
+        for k in ("findings", "critical", "high", "medium", "kev"):
+            r[k] = _int(r[k])
+        s = svc.get(r["ip"], (0, 0))
+        r.update(services=_int(s[0]), risky_services=_int(s[1]), passive=_int(pas.get(r["ip"])))
+    return rows
+
+
+_FINDING_CHANGES = ("new_vuln", "vuln_confirmed", "vuln_reopened", "vuln_fixed")
+
+
+def _recent(c, limit=8, window=400):
+    """The latest `limit` changes (newest first), the port / finding sightings of a host's first scan left out. Only the
+    newest `window` rows are looked at, so the call stays cheap on a long log. A finding change carries `evidence`:
+    active | passive for what the finding is today (a new_vuln row may come from a passive database)."""
+    ids = [r[0] for r in c.execute("SELECT id FROM changes ORDER BY id DESC LIMIT ?", (window,))]
+    if not ids:
+        return []
+    js = json.dumps(ids)
+    late, lp = after_first_scan("c.id IN (SELECT value FROM json_each(?))", [js])
+    rows = [dict(r) for r in c.execute(
+        f"""SELECT c.id, c.at, c.ip, c.port, c.kind, c.severity, c.detail, c.scan_id, h.hostname FROM changes c
+            LEFT JOIN hosts h ON h.ip=c.ip WHERE c.id IN (SELECT value FROM json_each(?)) AND {late}
+            ORDER BY c.at DESC, c.id DESC LIMIT ?""", [js, *lp, limit])]
+    known = {k: g for g, ks in ui_exposure._CHANGE_GROUPS.items() for k in ks}
+    known["vuln_confirmed"] = "new_findings"
+    for r in rows:
+        r["group"] = known.get(r["kind"], "other")
+        r["evidence"] = None
+        if r["kind"] in _FINDING_CHANGES and r["ip"]:
+            vid = str(r["detail"] or "").split(":", 1)[0].split(" ", 1)[0].strip()
+            v = c.execute("""SELECT source, confidence FROM vulns WHERE ip=? AND COALESCE(port,-1)=COALESCE(?,-1) AND vuln_id=?
+                             LIMIT 1""", (r["ip"], r["port"], vid)).fetchone() if vid else None
+            if v:
+                r["evidence"] = vulnview.row_kind(dict(v))
+    return rows
+
+
+def _coverage(c):
+    """How far discovery reaches: seeds (enabled, never scanned, not scanned for 7 days), scans ended in the last 7 days,
+    the last ended scan and the scans running now."""
+    cut = db.iso(db.now() - timedelta(days=7))
+    t = c.execute("""SELECT COUNT(*), SUM(enabled=1), SUM(enabled=1 AND COALESCE(last_scan_at,'')=''),
+                            SUM(enabled=1 AND COALESCE(last_scan_at,'')<>'' AND last_scan_at<?) FROM targets""", (cut,)).fetchone()
+    last = c.execute(f"""SELECT s.id, s.finished_at, s.status, t.label target_label FROM scans s LEFT JOIN targets t ON t.id=s.target_id
+                         WHERE {ui_exposure._ended('s.')} ORDER BY s.finished_at DESC, s.id DESC LIMIT 1""").fetchone()
+    return {
+        "seeds": _int(t[0]), "seeds_enabled": _int(t[1]), "seeds_never_scanned": _int(t[2]), "seeds_stale": _int(t[3]),
+        "scans_7d": _int(c.execute(f"SELECT COUNT(*) FROM scans WHERE {ui_exposure._ENDED} AND finished_at>=?", (cut,)).fetchone()[0]),
+        "running": _int(c.execute("SELECT COUNT(*) FROM scans WHERE status IN ('running','queued','pending')").fetchone()[0]),
+        "last_scan": dict(last) if last else None,
+    }
+
+
 def build(kind="active"):
     c = db.get_conn()
     insights, certs = _insights(c, kind)
@@ -277,6 +415,11 @@ def build(kind="active"):
         "since": _since(c),
         "inventory": _inventory(c, certs["total"]),
         "seeds": _seeds(c, kind),
+        "week": _week(c),
+        "exposure": _exposure(c),
+        "top_assets": _top_assets(c),
+        "recent": _recent(c),
+        "coverage": _coverage(c),
     }
 
 

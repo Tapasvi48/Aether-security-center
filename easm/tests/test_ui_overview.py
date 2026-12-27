@@ -146,6 +146,15 @@ class OverviewInsightsTests(unittest.TestCase):
         self.assertEqual(d["since"]["total"], 0)
         self.assertEqual(d["inventory"]["hosts"], 0)
         self.assertEqual(d["seeds"], [])
+        # the executive tiles: zeros and empty lists, never an error, on a new console
+        W = d["week"]
+        self.assertEqual((W["new_hosts"]["n"], W["new_services"]["n"], W["fixed_findings"]["n"], W["findings"]["total"],
+                          W["findings_passive"]["total"]), (0, 0, 0, 0, 0))
+        self.assertEqual(d["exposure"], {"live": 0, "exposed": 0, "critical": 0, "kev": 0, "high": 0, "risky": 0,
+                                         "with_findings": 0, "passive_only": 0, "href": "#qips?critical=1"})
+        self.assertEqual((d["top_assets"], d["recent"]), ([], []))
+        self.assertEqual(d["coverage"], {"seeds": 0, "seeds_enabled": 0, "seeds_never_scanned": 0, "seeds_stale": 0,
+                                         "scans_7d": 0, "running": 0, "last_scan": None})
 
     def test_insights_counts_and_links(self):
         _seed()
@@ -282,6 +291,110 @@ class OverviewInsightsTests(unittest.TestCase):
         self.assertEqual((r["vuln_id"], r["name"], r["ip"], r["port"], r["hostname"]),
                          ("CVE-2021-41773", "Path traversal", "192.0.2.42", 443, "host.example.net"))
 
+    # ------------------------------------------------------------------ executive tiles (week, exposure, assets, recent, coverage)
+    def test_exposure_counts_confirmed_only_and_matches_hosts_list(self):
+        _seed()
+        c = self.login()
+        hosts = lambda **p: c.get("/api/easm/explore/hosts", params=dict(p, facets=0)).json()["total"]   # noqa: E731
+        E = c.get("/api/easm/overview/insights").json()["exposure"]
+        # .1 and .2 carry confirmed criticals (.1's also KEV); .3 is live with nothing confirmed; .4 is down
+        self.assertEqual({k: E[k] for k in ("live", "exposed", "critical", "kev", "high", "risky", "with_findings", "passive_only")},
+                         {"live": 3, "exposed": 2, "critical": 2, "kev": 1, "high": 0, "risky": 0, "with_findings": 2, "passive_only": 0})
+        self.assertEqual(E["exposed"], hosts(critical=1))
+        self.assertEqual(E["live"], hosts())
+        # a critical claim only a database makes: never exposure, counted apart
+        x = db.get_conn().execute
+        x("""INSERT INTO vulns(ip,port,vuln_id,name,severity,status,kev,source,first_seen,last_seen)
+             VALUES ('10.0.0.3',80,'CVE-2021-41773','Path traversal','critical','open',1,'internetdb',?,?)""", (_ago(1), _ago(0)))
+        db.get_conn().commit()
+        E = c.get("/api/easm/overview/insights").json()["exposure"]
+        self.assertEqual((E["exposed"], E["critical"], E["kev"], E["passive_only"]), (2, 2, 1, 1))
+        self.assertEqual(E["exposed"], hosts(critical=1))
+        # a high-risk service open on .3 makes it exposed (and no longer passive-only)
+        x("INSERT INTO ports(ip,port,proto,service,state,source,risk,first_seen,last_seen) VALUES ('10.0.0.3',6379,'tcp','redis','open','nmap',90,?,?)",
+          (_ago(1), _ago(0)))
+        db.get_conn().commit()
+        E = c.get("/api/easm/overview/insights").json()["exposure"]
+        self.assertEqual((E["exposed"], E["risky"], E["passive_only"]), (3, 1, 0))
+        self.assertEqual(E["exposed"], hosts(critical=1))
+
+    def test_top_assets_are_confirmed_counts_without_a_score(self):
+        _seed()
+        x = db.get_conn().execute
+        x("""INSERT INTO vulns(ip,port,vuln_id,name,severity,status,kev,source,first_seen,last_seen)
+             VALUES ('10.0.0.2',443,'CVE-2019-0708','BlueKeep','critical','open',1,'internetdb',?,?)""", (_ago(1), _ago(0)))
+        x("""INSERT INTO vulns(ip,port,vuln_id,name,severity,status,kev,source,first_seen,last_seen)
+             VALUES ('10.0.0.3',80,'CVE-2021-41773','Path traversal','critical','open',1,'internetdb',?,?)""", (_ago(1), _ago(0)))
+        db.get_conn().commit()
+        c = self.login()
+        T = c.get("/api/easm/overview/insights").json()["top_assets"]
+        self.assertEqual([r["ip"] for r in T], ["10.0.0.1", "10.0.0.2"])      # .3 has only a passive claim: not listed
+        a, b = T
+        self.assertEqual((a["findings"], a["critical"], a["high"], a["kev"], a["services"], a["risky_services"], a["passive"]),
+                         (2, 2, 0, 2, 3, 0, 0))                                   # the telco roll-up row is not a finding
+        self.assertEqual((b["findings"], b["critical"], b["kev"], b["passive"]), (1, 1, 0, 1))   # passive beside, not in
+        self.assertNotIn("priority", a)
+        self.assertNotIn("risk", a)
+        tot = lambda **p: c.get("/api/easm/explore/findings", params=dict(p, status="open|in-progress", facets=0)).json()["total"]   # noqa: E731
+        for r in T:
+            self.assertEqual(r["findings"], tot(evidence="active", asset=r["ip"]))
+            self.assertEqual(r["critical"], tot(evidence="active", asset=r["ip"], severity="critical"))
+            self.assertEqual(r["passive"], tot(evidence="passive", asset=r["ip"]))
+
+    def test_week_numbers_equal_the_lists_they_link_to(self):
+        _seed()
+        x = db.get_conn().execute
+        # a confirmed and a passive finding that appeared after .1's first scan (scan #1, four days ago)
+        x("""INSERT INTO vulns(ip,port,vuln_id,name,severity,status,kev,source,first_seen,last_seen)
+             VALUES ('10.0.0.1',443,'CVE-2024-0001','n','high','open',0,'nuclei',?,?)""", (_ago(1), _ago(0)))
+        x("""INSERT INTO vulns(ip,port,vuln_id,name,severity,status,kev,source,first_seen,last_seen)
+             VALUES ('10.0.0.1',443,'CVE-2024-0002','n','critical','open',1,'internetdb',?,?)""", (_ago(1), _ago(0)))
+        db.get_conn().commit()
+        c = self.login()
+        W = c.get("/api/easm/overview/insights").json()["week"]
+        self.assertEqual(W["new_hosts"]["href"], "#changes?days=7&kind=new_host&after_first=1")
+        for key in ("new_hosts", "new_services", "fixed_findings"):
+            q = W[key]["href"].split("?", 1)[1]
+            self.assertEqual(W[key]["n"], c.get("/api/easm/changes?" + q).json()["total"], key)
+        self.assertEqual((W["new_hosts"]["n"], W["new_services"]["n"], W["fixed_findings"]["n"]), (1, 3, 1))
+        for key, ev in (("findings", "active"), ("findings_passive", "passive")):
+            f = W[key]
+            self.assertEqual(f["href"], f"#vulns?new=1&first_days=7&evidence={ev}&status=open|in-progress")
+            p = dict(kv.split("=") for kv in f["href"].split("?")[1].split("&"))
+            self.assertEqual(f["total"], c.get("/api/easm/explore/findings", params=dict(p, facets=0)).json()["total"], key)
+        self.assertGreaterEqual(W["findings"]["total"], 1)
+        self.assertEqual((W["findings_passive"]["total"], W["findings_passive"]["kev"]), (1, 1))    # never in the confirmed count
+        self.assertEqual(W["findings"]["kev"] + W["findings_passive"]["kev"],
+                         c.get("/api/easm/explore/findings", params={"new": 1, "first_days": 7, "evidence": "all", "kev": 1,
+                                                                     "status": "open|in-progress", "facets": 0}).json()["total"])
+
+    def test_recent_changes_say_confirmed_or_passive(self):
+        _seed()
+        x = db.get_conn().execute
+        x("""INSERT INTO vulns(ip,port,vuln_id,name,severity,status,kev,source,first_seen,last_seen)
+             VALUES ('10.0.0.2',443,'CVE-2019-0708','BlueKeep','critical','open',1,'internetdb',?,?)""", (_ago(0), _ago(0)))
+        x("INSERT INTO changes(at,ip,port,kind,severity,detail,scan_id) VALUES (?,'10.0.0.1',23,'new_vuln','critical','CVE-1: CVE-1 (critical) [KEV]',3)", (_ago(0, -0.1),))
+        x("INSERT INTO changes(at,ip,port,kind,severity,detail,scan_id) VALUES (?,'10.0.0.2',443,'new_vuln','critical','CVE-2019-0708: BlueKeep (critical)',3)", (_ago(0, -0.2),))
+        db.get_conn().commit()
+        R = self.get("/overview/insights")["recent"]
+        self.assertLessEqual(len(R), 8)
+        self.assertEqual([r["detail"] for r in R[:2]], ["CVE-2019-0708: BlueKeep (critical)", "CVE-1: CVE-1 (critical) [KEV]"])   # newest first
+        self.assertEqual((R[0]["evidence"], R[0]["group"]), ("passive", "new_findings"))
+        self.assertEqual(R[1]["evidence"], "active")
+        self.assertTrue(all(r["evidence"] is None for r in R if r["kind"] not in ("new_vuln", "vuln_confirmed", "vuln_reopened", "vuln_fixed")))
+        self.assertEqual(R, sorted(R, key=lambda r: (r["at"], r["id"]), reverse=True))
+
+    def test_coverage(self):
+        _seed()
+        db.get_conn().execute("UPDATE targets SET last_scan_at=? WHERE id=1", (_ago(0, 1),))
+        db.get_conn().execute("INSERT INTO targets(id,label,kind,value,enabled,last_scan_at) VALUES (3,'Old','domain','old.example',1,?)", (_ago(30),))
+        db.get_conn().execute("INSERT INTO targets(id,label,kind,value,enabled) VALUES (4,'Off','domain','off.example',0)")
+        db.get_conn().commit()
+        C = self.get("/overview/insights")["coverage"]
+        self.assertEqual((C["seeds"], C["seeds_enabled"], C["seeds_never_scanned"], C["seeds_stale"]), (4, 3, 1, 1))
+        self.assertEqual((C["scans_7d"], C["running"]), (3, 1))                 # the running #4 has not ended
+        self.assertEqual((C["last_scan"]["id"], C["last_scan"]["target_label"]), (3, "Core"))
+
     # ------------------------------------------------------------------ what "new" means (easm/firstscan.py)
     def test_first_scan_of_a_host_is_not_new(self):
         c, x = db.get_conn(), db.get_conn().execute
@@ -306,6 +419,9 @@ class OverviewInsightsTests(unittest.TestCase):
         get = lambda p: cl.get("/api/easm" + p).json()   # noqa: E731
         G = get("/overview/insights")["since"]
         self.assertEqual((G["groups"]["new_ports"]["n"], G["groups"]["new_findings"]["n"], G["total"]), (0, 0, 0))
+        ins = get("/overview/insights")
+        self.assertEqual(ins["recent"], [])                                       # every row so far is a first-scan sighting
+        self.assertEqual((ins["week"]["new_services"]["n"], ins["week"]["findings"]["total"]), (0, 0))
         self.assertEqual(get("/dashboards/tabs/summary")["kpis"]["new_services"], 0)
         self.assertEqual(get("/dashboards/tabs/summary")["kpis"]["new_ips_30d"], 0)
         self.assertEqual(get("/dashboards/tabs/changes")["kpis"]["ports_new"], 0)
