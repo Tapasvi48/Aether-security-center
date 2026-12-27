@@ -124,6 +124,7 @@ class FirstScan(unittest.TestCase):
         self.scan(9, 7, target=2)                    # another seed
         self.scan(9, 7, ips=["198.18.0.99"])         # one other address of this seed
         self.scan(9, 7, kind="engine-retry", ips=[self.IP])
+        self.scan(9, 7, kind="passive")
         self.scan(6, 1)
         self.host(10)
         self.port(80, 10), self.port(443, 3)

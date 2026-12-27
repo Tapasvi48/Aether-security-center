@@ -323,6 +323,7 @@ def _thresholds(c):
     # scan at the earliest (the rule of easm/firstscan.py, per seed)
     done = {}
     for tid, end in c.execute("""SELECT t.id, MIN(s.finished_at) FROM targets t JOIN scans s ON s.status='ok'
+                                 AND COALESCE(s.kind,'') NOT IN ('engine-retry','nessus','openvas','deep','passive')
                                  AND (s.target_id=t.id OR (s.target_id IS NULL AND (COALESCE(s.target_ids,'') IN ('','[]')
                                       OR EXISTS (SELECT 1 FROM json_each(s.target_ids) j WHERE j.value=t.id))))
                                  GROUP BY t.id"""):
