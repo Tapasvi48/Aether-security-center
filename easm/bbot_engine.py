@@ -6,7 +6,8 @@ EMAIL_ADDRESS, ASN, STORAGE_BUCKET, ...). Aether runs it as a subprocess with `-
 own tables.
 
 Rules this module keeps:
-  * Off by default; one on / off switch per scan profile. When on, it runs inside the passive / recon phase.
+  * Off by default; one on / off switch per scan profile, plus its time limit. When on, it runs beside every other
+    stage of the scan (nothing waits for it until the scan's last step) and stores what it has every 30 seconds.
   * No callbacks: it starts only from an install whose interactsh client and every module using it were deleted
     (egress.clean_bbot at image build; checked again before every start by egress.guard_argv).
   * Domain seeds only. On an address it re-checks what the active engines already measured (see `eligible`).
@@ -26,15 +27,17 @@ Rules this module keeps:
 """
 import ipaddress
 import json
+import logging
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from urllib.parse import urlsplit
 
-from . import db, egress, evidence
+from . import db, egress, evidence, procutil
 
 PINNED_VERSION = "3.0.2"           # the version the Dockerfile installs and the module list in evidence.py is from
 DEFAULT_PRESET = "subdomain-enum"
@@ -51,10 +54,13 @@ FREE_PASSIVE_MODULES = (
     "google_playstore", "bucket_file_enum",                    # mobile apps, files in open buckets
     "emailformat", "pgp", "skymem", "social",                  # people: e-mail addresses, social profiles
 )
-# BBOT event types that already land in an Aether table (sub-domains, hosts, ports, web, findings, identities).
-# The Recon intelligence page leaves them out: it shows only what Aether's own pipeline has no place for.
+# modules whose out-of-scope names are the point: other domains of the same organisation (same Microsoft tenant, same
+# registrant). Kept in bbot_events as SISTER_DOMAIN for a person to read; never an asset and never scanned.
+SISTER_MODULES = ("azure_tenant", "viewdns")
+# BBOT event types that already land on another inventory page (sub-domains, hosts, ports, web, findings). The Recon
+# intelligence page leaves them out. E-mail addresses are on Identities too, but belong with the people found here.
 MAPPED_TYPES = ("DNS_NAME", "IP_ADDRESS", "OPEN_TCP_PORT", "PROTOCOL", "URL", "URL_UNVERIFIED", "HTTP_RESPONSE",
-                "TECHNOLOGY", "FINDING", "VULNERABILITY", "EMAIL_ADDRESS", "ASN", "DNS_NAME_UNRESOLVED", "IP_RANGE")
+                "TECHNOLOGY", "FINDING", "VULNERABILITY", "ASN", "DNS_NAME_UNRESOLVED", "IP_RANGE")
 FREE_ACTIVE_MODULES = (
     "http", "sslcert",                                         # the web/cert layer the checks below build on
     "baddns", "baddns_direct", "baddns_zone",                  # takeover via NS / MX / CNAME, zone transfer
@@ -67,7 +73,7 @@ FREE_ACTIVE_MODULES = (
 )
 
 # A BBOT module earns its place only when another enabled engine does not already do its job. Each entry is the
-# module, the engine that covers it, and a predicate on the settings dict — measured on airtel.com, `crt_db` alone
+# module, the engine that covers it, and a predicate on the settings dict — measured on a large domain.com, `crt_db` alone
 # ran 170 s+ for certificate names that subfinder and the crt.sh passive source had already stored.
 def _flag(s, key):
     return str(s.get(key) or "1") == "1"
@@ -91,12 +97,11 @@ DUPLICATE_OF = {
     "baddns_zone": ("Aether's takeover check", lambda s: _flag(s, "takeover_enabled")),
 }
 
-DEFAULT_TIMEOUT = 180             # seconds per seed. Measured on airtel.com with BBOT 3.0.2, the 17-module profile,
-                                  # passive: the modules that genuinely add something answered in 82-104 s alone,
-                                  # while the certificate mirrors `DUPLICATE_OF` now drops (crt_db, myssl) and two DNS
-                                  # sources (subdomaincenter, dnscaa) were still running at 170 s, and the full profile
-                                  # had not finished at 420 s. The budget therefore cuts the tail, and because BBOT's
-                                  # json module writes each event as it is found the cut keeps everything already found.
+DEFAULT_TIMEOUT = 900             # seconds per seed. BBOT is recursive and has no natural end on a big domain: at 180 s it
+                                  # was still finding things. No other stage waits for it, and its json module writes
+                                  # each event as it is found, so a run that is cut keeps everything found so far.
+TIMEOUT_MIN, TIMEOUT_MAX = 10, 3600
+PARTIAL_SECONDS = 30              # how often a running BBOT's results are stored
 MAX_CVES_PER_FINDING = 200
 # preset / module names go to argv as separate items, but BBOT's -p also accepts a YAML *path*: only bare names
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -110,6 +115,10 @@ CREATE TABLE IF NOT EXISTS bbot_events (
   target_id INTEGER, type TEXT, data TEXT, host TEXT, module TEXT, evidence TEXT, tags TEXT, detail TEXT,
   scan_id INTEGER, first_seen TEXT, last_seen TEXT, PRIMARY KEY (target_id, type, data));
 CREATE INDEX IF NOT EXISTS ix_bbot_events_type ON bbot_events(type);
+CREATE TABLE IF NOT EXISTS bbot_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, scan_id INTEGER, target_id INTEGER, seed TEXT, status TEXT, limit_s INTEGER,
+  found INTEGER DEFAULT 0, note TEXT DEFAULT '', started_at TEXT, finished_at TEXT);
+CREATE INDEX IF NOT EXISTS ix_bbot_runs_target ON bbot_runs(target_id, id);
 """
 
 
@@ -163,8 +172,24 @@ def _names(value, default=""):
 
 
 def safe_settings(s):
-    """The one way BBOT runs: the free passive modules. Older preset / active / extra-module settings are ignored."""
-    return {**(s or {}), "bbot_preset": CURATED_PROFILE, "bbot_active": "0", "bbot_modules": "", "bbot_exclude_modules": ""}
+    """The one way BBOT runs: the free passive modules. Older preset / active / extra-module settings are ignored;
+    the time limit is the only setting that passes."""
+    return {**(s or {}), "bbot_preset": CURATED_PROFILE, "bbot_active": "0", "bbot_modules": "", "bbot_exclude_modules": "",
+            "bbot_timeout": str(limit_seconds(s))}
+
+
+def limit_seconds(s):
+    """The time limit of one BBOT run, kept inside TIMEOUT_MIN..TIMEOUT_MAX whatever a setting or a profile holds."""
+    try:
+        n = int(float((s or {}).get("bbot_timeout") or DEFAULT_TIMEOUT))
+    except (TypeError, ValueError):
+        n = DEFAULT_TIMEOUT
+    return max(TIMEOUT_MIN, min(TIMEOUT_MAX, n))
+
+
+def limit_text(seconds):
+    """900 -> "15 min", 90 -> "90 s"."""
+    return f"{seconds // 60} min" if seconds >= 60 and seconds % 60 == 0 else f"{seconds} s"
 
 
 def eligible(target):
@@ -342,9 +367,9 @@ def parse_events(lines):
             if ip and ip not in cur:
                 cur.append(ip)
 
-    def keep(e, token, host="", data=None, detail=None):
+    def keep(e, token, host="", data=None, detail=None, etype=None):
         d = data if data is not None else (e.get("data") if isinstance(e.get("data"), str) else json.dumps(e.get("data_json") or {}, sort_keys=True))
-        res["events"].append({"type": e.get("type"), "data": str(d)[:1000], "host": host, "module": e.get("module") or "",
+        res["events"].append({"type": etype or e.get("type"), "data": str(d)[:1000], "host": host, "module": e.get("module") or "",
                               "evidence": evidence.classify(token), "tags": ",".join(e.get("tags") or [])[:500],
                               "detail": json.dumps(detail or {}, default=str)[:4000]})
 
@@ -370,6 +395,12 @@ def parse_events(lines):
                 rec["asn_holder"] = (m.group(3) or "") if m else ""
             res["counts"][et] = res["counts"].get(et, 0) + 1
             keep(e, token, ip or "", data=f"AS{asn}", detail={"ip": ip, "holder": (m.group(3) if m else "")})
+            continue
+        if et == "DNS_NAME" and dist and mod in SISTER_MODULES and "affiliate" in (e.get("tags") or []):
+            name = str(e.get("data") or host).strip().lower().rstrip(".")
+            if _HOST_RE.match(name):
+                res["counts"]["SISTER_DOMAIN"] = res["counts"].get("SISTER_DOMAIN", 0) + 1
+                keep(e, token, name, data=name, etype="SISTER_DOMAIN")
             continue
         if dist is None or int(dist) > 0:
             res["out_of_scope"] += 1
@@ -576,19 +607,32 @@ def to_records(parsed, in_seed, excluded=lambda ip: False):
 
 
 # ------------------------------------------------------------------ storage of what has no pipeline record
+def found_count(parsed):
+    """How many different things a run found (the rows it leaves in bbot_events, however often it reported each)."""
+    return len({(ev["type"], ev["data"]) for ev in parsed["events"]})
+
+
 def store_events(target_id, scan_id, parsed):
     c = db.get_conn()
     ensure_schema(c)
     t = db.iso()
-    for ev in parsed["events"]:
-        c.execute("""INSERT INTO bbot_events(target_id, type, data, host, module, evidence, tags, detail, scan_id, first_seen, last_seen)
-                     VALUES (?,?,?,?,?,?,?,?,?,?,?)
-                     ON CONFLICT(target_id, type, data) DO UPDATE SET module=excluded.module, evidence=excluded.evidence,
-                       tags=excluded.tags, detail=excluded.detail, scan_id=excluded.scan_id, last_seen=excluded.last_seen""",
-                  (target_id, ev["type"], ev["data"], ev["host"], ev["module"], ev["evidence"], ev["tags"], ev["detail"],
-                   scan_id, t, t))
+    own = not c.in_transaction   # one write transaction: a running BBOT is stored again every 30 s beside the scan
+    if own:
+        c.execute("BEGIN IMMEDIATE")
+    try:
+        for ev in parsed["events"]:
+            c.execute("""INSERT INTO bbot_events(target_id, type, data, host, module, evidence, tags, detail, scan_id, first_seen, last_seen)
+                         VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                         ON CONFLICT(target_id, type, data) DO UPDATE SET module=excluded.module, evidence=excluded.evidence,
+                           tags=excluded.tags, detail=excluded.detail, scan_id=excluded.scan_id, last_seen=excluded.last_seen""",
+                      (target_id, ev["type"], ev["data"], ev["host"], ev["module"], ev["evidence"], ev["tags"], ev["detail"],
+                       scan_id, t, t))
+    except BaseException:
+        if own and c.in_transaction:
+            c.execute("ROLLBACK")   # never keep the write lock after a failure
+        raise
     c.commit()
-    return len(parsed["events"])
+    return found_count(parsed)
 
 
 def store_identities(target_id, scan_id, emails):
@@ -618,49 +662,131 @@ def store_asn(parsed, in_seed):
 
 
 # ------------------------------------------------------------------ run one seed
-def run_seed(seed, settings, allow_active, black=(), runner=None, cancel_event=None, timeout=None):
-    """Run BBOT on one seed. Returns (parsed, error_or_empty, budget_seconds, argv)."""
-    timeout = int(timeout or settings.get("bbot_timeout") or DEFAULT_TIMEOUT)
+def _read_lines(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read().splitlines()
+    except OSError:
+        return []
+
+
+class _Partial(threading.Thread):
+    """Hands what a running BBOT has written so far to `store(parsed)` every `every` seconds."""
+
+    def __init__(self, path, store, every, cancel_event=None):
+        super().__init__(daemon=True, name="bbot-partial")
+        self.path, self.store, self.every, self.cancel, self.done = path, store, every, cancel_event, threading.Event()
+
+    def run(self):
+        size, wait = 0, self.every
+        while not self.done.wait(wait):
+            if self.cancel is not None and self.cancel.is_set():
+                return   # a cancelled scan (or a deleted seed) gets no more rows
+            t0 = time.monotonic()
+            try:
+                now = os.path.getsize(self.path)
+                if now != size:
+                    self.store(parse_events(_read_lines(self.path)))
+                    size = now
+            except OSError:
+                pass   # nothing written yet
+            except Exception as e:  # noqa: BLE001 - the final store writes everything again
+                logging.getLogger("easm.bbot").warning("storing BBOT results while it runs failed: %s", e)
+            wait = max(self.every, 10 * (time.monotonic() - t0))   # a very large output is not re-read back to back
+
+    def stop(self):
+        self.done.set()
+        if self.is_alive():
+            self.join()
+
+
+def run_seed(seed, settings, allow_active, black=(), runner=None, cancel_event=None, timeout=None, on_partial=None,
+             every=None):
+    """Run BBOT on one seed. Returns (parsed, error_or_empty, budget_seconds, argv). `on_partial(parsed)` gets
+    everything found so far every `every` seconds while it runs."""
+    timeout = int(timeout or limit_seconds(settings))
     out_dir = tempfile.mkdtemp(prefix="aether-bbot-")
     name = "aether_" + re.sub(r"[^a-z0-9]+", "_", seed.lower())[:40] + "_" + str(int(time.time()))
-    cmd = build_cmd(seed, settings, allow_active, out_dir, name, black)
-    err = ""
-    budget = 0
-    stdout = ""
-    try:
-        if runner is not None:
-            proc = runner(cmd, timeout, cancel_event)
-        else:
-            proc = subprocess.run(egress.guard_argv(cmd), capture_output=True, text=True, timeout=timeout)
-        stdout = proc.stdout or ""
-        if proc.returncode != 0:
-            tail = re.sub(r"\x1b\[[0-9;]*m", "", proc.stderr or "").strip().splitlines()[-3:]
-            err = f"bbot exited {proc.returncode}: {' | '.join(tail)[:300]}"
-    except subprocess.TimeoutExpired:
-        budget = timeout
-        err = f"bbot timed out after {timeout}s (partial results kept)"
-    # the json output module writes as it goes, so a timed-out run still yields what it found
-    lines = stdout.splitlines()
     fpath = os.path.join(out_dir, name, "output.json")
-    if os.path.isfile(fpath):
-        with open(fpath, encoding="utf-8", errors="replace") as fh:
-            file_lines = fh.read().splitlines()
+    partial = None
+    err, budget, stdout, stderr = "", 0, "", ""
+    try:
+        cmd = build_cmd(seed, settings, allow_active, out_dir, name, black)
+        if on_partial is not None:
+            partial = _Partial(fpath, on_partial, every or PARTIAL_SECONDS, cancel_event)
+            partial.start()
+        try:
+            proc = runner(cmd, timeout, cancel_event) if runner else procutil.run_bounded(cmd, timeout, cancel_event=cancel_event)
+            stdout, stderr = proc.stdout or "", proc.stderr or ""
+            if proc.returncode != 0:
+                tail = re.sub(r"\x1b\[[0-9;]*m", "", stderr).strip().splitlines()[-3:]
+                err = f"bbot exited {proc.returncode}: {' | '.join(tail)[:300]}"
+        except subprocess.TimeoutExpired as e:
+            budget = timeout
+            err = f"bbot reached its {limit_text(timeout)} limit"
+            stdout = e.output if isinstance(e.output, str) else ""
+        finally:
+            if partial is not None:
+                partial.stop()
+        # the json output module writes as it goes, so a run stopped at its limit still yields what it found
+        lines = stdout.splitlines()
+        file_lines = _read_lines(fpath)
         if len(file_lines) > len(lines):
             lines = file_lines
-    elif not err:
-        # it leaves with exit code 0 when it rejects its arguments: no output file means it never scanned
-        said = re.sub(r"\x1b\[[0-9;]*m", "", proc.stderr or "")
-        why = next((ln.strip() for ln in said.splitlines() if ln.startswith("[ERR")), "")
-        if why or not any(ln.lstrip().startswith("{") for ln in lines):
-            err = f"bbot did not run: {why or 'it wrote no output'}"[:300]
-    shutil.rmtree(out_dir, ignore_errors=True)
-    return parse_events(lines), err, budget, cmd
+        if not os.path.isfile(fpath) and not err:
+            # it leaves with exit code 0 when it rejects its arguments: no output file means it never scanned
+            said = re.sub(r"\x1b\[[0-9;]*m", "", stderr)
+            why = next((ln.strip() for ln in said.splitlines() if ln.startswith("[ERR")), "")
+            if why or not any(ln.lstrip().startswith("{") for ln in lines):
+                err = f"bbot did not run: {why or 'it wrote no output'}"[:300]
+        return parse_events(lines), err, budget, cmd
+    finally:
+        shutil.rmtree(out_dir, ignore_errors=True)
+
+
+def _run_start(scan_id, tid, seed, limit_s):
+    c = db.get_conn()
+    rid = c.execute("INSERT INTO bbot_runs(scan_id, target_id, seed, status, limit_s, started_at) VALUES (?,?,?,'running',?,?)",
+                    (scan_id, tid, seed, limit_s, db.iso())).lastrowid
+    c.commit()
+    return rid
+
+
+def _run_end(rid, status, found=None, note=""):
+    c = db.get_conn()
+    c.execute("UPDATE bbot_runs SET status=?, found=COALESCE(?, found), note=?, finished_at=? WHERE id=?",
+              (status, found, str(note)[:300], db.iso(), rid))
+    c.commit()
+
+
+def _known_ips(tid, hosts):
+    """{host: [ips]} already stored: BBOT often reports a name without its addresses, which must not blank them."""
+    out = {}
+    for i in range(0, len(hosts), 500):
+        ch = hosts[i:i + 500]
+        for r in db.rows(f"SELECT host, ips FROM subdomains WHERE target_id=? AND host IN ({','.join('?' * len(ch))})", [tid] + ch):
+            out[r["host"]] = [x for x in str(r["ips"] or "").split(",") if x]
+    return out
+
+
+def _store_names(tid, seed, scan_id, parsed, store_subdomains, store_dns):
+    """Sub-domains and DNS records (intelligence for the seed). An upsert, so storing the same run again adds nothing."""
+    found = [{"host": h, "ips": sd["ips"], "source": "bbot"} for h, sd in parsed["subdomains"].items() if h != seed]
+    bare = [f["host"] for f in found if not f["ips"]]
+    known = _known_ips(tid, bare) if bare else {}
+    for f in found:
+        f["ips"] = f["ips"] or known.get(f["host"], [])
+    if found:
+        store_subdomains(tid, found, scan_id)
+    if store_dns and parsed["dns"]:
+        store_dns(tid, parsed["dns"])
+    return len(found)
 
 
 def pipeline_step(by_target, settings, excl, scan_id, tgt_of, merge_into, apply_ip, store_subdomains,
                   store_dns=None, phase=lambda m: None, runner=None, cancel_event=None, checkpoint=lambda: None):
     """The scanner's hook: run BBOT for each eligible seed and land its events.
-    Returns (notes, ran_tokens, errors): `errors` are failed / timed-out runs, which make the scan DEGRADED."""
+    Returns (notes, ran_tokens, errors): `errors` are failed runs, which make the scan DEGRADED."""
     notes, ran, errors = [], set(), []
     path = exe()
     if not path:
@@ -684,11 +810,28 @@ def pipeline_step(by_target, settings, excl, scan_id, tgt_of, merge_into, apply_
             notes.append(f"BBOT skipped {seed}: every curated module is already covered by another engine")
             continue
         phase(f"bbot · {seed} · {'active+passive' if allow_active else 'passive'}")
-        parsed, err, budget, _cmd = run_seed(seed, settings, allow_active, black, runner=runner, cancel_event=cancel_event)
+        rid = _run_start(scan_id, tid, seed, limit_seconds(settings))
+
+        def partial(parsed, _tid=tid, _seed=seed, _rid=rid):
+            n = store_events(_tid, scan_id, parsed)
+            store_identities(_tid, scan_id, parsed["emails"])
+            _store_names(_tid, _seed, scan_id, parsed, store_subdomains, store_dns)
+            c = db.get_conn()
+            c.execute("UPDATE bbot_runs SET found=? WHERE id=?", (n, _rid))
+            c.commit()
+
+        try:
+            parsed, err, budget, _cmd = run_seed(seed, settings, allow_active, black, runner=runner,
+                                                 cancel_event=cancel_event, on_partial=partial)
+        except BaseException as e:   # a cancelled scan: what was stored while it ran stays
+            stopped = cancel_event is not None and cancel_event.is_set()
+            _run_end(rid, "stopped" if stopped else "failed", note="" if stopped else str(e))
+            raise
+        n_found = found_count(parsed)
         if err and budget:
-            # hitting the operator's own budget is not an engine failing: BBOT's json module writes each event as it is
-            # found, so the run is a partial success, and a slow source must not make every scan read as DEGRADED
-            notes.append(f"BBOT {seed}: stopped at the {budget}s budget with what it had already found")
+            # reaching the time limit is not a failure: BBOT writes each result as it is found, so the run is a
+            # partial success, and one slow source must not make every scan read as DEGRADED
+            notes.append(f"BBOT reached its {limit_text(budget)} limit on {seed}; kept {n_found} result{'' if n_found == 1 else 's'}")
             ran.add("bbot")
             if allow_active:
                 ran |= {"bbot_active"}
@@ -707,28 +850,81 @@ def pipeline_step(by_target, settings, excl, scan_id, tgt_of, merge_into, apply_
 
         def in_seed(ip, _tid=tid):
             return tgt_of(ip) == _tid
-        # sub-domains + DNS records (intelligence for the seed, as the existing recon stage stores them)
-        found = [{"host": h, "ips": sd["ips"], "source": "bbot"} for h, sd in parsed["subdomains"].items()
-                 if h != seed]
-        if found:
-            store_subdomains(tid, found, scan_id)
-        if store_dns and parsed["dns"]:
-            store_dns(tid, parsed["dns"])
+        totals["subdomains"] += _store_names(tid, seed, scan_id, parsed, store_subdomains, store_dns)
         recs, skipped = to_records(parsed, in_seed, excluded=excl.excluded if excl is not None else (lambda ip: False))
         for ip, r in recs.items():
             merge_into(ip, r)
             apply_ip(ip, partial=True)
         store_asn(parsed, in_seed)
-        totals["subdomains"] += len(found)
         totals["ports"] += sum(len(r["ports"]) for r in recs.values())
         totals["vulns"] += sum(len(r["vulns"]) for r in recs.values())
         totals["web"] += sum(len(r["web"]) for r in recs.values())
         totals["emails"] += store_identities(tid, scan_id, parsed["emails"])
         totals["events"] += store_events(tid, scan_id, parsed)
         totals["skipped"] += len(skipped)
+        _run_end(rid, "limit" if budget else "failed" if err else "done", n_found, "" if budget else err)
     notes.append("BBOT: " + ", ".join(f"{v} {k}" for k, v in totals.items() if v) if any(totals.values())
                  else "BBOT: no in-scope events")
     if dropped:
         notes.append("BBOT modules not run, already covered: " +
                      ", ".join(f"{m} ({dropped[m]})" for m in sorted(dropped)))
     return notes, ran, errors
+
+
+# ------------------------------------------------------------------ why the Recon / Identities pages show what they show
+_INSTALLED = {"at": 0.0, "ok": False}
+
+
+def _installed():
+    if time.monotonic() - _INSTALLED["at"] > 60 or not _INSTALLED["at"]:   # exe() reads the whole package
+        _INSTALLED.update(at=time.monotonic(), ok=bool(exe()))
+    return _INSTALLED["ok"]
+
+
+def page_state():
+    """The facts behind an empty (or still filling) Recon intelligence / Identities page, read from the seeds, the
+    profiles, bbot_runs and the scans. `code` is the one reason Recon intelligence gives:
+    no_seed | only_ip | running | off | remote | not_installed | failed | not_run | nothing | found."""
+    from . import policy, scanner   # lazy: both import this package's db layer first
+    ensure_schema()
+    seeds = db.rows("SELECT id, label, value, scan_profile FROM targets WHERE enabled=1")
+    domains = [t for t in seeds if eligible(t)[0]]
+    on, prof = False, None
+    cadences = ["ondemand"] + (["weekly"] if db.get_settings().get("weekly_scan_enabled") == "1" else [])
+    steps = {}
+    for cad in cadences:
+        for p in policy.run_plan(domains, "seed", cadence=cad):
+            key = (cad, p["profile"] if p["profile_source"] == "seed" else None)
+            if key not in steps:
+                steps[key] = policy.for_run(*key)
+                if prof is None:
+                    # a built-in key only describes steps set before profiles existed: Scan Policies has no such tile
+                    saved = p["profile"] not in policy.PROFILES and bool(policy.get_profile(p["profile"]))
+                    prof = {"key": p["profile"] if saved else "", "name": p["profile_name"] if saved else ""}
+            on = on or bool(steps[key].get("bbot"))
+    live = db.one("""SELECT r.seed, r.started_at, r.found, r.limit_s FROM bbot_runs r JOIN scans s ON s.id=r.scan_id
+                     WHERE r.status='running' AND s.status='running' ORDER BY r.id DESC LIMIT 1""")
+    last = db.one("SELECT seed, status, limit_s, found, note, started_at, finished_at FROM bbot_runs WHERE status<>'running' ORDER BY id DESC LIMIT 1")
+    scan = db.one("SELECT started_at, scope FROM scans WHERE status='running' ORDER BY id DESC LIMIT 1")
+    done = db.one("SELECT finished_at, scope FROM scans WHERE status='ok' ORDER BY id DESC LIMIT 1")
+    remote = scanner.remote_only()
+    if live:
+        code = "running"
+    elif not seeds:
+        code = "no_seed"
+    elif not domains:
+        code = "only_ip"
+    elif not on:
+        code = "off"
+    elif remote:
+        code = "remote"
+    elif not _installed():
+        code = "not_installed"
+    elif not last or last["status"] == "stopped":
+        code = "not_run"
+    elif last["status"] == "failed":
+        code = "failed"
+    else:
+        code = "found" if last["found"] else "nothing"
+    return {"code": code, "seeds": len(seeds), "domains": len(domains), "domain": domains[0]["value"] if domains else "",
+            "bbot_on": on, "profile": prof or {"key": "", "name": ""}, "run": live, "last_run": last, "scan": scan, "last_scan": done}

@@ -470,33 +470,48 @@
   }
 
   /* ---------------------------------------------------------------- 2.4 Identities — only what reconnaissance actually collected (no directory / AD / agent source) ---------------------------------------------------------------- */
-  const R7_PRIV_LOCAL = ["root", "admin", "administrator", "postmaster", "webmaster", "hostmaster", "abuse", "sysadmin", "devops", "security"];
-
+  const r7identityRow = (r) => ({ name: r.name, type: r.type || "Person", src: r.source || "—", srcs: r.sources || [r.source || "—"],
+    scope: r.target || "", scopes: r.targets || [], dom: r.domain || "", ev: r.evidence || [],
+    ip: r.ip || "", adm: !!r.privileged, first: r.first_seen, last: r.last_seen,
+    _s: [r.name, r.type, r.source, r.target].join(" ").toLowerCase() });
   async function r7identityRows() {
     const d = await api("/identities").catch(() => ({ rows: [] }));
-    return (d.rows || []).map((r) => {
-      const priv = !!r.privileged || R7_PRIV_LOCAL.includes(String(r.name || "").split("@")[0].toLowerCase());
-      return { name: r.name, type: r.type || "Email address", src: r.source || "—", scope: r.target || "",
-        ip: r.ip || "", adm: priv, first: r.first_seen, last: r.last_seen,
-        _s: [r.name, r.type, r.source, priv ? "privileged" : "standard"].join(" ").toLowerCase() };
-    });
+    return (d.rows || []).map(r7identityRow);
   }
 
   async function r7identities(v) {
-    const rows = await r7identityRows();
-    await qpage(v, "qids", "All Identities", "IDENTITY",
-      ["Name", "Type", "Source", "Access", "Target", "First Seen", "Last Seen"], "Name",
-      r7local(rows),
+    let d;
+    try { d = await api("/identities"); } catch (e) { if (!viewStale(v)) v.innerHTML = `<div class="card p-6 text-crit text-[13px]">${esc(e.message)}</div>`; return; }
+    if (viewStale(v)) return;
+    const st = d.state || {};
+    if (!(d.rows || []).length) {
+      let why = RECON.reason(st, "e-mail addresses");
+      // BBOT is one source of several: a scan that is still running, or ran without it, can say so
+      if (st.scan && !["running", "no_seed", "only_ip"].includes(st.code)) why = RECON.reason({ ...st, code: "not_run" }, "e-mail addresses");
+      else if (st.code === "off" && !st.last_scan) why = ["No scan has finished yet", `Scan ${st.domain} to look for e-mail addresses in its DNS records, certificates and web pages.`, ["Start a scan", "#dashboard"]];
+      v.innerHTML = RECON.card(why, "users-three", ["no_seed", "running"].includes(st.code) ? "" : "Addresses are also read from DNS records, certificates, registrations and scanned web pages; none of those hold one so far. Breach data you import is listed here too.");
+      RECON.follow(v, "/identities", st, (n) => { if (n.rows.length || (n.state || {}).code !== st.code) render(); });
+      return;
+    }
+    v.innerHTML = `<div data-istrip></div><div data-ilist></div>`;
+    const list = v.querySelector("[data-ilist]"), strip = () => { v.querySelector("[data-istrip]").innerHTML = RECON.strip(d.state || {}); };
+    const one = (vals, w) => (vals.length ? `<span class="block truncate" style="max-width:${w}px" title="${esc(vals.join(", "))}">${esc(vals[0])}${vals.length > 1 ? ` <span class="text-muted">+${vals.length - 1}</span>` : ""}</span>` : "—");
+    const rows = () => ({ all: d.rows.map(r7identityRow) }); rows.client = true;
+    const tone = { Privileged: "background:#fbe9e1;color:#b3261e", "Role mailbox": "background:#e8ebf0;color:#3c4048" };
+    strip();
+    await qpage(list, "qident", "All Identities", "IDENTITY",
+      ["Name", "Type", "Domain", "Source", "Seed", "First Seen", "Last Seen"], "Name", rows,
       (r) => { const rk = qreg("identity", r.name, r); return `<tr class="border-b border-border/50 last:border-0 hover:bg-surface2/40">
-        <td class="pl-5 pr-2 py-3.5">${r7link(r.name, `data-qkind="identity" data-qrow="${esc(rk)}"`)}</td>
-        <td class="px-2 py-3.5 text-fg2">${esc(r.type)}</td>
-        <td class="px-2 py-3.5 text-fg2">${esc(r.src)}</td>
-        <td class="px-2 py-3.5">${r.adm ? `<span class="inline-flex items-center rounded-[4px] px-2 py-0.5 text-[12px] font-medium" style="background:#fbe9e1;color:#b3261e" title="Privileged role read from the address itself — no directory source confirms it">Privileged role</span>` : `<span class="inline-flex items-center rounded-[4px] px-2 py-0.5 text-[12px] font-medium" style="background:#e8ebf0;color:#3c4048">Standard</span>`}</td>
-        <td class="px-2 py-3.5 text-fg2">${esc(r.scope || "—")}</td>
-        <td class="px-2 py-3.5 text-fg2 whitespace-nowrap">${r7date(r.first)}</td>
-        <td class="px-2 py-3.5 text-fg2 whitespace-nowrap">${r7date(r.last)}</td>
-        <td class="relative px-2 py-3.5 text-right"><button data-qm-open class="btn btn-ghost size-7 grid place-items-center text-muted" aria-label="Workflows">${ph("dots-three-vertical", "text-[14px]")}</button>${wfMenu("IDENTITY", r.ip || r.name, !r.ip)}</td></tr>`; },
-      "No identities yet. Identities come from e-mail addresses found by OSINT on a domain seed, e-mail addresses printed on web pages a scan reaches, and breach data you import under Import Feeds. Add a domain seed to start.");
+        <td class="pl-5 pr-2 py-3">${r7link(r.name, `data-qkind="identity" data-qrow="${esc(rk)}"`)}</td>
+        <td class="px-2 py-3 text-fg2 whitespace-nowrap" title="Read from the address itself; no directory confirms it">${tone[r.type] ? `<span class="inline-flex items-center rounded-[4px] px-2 py-0.5 text-[12px] font-medium" style="${tone[r.type]}">${esc(r.type)}</span>` : esc(r.type)}</td>
+        <td class="px-2 py-3 text-fg2">${r.dom ? one([r.dom], 170) : "—"}</td>
+        <td class="px-2 py-3 text-fg2" data-fvm="${esc(r.srcs.join("|"))}">${one(r.srcs, 210)}</td>
+        <td class="px-2 py-3 text-fg2" data-fvm="${esc(r.scopes.join("|"))}">${one(r.scopes, 170)}</td>
+        <td class="px-2 py-3 text-fg2 whitespace-nowrap">${r7date(r.first)}</td>
+        <td class="px-2 py-3 text-fg2 whitespace-nowrap">${r7date(r.last)}</td>
+        <td class="relative px-2 py-3 text-right"><button data-qm-open class="btn btn-ghost size-7 grid place-items-center text-muted" aria-label="Workflows">${ph("dots-three-vertical", "text-[14px]")}</button>${wfMenu("IDENTITY", r.ip || r.name, !r.ip)}</td></tr>`; },
+      "Nothing matches these filters.");
+    RECON.follow(v, "/identities", d.state, (n) => { const more = n.total !== d.total; d = n; strip(); if (more) RECON.reload(list, "qident"); });
   }
 
   /* ---------------------------------------------------------------- 2.6 Certificates ---------------------------------------------------------------- */

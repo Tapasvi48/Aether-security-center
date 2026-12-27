@@ -10,6 +10,7 @@ reaches internal assets — it only scans the external scope you add."""
 import ipaddress
 import json
 import math
+import logging
 import os
 import re
 import shlex
@@ -30,6 +31,7 @@ from . import attribution, auth, confidence, db, evidence, firstscan, integratio
 CONF = evidence.counted_sql("source", with_likely=True)
 from .cache import cached_call
 from . import gzipbody, nettrust, sync, ui_certweb
+from . import identities as identities_mod
 
 # a console behind a TLS-inspecting proxy (Zscaler …) trusts its root CA for intel feeds and local scans:
 # EASM_EXTRA_CA_FILE=/path/to/root.crt, or a folder mounted at /certs (docs/zscaler-and-https.md)
@@ -106,6 +108,7 @@ async def _static_no_cache(request: Request, call_next):
 @app.on_event("startup")
 def _startup():
     db.init_db()
+    threading.Thread(target=identities_mod.backfill, daemon=True, name="identity-backfill").start()
     policy.ensure_default_profile()   # first run: the one saved profile ("Custom") the profile builder starts from
     auth.bootstrap()     # first run: create the admin (EASM_ADMIN_USER / EASM_ADMIN_PASSWORD or a one-time password)
     auth.prune_audit()
@@ -1147,7 +1150,7 @@ def del_target(tid: int):
     stopped = _stop_seed_scans(tid)
     c = db.get_conn()
     ips = [r["ip"] for r in c.execute("SELECT ip FROM hosts WHERE target_id=?", (tid,)).fetchall()]
-    for t in ("subdomains", "dns_records", "takeovers", "scans", "scan_engine_failures", "identities", "bbot_events"):
+    for t in ("subdomains", "dns_records", "takeovers", "scans", "scan_engine_failures", "identities", "bbot_events", "bbot_runs"):
         try:
             c.execute(f"DELETE FROM {t} WHERE target_id=?", (tid,))
         except sqlite3.OperationalError:
@@ -1685,6 +1688,9 @@ def _job_progress(job):
     for i, (k, _w) in enumerate(_PHASE_SEQ):
         if k in phase:
             idx = i
+    waiting = phase.startswith("bbot")   # every other stage is done; only BBOT is still searching (scanner._join_bbot)
+    if waiting:
+        idx = len(_PHASE_SEQ) - 1
     before = sum(w for _k, w in _PHASE_SEQ[:idx])
     frac = (job.get("done", 0) / job["total"]) if job.get("total") else 0
     frac = min(max(frac, 0), 1)
@@ -1700,7 +1706,7 @@ def _job_progress(job):
         except (ValueError, TypeError):
             elapsed = None
     eta = None
-    if job.get("running") and elapsed and overall > 0.03:
+    if job.get("running") and elapsed and overall > 0.03 and not waiting:
         eta = int(elapsed * (1 - overall) / overall)
     # during port discovery the worker knows the sweep's real length (addresses x ports / rate): never report less
     if job.get("running") and "fast" in phase and job.get("disc_eta_end"):
@@ -1863,7 +1869,7 @@ def delete_scan_data(request: Request, confirm: str = "", keep_targets: bool = T
     tables = ("scan_artifacts", "scan_engine_failures", "scans", "changes", "alert_delivery", "alerts",
               "hosts", "ports", "vulns", "web", "page_shots", "subdomains", "dns_records", "takeovers",
               "identities", "leaked_creds", "pentest_campaigns", "threat_intel", "remediation",
-              "bbot_events", "attribution_candidates", "attribution_runs", "remote_jobs")
+              "bbot_events", "bbot_runs", "attribution_candidates", "attribution_runs", "remote_jobs")
     deleted = {}
     for t in tables:
         try:
@@ -3009,13 +3015,12 @@ def domains():
 
 @app.get("/api/easm/recon/events")
 def recon_events(request: Request):
-    """Everything BBOT found that has no inventory table of its own — code repositories, cloud buckets, sister
-    domains in the same Microsoft tenant, social profiles, mobile apps, e-mail addresses, findings — with a count per
-    type so the Recon intelligence page can show one tab per kind."""
+    """What BBOT found that has no inventory page of its own (code repositories, cloud storage, sister domains, apps)
+    plus the people it found, with a count per type. `state` says why the list is empty or still filling."""
     from . import bbot_engine
     bbot_engine.ensure_schema()
     p = dict(request.query_params)
-    # only what Aether has no table for: ports, host names, web, findings and e-mails BBOT reports are already shown
+    # only what Aether has no table for: ports, host names, web and findings BBOT reports are already shown
     # (and de-duplicated) on their own inventory pages, so repeating them here would be noise. ?all=1 lists everything.
     mapped = [] if p.get("all") == "1" else list(bbot_engine.MAPPED_TYPES)
     skip = f"e.type NOT IN ({','.join('?' * len(mapped))})" if mapped else "1=1"
@@ -3036,6 +3041,7 @@ def recon_events(request: Request):
     out["types"] = db.rows(f"SELECT type, COUNT(*) n FROM bbot_events e WHERE {skip} GROUP BY type ORDER BY n DESC", mapped)
     out["covered_elsewhere"] = 0 if not mapped else db.one(
         f"SELECT COUNT(*) n FROM bbot_events WHERE type IN ({','.join('?' * len(mapped))})", mapped)["n"]
+    out["state"] = _recon_state()
     return out
 
 
@@ -3451,14 +3457,10 @@ def subdomains(target_id: int = 0):
     return {"rows": rows, "total": db.one("SELECT COUNT(*) n FROM subdomains")["n"]}
 
 
-# Role mailboxes treated as privileged identities: read from the local part of the address itself, nothing else.
-# One list for the API so the Overview tile, the Identities page and its total agree (the Overview kept its own copy).
-_PRIV_LOCAL = ("root", "admin", "administrator", "postmaster", "webmaster", "hostmaster", "abuse", "sysadmin", "devops", "security")
+# Role mailboxes treated as privileged identities (easm/identities.py). One list for the API so the Overview tile, the
+# Identities page and its total agree (the Overview kept its own copy).
+_PRIV_LOCAL = identities_mod.PRIV_LOCAL
 _LOCAL_PART_SQL = "LOWER(CASE WHEN instr({c},'@')>0 THEN substr({c},1,instr({c},'@')-1) ELSE {c} END)"
-
-
-def _is_privileged(name):
-    return str(name or "").split("@")[0].strip().lower() in _PRIV_LOCAL
 
 
 def _identity_totals(target_id=0):
@@ -3477,32 +3479,49 @@ def _identity_totals(target_id=0):
 
 @app.get("/api/easm/identities")
 def identities(target_id: int = 0):
-    """Identities this deployment actually holds evidence for: e-mail addresses harvested by OSINT during recon
-    (theHarvester) and accounts from imported breach data. Nothing is inferred from port numbers or host names —
-    this app has no directory, agent or AD integration, so an identity we did not collect is not shown.
-    `rows` is capped (500 of each kind); `total` and `privileged` count every identity."""
+    """Identities this deployment actually holds evidence for: e-mail addresses from public sources, scanned pages and
+    stored DNS / certificate / registration records, and accounts from imported breach data. Nothing is inferred from
+    port numbers or host names. One row per address, with every source and seed that has it; `kind` is Privileged,
+    Role mailbox or Person, read from the address itself. `rows` is built from at most 5,000 stored records of each
+    kind; `total` and `privileged` count every identity. `state` says why the list is empty or still filling."""
     w, prm = ["1=1"], []
     if target_id:
         w.append("i.target_id=?")
         prm.append(target_id)
-    rows = db.rows(f"""SELECT i.value name, i.type, i.source, i.first_seen, i.last_seen, i.scan_id,
-                              t.label target, '' ip, 0 privileged
-                       FROM identities i LEFT JOIN targets t ON t.id=i.target_id
-                       WHERE {' AND '.join(w)} ORDER BY i.last_seen DESC LIMIT 500""", prm)
-    leak = db.rows("""SELECT account name, 'User account' type, 'Breach data (' || source || ')' source,
-                             first_seen, first_seen last_seen, NULL scan_id, domain target,
-                             '' ip, 0 privileged
-                      FROM leaked_creds ORDER BY breach_date DESC, id DESC LIMIT 500""")
-    out, seen = [], set()
-    for r in list(rows) + list(leak):
+    found = db.rows(f"""SELECT i.value name, i.source, i.context, i.first_seen, i.last_seen, t.label target
+                        FROM identities i LEFT JOIN targets t ON t.id=i.target_id
+                        WHERE {' AND '.join(w)} ORDER BY i.last_seen DESC LIMIT 5000""", prm)
+    leak = db.rows("""SELECT account name, 'Breach data (' || source || ')' source, '' context,
+                             first_seen, first_seen last_seen, domain target
+                      FROM leaked_creds ORDER BY breach_date DESC, id DESC LIMIT 5000""")
+    out = {}
+    for r in found + leak:
         k = (r["name"] or "").strip().lower()
-        if not k or k in seen:
+        if not k:
             continue
-        seen.add(k)
-        r["privileged"] = 1 if _is_privileged(k) else 0
-        out.append(r)
+        e = out.setdefault(k, {"name": k, "type": identities_mod.kind_of(k), "domain": k.split("@")[1] if "@" in k else "",
+                               "sources": [], "targets": [], "evidence": [], "ip": "",
+                               "first_seen": r["first_seen"], "last_seen": r["last_seen"],
+                               "privileged": 1 if identities_mod.is_privileged(k) else 0})
+        src = identities_mod.source_name(r["source"])
+        for key, val in (("sources", src), ("targets", r["target"]), ("evidence", f"{src}: {r['context']}" if r["context"] else "")):
+            if val and val not in e[key]:
+                e[key].append(val)
+        e["first_seen"] = min(filter(None, (e["first_seen"], r["first_seen"])), default=None)
+        e["last_seen"] = max(filter(None, (e["last_seen"], r["last_seen"])), default=None)
+    rows = [{**e, "source": ", ".join(e["sources"]), "target": ", ".join(e["targets"])} for e in out.values()]
     total, priv = _identity_totals(target_id)
-    return {"rows": out, "total": max(total, len(out)), "privileged": priv, "truncated": total > len(out)}
+    return {"rows": rows, "total": max(total, len(rows)), "privileged": priv, "truncated": total > len(rows),
+            "state": _recon_state()}
+
+
+def _recon_state():
+    from . import bbot_engine
+    try:
+        return bbot_engine.page_state()
+    except Exception as e:  # noqa: BLE001 - the reason line must not take the page down
+        logging.getLogger("easm.server").warning("recon page state failed: %s", e)
+        return {"code": "unknown"}
 
 
 @app.get("/api/easm/intel/{ip}")
@@ -4196,7 +4215,7 @@ _NUM_SETTINGS = {
     "page_shots_per_host": (0, 100), "max_concurrent_scans": (1, 16), "nvd_max_lookups": (0, 1000),
     "port_close_misses": (1, 10), "max_tool_procs": (1, 64), "mirror_pages_per_host": (0, 2000),
     "siem_push_minutes": (0, 1440), "export_hours": (1, 720), "export_keep": (1, 365), "report_hours": (1, 720),
-    "bbot_timeout": (10, 1800),             # read with int() per seed: an unvalidated value crashed every BBOT scan
+    "bbot_timeout": (10, 3600),             # read with int() per seed: an unvalidated value crashed every BBOT scan
     "findomain_timeout": (5, 1800), "gospider_timeout": (5, 1800), "xnlinkfinder_timeout": (5, 1800),
     "xnlinkfinder_pages": (1, 500), "cdn_ranges_refresh_days": (0, 365), "cdn_ranges_timeout": (3, 300),
     "findomain_enabled": (0, 1), "gospider_enabled": (0, 1), "xnlinkfinder_enabled": (0, 1),

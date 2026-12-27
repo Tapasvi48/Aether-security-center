@@ -369,8 +369,8 @@ DEFAULT_SETTINGS = {
     "bbot_active": "0",                    # allow BBOT's active modules — off means BBOT stays passive
     "bbot_modules": "",                    # extra BBOT modules to enable (-m)
     "bbot_exclude_modules": "",            # BBOT modules to exclude (-em)
-    "bbot_timeout": "180",                 # seconds per seed before BBOT is stopped (partial results are kept). The
-                                           # duplicate modules that used to eat a 900 s budget are dropped (bbot_engine)
+    "bbot_timeout": "900",                 # seconds per seed before BBOT is stopped (10-3600); what it found is kept. It
+                                           # runs beside the other stages; a scan profile may set its own limit
     "dnsx_enabled": "1",                   # resolve the discovered sub-domains
     "takeover_enabled": "1",               # check resolved CNAMEs for dangling subdomain-takeover candidates
     "takeover_http": "1",                  # also HTTP-probe each candidate to confirm the unclaimed fingerprint
@@ -577,6 +577,18 @@ SECRET_SETTINGS = frozenset({
 SECRET_MASK = "********"
 
 
+_BBOT_LIMIT_MARK = "migration_bbot_timeout_900"
+
+
+def _raise_bbot_limit(c):
+    """BBOT's old default limit (180 s) stopped it half way through every big domain. An install that still holds that
+    default moves to the new one, once: a 180 chosen after this has run stays, and so does any other value."""
+    if c.execute("SELECT 1 FROM settings WHERE key=?", (_BBOT_LIMIT_MARK,)).fetchone():
+        return
+    c.execute("UPDATE settings SET value=? WHERE key='bbot_timeout' AND value='180'", (DEFAULT_SETTINGS["bbot_timeout"],))
+    c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, '1')", (_BBOT_LIMIT_MARK,))
+
+
 def init_db(recover=True):
     """Create / migrate the schema. `recover` marks scans left 'running' as interrupted (recover_interrupted): right
     for the process that runs the scans, at its start. A CLI run next to a live console on the same database
@@ -740,6 +752,7 @@ def init_db(recover=True):
             if not host_ok.match(str(h or "").strip().lower())]
     for h in junk:
         c.execute("DELETE FROM subdomains WHERE host=?", (h,))
+    _raise_bbot_limit(c)
     for k, v in DEFAULT_SETTINGS.items():
         c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?,?)", (k, v))
     if recover:
@@ -897,7 +910,7 @@ def get_settings():
     c = get_conn()
     _seal_existing(c)
     s = dict(DEFAULT_SETTINGS)
-    for r in c.execute("SELECT key, value FROM settings"):
+    for r in c.execute("SELECT key, value FROM settings WHERE key NOT LIKE 'migration\\_%' ESCAPE '\\'"):
         s[r["key"]] = _open(r["value"]) if r["key"] in SECRET_SETTINGS else r["value"]
     return s
 
