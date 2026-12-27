@@ -3465,7 +3465,7 @@ const VIEWS = {
     // claims that we never confirmed stay one explicit filter away, instead of being mixed into the same count.
     // Every column filters on the server (all findings, not just the page on screen) and each filter keeps its own
     // values: status is open / in progress / fixed, source is the evidence class plus the engines that saw it.
-    const DEF = { q: "", status: ["open"], severity: [], evidence: "active", engines: [], category: [], exploit: [], cve: "", cvss: "", epss: "", asset: "", first: "", last: "", cveid: "", page: 1 };
+    const DEF = { q: "", status: ["open"], severity: [], evidence: "active", engines: [], category: [], exploit: [], cve: "", cvss: "", epss: "", asset: "", first: "", last: "", cveid: "", isnew: "", page: 1 };
     // the URL is the source of truth (explorer.js writes every filter back to #vulns?…), so a shared link, a reload or
     // the back button lands on exactly the same slice
     const VFACETS = ["name", "port", "service", "asn", "country", "target", "web", "cert"];
@@ -3479,6 +3479,7 @@ const VIEWS = {
     if (_rqv.asset) F.asset = _rqv.asset;
     if (/^\d+$/.test(_rqv.first_days || "")) F.first = _rqv.first_days;
     if (/^\d+$/.test(_rqv.last_days || "")) F.last = _rqv.last_days;
+    if (_rqv.new === "1") F.isnew = "1";   // #vulns?new=1: not from the host's first scan (the Overview's "new this week")
     if (+_rqv.page > 1) F.page = +_rqv.page;
     if (_rqv.sort) { F.sort = _rqv.sort; F.dir = _rqv.dir === "asc" ? "asc" : "desc"; }
     VFACETS.forEach((k) => { if (_rqv[k]) F.ex[k] = EX.list(_rqv[k]); });
@@ -3525,7 +3526,7 @@ const VIEWS = {
     const vParams = () => {
       const o = { q: F.q, status: F.status.length === 1 && F.status[0] === "open" ? "" : (F.status.length ? F.status : "all"), severity: F.severity, source: F.engines,
         category: F.category, exploit: F.exploit, evidence: F.evidence === "active" ? "" : (F.evidence || "all"), cve: F.cve, cvss_min: F.cvss, epss_min: F.epss, cve_id: F.cveid,
-        asset: F.asset, first_days: F.first, last_days: F.last, sort: F.sort, dir: F.sort ? F.dir : "" };
+        asset: F.asset, first_days: F.first, last_days: F.last, new: F.isnew, sort: F.sort, dir: F.sort ? F.dir : "" };
       VFACETS.forEach((k) => { o[k] = F.ex[k] || []; });
       return o;
     };
@@ -3545,11 +3546,12 @@ const VIEWS = {
       asset: { label: "Asset", icon: "monitor", single: true, find: EX.FACETS.ips.find, options: [...new Map(((vLast || {}).rows || []).map((r) => [r.ip, { value: r.ip, label: r.hostname ? `${r.ip} · ${r.hostname}` : r.ip }])).values()] },
       first: { label: "First seen", icon: "calendar-plus", single: true, options: opt(DAYS.slice(1)) },
       last: { label: "Last seen", icon: "calendar-blank", single: true, options: opt(DAYS.slice(1)) },
+      isnew: { label: "New", icon: "sparkle", single: true, options: opt([["1", "Not from the host's first scan"]]) },
     });
-    const VMULTI = { severity: "severity", status: "status", source: "engines", exploit: "exploit", category: "category" }, VONE = { cve: "cve", cveid: "cveid", cvss: "cvss", epss: "epss", asset: "asset", first: "first", last: "last" };
+    const VMULTI = { severity: "severity", status: "status", source: "engines", exploit: "exploit", category: "category" }, VONE = { cve: "cve", cveid: "cveid", cvss: "cvss", epss: "epss", asset: "asset", first: "first", last: "last", isnew: "isnew" };
     const defStatus = () => F.status.length === 1 && F.status[0] === "open";
-    const vOpts = () => { const d = vLast || {}; return { defs: VDEFS(), keys: ["severity", "status", "source", "asset", "exploit", "category", "cve", "cvss", "epss", "first", "last", ...VFACETS, ...(F.cveid ? ["cveid"] : [])], lead: ["severity", "status", "source"], facets: vFacets,
-      any: !defStatus() || [F.severity, F.engines, F.exploit, F.category, ...VFACETS.map((k) => F.ex[k] || [])].some((x) => x.length) || !!(F.cve || F.cveid || F.cvss || F.epss || F.asset || F.first || F.last),
+    const vOpts = () => { const d = vLast || {}; return { defs: VDEFS(), keys: ["severity", "status", "source", "asset", "exploit", "category", "cve", "cvss", "epss", "first", "last", ...VFACETS, ...(F.cveid ? ["cveid"] : []), ...(F.isnew ? ["isnew"] : [])], lead: ["severity", "status", "source"], facets: vFacets,
+      any: !defStatus() || [F.severity, F.engines, F.exploit, F.category, ...VFACETS.map((k) => F.ex[k] || [])].some((x) => x.length) || !!(F.cve || F.cveid || F.cvss || F.epss || F.asset || F.first || F.last || F.isnew),
       get: (k) => (k in VMULTI ? F[VMULTI[k]] : k in VONE ? (F[VONE[k]] ? [String(F[VONE[k]])] : []) : F.ex[k] || []),
       set: (k, vals) => { if (k in VMULTI) F[VMULTI[k]] = vals; else if (k in VONE) F[VONE[k]] = vals[0] || ""; else F.ex[k] = vals; F.page = 1; refresh(); },
       total: d.total, totalAll: d.total_all, noun: `${F.status.length === 1 ? (F.status[0] === "open" ? "open " : F.status[0] === "fixed" ? "fixed " : "") : ""}findings`,
