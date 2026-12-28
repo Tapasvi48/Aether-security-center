@@ -248,6 +248,49 @@ def test_feed_rescore_queues_when_manual(db, ingest):
     assert db.execute(text("SELECT count(*) FROM rescore_pending")).scalar() == 1
 
 
+def _enrich_with_new_evidence(db, ingest, monkeypatch, rescore_keys):
+    """Runs the public-intel follow-up with a lookup that finds a new exploit for X's CVE."""
+    from types import SimpleNamespace
+
+    from app.prioritization import pipeline as prio
+
+    ingest(nessus(host("a.core", "10.0.0.1", [X])))
+    (group,) = _groups(db)
+    group.cve_list = ["CVE-2026-0001"]
+    db.execute(text("DELETE FROM rescore_pending"))
+    db.commit()
+    key = group.dedup_key
+    calls = {"n": 0}
+
+    def intel(_s, cves, fetch_missing=False):
+        if fetch_missing:
+            calls["n"] += 1
+        found = {"public_poc"} if calls["n"] else set()
+        return {c: SimpleNamespace(exploit_sources=found) for c in cves}
+
+    scored = []
+    monkeypatch.setattr(prio, "get_exploit_intel", intel)
+    monkeypatch.setattr(prio, "get_cve_enrichment", lambda *a, **k: {})
+    monkeypatch.setattr(prio, "prioritize_dedup_keys", lambda _db, keys, **k: scored.append(set(keys)) or True)
+    keeper = SimpleNamespace(**{n: getattr(db, n) for n in ("query", "execute", "commit", "rollback", "get")})
+    keeper.close = lambda: None
+    out = prio.enrich_public_intel({key}, lambda: keeper, rescore_keys=rescore_keys(key))
+    pending = db.execute(text("SELECT count(*) FROM rescore_pending")).scalar()
+    return out, scored, pending, key
+
+
+def test_evidence_found_after_a_run_is_scored_not_left_waiting(db, ingest, monkeypatch):
+    # A "Reprioritize all" looks up public exploit sources afterwards; what it finds for the keys it
+    # just scored must be scored too, not come back as "waiting to be prioritized".
+    out, scored, pending, key = _enrich_with_new_evidence(db, ingest, monkeypatch, lambda k: {k})
+    assert out == 1 and scored == [{key}] and pending == 0
+
+
+def test_evidence_from_an_intel_sync_still_waits_when_manual(db, ingest, monkeypatch):
+    out, scored, pending, _key = _enrich_with_new_evidence(db, ingest, monkeypatch, lambda k: None)
+    assert out == 1 and scored == [] and pending == 1
+
+
 # --- field values, rename, host edit ------------------------------------------------------------
 
 def test_field_values_and_rename(db, client, ingest, monkeypatch):

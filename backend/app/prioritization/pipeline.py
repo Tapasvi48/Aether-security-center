@@ -1984,7 +1984,10 @@ def prioritize_dedup_keys(
     if writer is not None:
         writer.write(done, status="cancelled" if cancelled else "complete", phase="Done", force=True)
         if not cancelled and enrich:
-            start_public_enrichment(dedup_keys, session_factory)
+            # This scoring was asked for (a prioritization run, a settings save, an asset edit, or
+            # automatic prioritization): evidence the lookups find for these keys belongs to the
+            # same run, so it is scored straight away instead of coming back as "waiting".
+            start_public_enrichment(dedup_keys, session_factory, rescore=True)
     logger.info("Prioritized %d/%d dedup_key(s)%s", done, total, " (cancelled)" if cancelled else "")
     return not cancelled
 
@@ -2844,13 +2847,20 @@ _enrich_lock = threading.Lock()
 # Keys asked for while a run was going: several uploads in a row queue here and are looked
 # up together in one follow-up run, instead of one run per upload or being dropped.
 _enrich_pending: set[str] = set()
+# Of those, the keys a scoring run asked to be looked up: new evidence on them is scored at once.
+_enrich_rescore: set[str] = set()
 _enrich_running = False
 
 
-def start_public_enrichment(dedup_keys: set[str], session_factory) -> None:
+def start_public_enrichment(dedup_keys: set[str], session_factory, *, rescore: bool = False) -> None:
     """Background: per-CVE public PoC lookups for these vulnerabilities' CVEs, then a rescore
     of those whose evidence changed. One run at a time; keys that arrive meanwhile are merged
-    into one follow-up run. A no-op when every CVE is cached."""
+    into one follow-up run. A no-op when every CVE is cached.
+
+    rescore=True (the follow-up of a scoring run): keys whose evidence changed are scored now,
+    even with automatic prioritization off - they were just prioritized, and queueing them made a
+    finished "Reprioritize all" come back minutes later with vulnerabilities "waiting". Without it
+    (an intel sync) they are queued for the next manual run, as before."""
     global _enrich_running
     from app import net_guard
 
@@ -2858,6 +2868,8 @@ def start_public_enrichment(dedup_keys: set[str], session_factory) -> None:
         return  # PUBLIC_INTEL_OFFLINE: nothing to look up
     with _enrich_lock:
         _enrich_pending.update(dedup_keys)
+        if rescore:
+            _enrich_rescore.update(dedup_keys)
         if _enrich_running:
             return  # the running worker takes these after its current batch
         _enrich_running = True
@@ -2867,12 +2879,14 @@ def start_public_enrichment(dedup_keys: set[str], session_factory) -> None:
         while True:
             with _enrich_lock:
                 keys = set(_enrich_pending)
+                now = keys & _enrich_rescore
                 _enrich_pending.clear()
+                _enrich_rescore.difference_update(keys)
                 if not keys:
                     _enrich_running = False
                     return
             try:
-                enrich_public_intel(keys, session_factory)
+                enrich_public_intel(keys, session_factory, rescore_keys=now)
             except Exception:  # noqa: BLE001
                 logger.exception("Public intel enrichment failed")
     threading.Thread(target=run, name="public-enrichment", daemon=True).start()
@@ -2884,9 +2898,13 @@ def enrichment_queue() -> dict:
         return {"running": _enrich_running, "queued": len(_enrich_pending)}
 
 
-def enrich_public_intel(dedup_keys: set[str], session_factory, chunk: int = 25, workers: int = 8) -> int:
+def enrich_public_intel(dedup_keys: set[str], session_factory, chunk: int = 25, workers: int = 8,
+                        rescore_keys: set[str] | None = None) -> int:
     """Looks up uncached CVEs in the per-CVE public sources, 16 chunks in parallel, then
-    rescores the vulnerabilities whose exploit evidence changed. Returns keys rescored."""
+    rescores the vulnerabilities whose exploit evidence changed. Returns keys rescored (or queued).
+
+    With automatic prioritization off, changed keys in `rescore_keys` (those a scoring run just
+    scored) are scored now; the others wait in the queue for the next manual run."""
     db = session_factory()
     try:
         cves: set[str] = set()
@@ -2943,10 +2961,12 @@ def enrich_public_intel(dedup_keys: set[str], session_factory, chunk: int = 25, 
         if keys:
             from app.prioritization.queue import auto_enabled, queue_keys
 
-            if not auto_enabled(db):
-                queue_keys(db, keys)  # manual prioritization: new evidence waits for the next run
-            else:
-                prioritize_dedup_keys(db, keys, session_factory=session_factory,
+            now = keys if auto_enabled(db) else keys & set(rescore_keys or ())
+            later = keys - now
+            if later:
+                queue_keys(db, later)  # manual prioritization: new evidence waits for the next run
+            if now:
+                prioritize_dedup_keys(db, now, session_factory=session_factory,
                                       label="Rescoring with new exploit evidence", enrich=False)
         return len(keys)
     finally:
