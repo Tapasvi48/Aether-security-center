@@ -1,5 +1,5 @@
-/* overview.js — the Overview (landing page): five compact boxes on one screen, after Rapid7 Surface Command —
-   Your Attack Surface, Priority Actions, External Attack Surface, Top observations and By seed. Charts and deeper
+/* overview.js — the Overview (landing page): six compact boxes on one screen, after Rapid7 Surface Command —
+   Your Attack Surface, What changed, Priority Actions, External Attack Surface, Top observations and By seed. Charts and deeper
    breakdowns live on Dashboards.
    Two API calls: /overview (shared with the shell's status poll, cached on the server) and /overview/insights
    (easm/ui_overview.py). Every number is a link to the list page filtered to exactly the rows it counts. */
@@ -48,7 +48,7 @@
     const top = rows.slice(0, 2);
     return top.map((x) => `${id(x)} ${onHost(x)}`).join(", ") + (n > top.length && top.length ? `, and ${fmt(n - top.length)} more` : "");
   }
-  function priorityItems(ov, ins, F, since) {
+  function priorityItems(ov, ins, F) {
     const A = (ins && ins.attention) || {}, C = (ins && ins.certs) || {}, out = [], zero = [];
     const sides = ["active", "passive"];
     const vuln = (key, one, many, none, ic, params, note) => {
@@ -72,10 +72,6 @@
       if (exp) out.push({ icon: "certificate", n: exp, text: `expired ${cert(exp)}`, tone: "text-serious", detail: "Browsers and clients reject these", go: href("certificates", { bucket: "expired" }) });
       if (soon) out.push({ icon: "certificate", n: soon, text: `${cert(soon)} expiring within 30 days`, tone: "text-warn", detail: "Renew before the end date", go: href("certificates", { bucket: "soon" }) });
       if (!exp) zero.push(soon ? "expired certificates" : "certificates expiring");
-      if (since.known) {
-        if (since.n) out.push({ icon: "git-diff", n: since.n, text: since.n === 1 ? "new service since last scan" : "new services since last scan", tone: "text-fg", detail: "Check that each one is meant to be open", go: since.go });
-        else zero.push("new services");
-      }
     }
     return { out, zero };
   }
@@ -90,9 +86,9 @@
         <tbody>${row("active", "Confirmed", CONF_TIP)}${row("passive", "Passive", PASS_TIP)}</tbody></table>
       <p class="text-[11.5px] leading-4 text-fg2 mt-1.5">Passive: reported by databases, not checked by our scan yet.</p></div>`;
   }
-  function priorityBox(ov, ins, F, V, since) {
+  function priorityBox(ov, ins, F, V) {
     const known = F || { active: { kev: n0(V.kev), critical: n0(V.critical) }, passive: {} };
-    const { out, zero } = priorityItems(ov, ins, known, since);
+    const { out, zero } = priorityItems(ov, ins, known);
     const shown = out.slice(0, 4), rest = out.slice(4);
     const TINT = { "text-crit": "bg-crit/10", "text-serious": "bg-serious/10", "text-warn": "bg-warn/10" };
     /* one action: icon, the number in a column of its own, what it is, then where it is on a second line */
@@ -105,7 +101,7 @@
     const calm = `<div class="px-4 py-5 flex items-center gap-2.5 text-[13px] text-fg">${ph("seal-check", "text-[20px] text-good")}Nothing needs action right now.</div>`;
     const foot = [rest.length ? `<span>Also: ${rest.map((x) => `<a href="${x.go}" class="font-medium text-fg hover:text-accent hover:underline"><span class="tnum">${fmt(x.n)}</span> ${x.text}</a>`).join(", ")}</span>` : "",
       zero.length ? `<span class="text-muted">${ins ? "Nothing found" : "Nothing confirmed"}: ${zero.join(", ")}</span>` : "",
-      !ins ? `<span class="text-serious">Could not load passive findings, certificates and new services. Reload the page to try again.</span>` : ""].filter(Boolean);
+      !ins ? `<span class="text-serious">Could not load passive findings and certificates. Reload the page to try again.</span>` : ""].filter(Boolean);
     return `<section class="r7card overflow-hidden" id="ov-priority">
       <div class="px-4 h-11 flex items-center justify-between border-b border-border/70"><h2 class="text-[14px] font-semibold text-fg">Priority Actions</h2>${more("#dashboards", "View dashboards")}</div>
       <div class="grid ${F ? "lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]" : ""}"><div class="min-w-0 divide-y divide-border/50">${shown.length ? shown.map(line).join("") : ins ? calm : ""}</div>${F ? severityTable(F) : ""}</div>
@@ -113,7 +109,7 @@
   }
 
   /* ---------------------------------------------------------------- sections */
-  function hero(ov, inv, since) {
+  function hero(ov, inv) {
     const tot = Math.max(1, inv.hosts || 1);
     const pctOn = inv.hosts && inv.on_prem != null ? (inv.cloud === 0 ? 100 : Math.max(3, Math.min(97, Math.round((inv.on_prem / tot) * 100)))) : 50;
     return `<div class="r7card relative overflow-hidden">
@@ -138,27 +134,51 @@
             ${statLink(inv.identities, "Total Identities", "Identities", "#identities", "claimed, not verified")}
             ${statLink(inv.privileged_identities, "Privileged Identities", "Privileged", "#identities", "admin-style mailboxes")}
           </div></div>
-        ${sinceLine(since)}</div></div>`;
+      </div></div>`;
   }
 
-  function sinceLine(s) {
-    if (s === undefined) return `<div class="mt-4 pt-3 border-t border-border/70 text-[12.5px] text-fg2">Could not load what changed since the last scan.</div>`;
-    if (!s || !s.last_scan) return `<div class="mt-4 pt-3 border-t border-border/70 text-[12.5px] text-muted flex items-center gap-2">${ph("clock-counter-clockwise", "text-[14px]")}No scan has finished yet — <a href="#dashboard" class="text-accent font-medium hover:underline">run one from the Scan Console</a></div>`;
-    const ids = (s.scan_ids || []).join("|"), G = s.groups || {};
-    const item = (key, sign, label, tone) => { const g = G[key] || { n: 0, kinds: [] };
-      return `<a href="${href("changes", { scan: ids, kind: g.kinds.join("|"), after_first: 1 })}" class="inline-flex items-baseline gap-1 hover:underline ${g.n ? tone : "text-muted"}"><span class="font-semibold tnum">${g.n ? sign : ""}${fmt(g.n)}</span><span class="${g.n ? "text-fg2" : ""}">${label}</span></a>`; };
-    const ls = s.last_scan;
-    const extra = [["hosts_down", "", "hosts offline", "text-fg"], ["fixed_findings", "", "fixed", "text-good"], ["cert_changes", "", "certificate changes", "text-serious"], ["service_changes", "", "service changes", "text-info"]]
-      .filter(([k]) => n0((G[k] || {}).n)).map((a) => item(...a));
-    return `<div class="mt-4 pt-3 border-t border-border/70 flex flex-wrap items-center gap-x-5 gap-y-2 text-[12.5px]">
-      <span class="inline-flex items-center gap-1.5 text-fg font-medium" title="What a host's first scan finds is not counted as new">${ph("clock-counter-clockwise", "text-[14px] text-fg2")}Since last scan</span>
-      <a href="#scanrun?scan=${n0(ls.id)}" class="text-muted hover:text-accent" title="${esc(ls.scope || "")}">#${n0(ls.id)}${ls.target_label ? " · " + esc(ls.target_label) : ""} · ${ls.finished_at ? rel(ls.finished_at) : "—"}</a>
-      ${item("new_hosts", "+", "hosts", "text-accent")}
-      ${item("new_ports", "+", "ports", "text-warn")}
-      ${item("closed_ports", "−", "ports closed", "text-fg")}
-      ${item("new_findings", "+", "findings", "text-crit")}
-      ${extra.join("")}
-      <a href="${href("changes", { scan: ids, after_first: 1 })}" class="sm:ml-auto inline-flex items-center gap-1 text-accent font-medium hover:underline">All ${fmt(s.total)} changes${ph("arrow-right", "text-[12px]")}</a></div>`;
+  /* ---------------------------------------------------------------- What changed: the new ports and vulnerabilities of
+     the last 7 days by name. What a host's first scan finds is not new. Confirmed and passive are never added up. */
+  function changedBox(W, since) {
+    const head = (right) => `<div class="px-4 min-h-11 py-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/70"><h2 class="text-[14px] font-semibold text-fg">What changed</h2>${right}</div>`;
+    const wrap = (right, body) => `<section class="r7card overflow-hidden" id="ov-changed">${head(right)}${body}</section>`;
+    if (!W) return wrap("", failed("what changed"));
+    const ls = since && since.last_scan;
+    if (!ls) return wrap("", `<div class="px-4 py-4 text-[13px] text-fg2">No scan has finished yet. <a href="#dashboard" class="text-accent font-medium hover:underline">Run one from the Scan Console</a></div>`);
+    const F = W.findings || {}, P = W.findings_passive || {};
+    const tiles = [
+      ["plugs-connected", (W.new_services || {}).n, "New open ports", (W.new_services || {}).href, "warn"],
+      ["bug-beetle", F.total, "New vulnerabilities", F.href, "crit", CONF_TIP],
+      ["binoculars", P.total, "New passive findings", P.href, "", PASS_TIP],
+      ["monitor", (W.new_hosts || {}).n, "New hosts", (W.new_hosts || {}).href, "info"],
+      ["check-circle", n0((W.fixed_findings || {}).n), "Vulnerabilities fixed", (W.fixed_findings || {}).href, "good"],
+      ["plugs", (W.closed_ports || {}).n, "Ports closed", (W.closed_ports || {}).href, "good"],
+    ];
+    const TONE = { warn: ["bg-warn/10", "text-warn"], crit: ["bg-crit/10", "text-crit"], info: ["bg-info/10", "text-info"], good: ["bg-good/10", "text-good"], "": ["bg-surface", "text-fg"] };
+    const tile = ([ic, n, label, go, tone, tip]) => { n = n0(n); const [bg, fg] = n ? TONE[tone] : ["bg-surface", "text-muted"];
+      return `<a href="${esc(go)}" class="group block min-w-0 bg-surface"${tip ? ` title="${esc(tip)}"` : ""}><span class="block h-full px-4 py-2.5 ${bg}"><span class="flex items-center gap-2 ${fg}">${ph(ic, "text-[17px]")}<span class="text-[20px] leading-6 font-semibold tnum">${n && !/fixed|closed/.test(label) ? "+" : ""}${fmt(n)}</span></span>
+        <span class="block text-[12.5px] leading-4 mt-0.5 truncate text-fg2 group-hover:text-accent">${label}</span></span></a>`; };
+    const row = (go, lead, title, sub, at) => `<a href="${esc(go)}" class="group flex items-center gap-2.5 px-4 py-1.5 hover:bg-surface2/50 transition-colors min-w-0">${lead}
+        <span class="min-w-0 flex-1"><span class="block truncate text-[13px] leading-5 font-medium text-fg group-hover:text-accent" title="${esc(title)}">${esc(title)}</span><span class="block truncate text-[12px] leading-4 text-fg2" title="${esc(sub)}">${esc(sub)}</span></span>
+        <span class="shrink-0 text-[11.5px] text-muted whitespace-nowrap">${at ? rel(at) : ""}</span></a>`;
+    const asset = (ip, tab) => href("host", { ip, tab });
+    const portRow = (x) => { const svc = x.service && x.service !== "unknown" ? x.service : "service not identified";
+      return row(asset(x.ip, "services"), `<span class="shrink-0 min-w-[52px] text-center rounded bg-warn/10 text-warn font-mono text-[12.5px] leading-6 font-semibold px-1.5">${x.port}</span>`,
+        `${x.hostname || x.ip}`, `${x.hostname ? x.ip + " · " : ""}${svc}${x.state && x.state !== "open" ? " · closed again" : n0(x.risk) >= 80 ? " · high risk" : ""}`, x.at); };
+    const vulnRow = (x) => { const s = SEV[x.severity] || SEV.info;
+      const nm = isCve(x.vuln_id) && x.name && !x.name.toUpperCase().includes(x.vuln_id.toUpperCase()) ? `${x.vuln_id} ${x.name}` : x.name || x.vuln_id;
+      return row(vulns(x.evidence, { ip: x.ip, new: 1, first_days: W.days }), `<span class="shrink-0 w-[58px] inline-flex items-center gap-1.5 text-[12px] font-medium ${s[1]}"><span class="size-2 rounded-full ${s[2]}"></span>${s[0]}</span>`,
+        nm, `${x.evidence === "passive" ? "Passive, not confirmed · " : "Confirmed · "}${n0(x.kev) ? "known-exploited · " : ""}${onHost(x)}`, x.at); };
+    const col = (title, rows, none, total, go, cls) => `<div class="min-w-0 ${cls}"><div class="px-4 pt-2 pb-1 flex items-center justify-between text-[12px] font-medium text-fg2"><span>${title}</span>${total > rows.length ? `<a href="${esc(go)}" class="text-accent hover:underline">See all ${fmt(total)}</a>` : ""}</div>
+        ${rows.length ? `<div class="pb-1.5">${rows.join("")}</div>` : `<div class="px-4 pb-3 flex items-center gap-2 text-[12.5px] text-muted">${ph("check-circle", "text-[15px] text-good")}${none}</div>`}</div>`;
+    const pr = (W.ports || []).map(portRow), vr = (W.vulns || []).map(vulnRow), days = `in the last ${W.days} days`;
+    const passiveOnly = !n0(F.total) && n0(P.total);
+    const right = `<span class="text-[12.5px] text-fg2" title="What a host's first scan finds is not counted as new">Last ${W.days} days</span>
+      <a href="#scanrun?scan=${n0(ls.id)}" class="text-[12.5px] text-muted hover:text-accent truncate max-w-[320px]">Latest scan: ${ls.target_label ? esc(ls.target_label) + ", " : ""}${ls.finished_at ? rel(ls.finished_at) : "—"}</a>
+      <a href="${esc(W.all)}" class="ml-auto text-[12.5px] font-medium text-accent hover:underline">All changes</a>`;
+    return wrap(right, `<div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-px bg-border/60">${tiles.map(tile).join("")}</div>
+      <div class="grid lg:grid-cols-2 border-t border-border/60">${col("New open ports", pr, `No new port opened ${days}`, n0((W.new_services || {}).n), (W.new_services || {}).href, "")}
+        ${col("New vulnerabilities", vr, `No new vulnerability ${days}`, passiveOnly ? n0(P.total) : n0(F.total), passiveOnly ? P.href : F.href, "border-t lg:border-t-0 lg:border-l border-border/60")}</div>`);
   }
 
   function insightsPanel(all) {
@@ -222,15 +242,13 @@
       certificates: (ov.tls_stats || {}).total || 0, domains: null, subdomains: null, identities: null, privileged_identities: null }, X.inventory || {});
     const SF = ov.surfaces || { external: {}, internal: {} };
     const V = ov.vulns || {}, F = X.findings;                    // F: confirmed and passive, side by side (null if the call failed)
-    const sinceG = (X.since && X.since.groups) || {};
-    const newServices = n0((sinceG.new_ports || {}).n);           // ports the latest scans opened, not those of a host's first scan
-    const newSvcHref = X.since ? href("changes", { scan: (X.since.scan_ids || []).join("|"), kind: ((sinceG.new_ports || {}).kinds || []).join("|"), after_first: 1 }) : "#changes";
     // nothing measured anywhere → first-run empty state (independent of any queued/failed scan row)
     if (!n0(ov.hosts_up) && !n0(ov.open_ports) && !n0(V.total_all) && ins && !n0(inv.identities)) return overviewEmpty(v);
     const I = SF.internal || {}, internal = n0(I.targets) || n0(I.hosts);
     v.innerHTML = `<div class="space-y-3.5 anim ov-page">
-      ${hero(ov, inv, X.since)}
-      ${priorityBox(ov, ins, F, V, { known: !!(X.since && X.since.last_scan), n: newServices, go: newSvcHref })}
+      ${hero(ov, inv)}
+      ${changedBox(X.week, X.since)}
+      ${priorityBox(ov, ins, F, V)}
       ${strip("External Attack Surface", more("#attacksurface", "View all"), [
         { icon: "wifi-high", n: n0(inv.hosts), label: "IP addresses", go: "#qips" },
         { icon: "globe-hemisphere-west", n: inv.domains == null ? null : n0(inv.domains) + n0(inv.subdomains), label: "Domains", go: "#domains" },

@@ -217,6 +217,26 @@ class OverviewInsightsTests(unittest.TestCase):
         self.assertEqual(s["total"], 6)
         self.assertEqual(s["last_scan"]["id"], 3)
 
+    def test_what_changed_names_the_new_ports_and_vulnerabilities(self):
+        _seed()
+        c = db.get_conn()
+        c.execute("UPDATE changes SET at=? WHERE kind='port_open'", (_ago(9),))                 # outside the week
+        c.execute("INSERT INTO changes(at,ip,port,kind,severity,detail,scan_id) VALUES (?,'10.0.0.1',3389,'new_port','high','x',3)", (_ago(0),))
+        for vid, src, sev in (("CVE-7", "nuclei", "low"), ("CVE-8", "internetdb", "critical")):
+            c.execute("INSERT INTO vulns(ip,port,vuln_id,name,severity,status,source,confidence,first_seen,last_seen) VALUES"
+                      " ('10.0.0.1',443,?,?,?,'open',?,?,?,?)", (vid, vid, sev, src, "passive" if src == "internetdb" else "confirmed", _ago(0), _ago(0)))
+        c.commit()
+        w = self.get("/overview/insights")["week"]
+        self.assertEqual({(x["ip"], x["port"], x["service"], x["state"]) for x in w["ports"]},
+                         {("10.0.0.1", 23, "telnet", "open"), ("10.0.0.1", 3389, "ms-wbt-server", "open")})
+        new = [(x["vuln_id"], x["evidence"]) for x in w["vulns"]]
+        self.assertIn(("CVE-7", "active"), new)
+        self.assertEqual(new[-1], ("CVE-8", "passive"))          # confirmed first, however severe the passive one is
+        self.assertEqual(w["findings_passive"]["total"], 1)
+        self.assertEqual(len(w["vulns"]), min(4, w["findings"]["total"] + 1))
+        self.assertIn("after_first=1", w["all"])
+        self.assertEqual(w["closed_ports"]["n"], 1)
+
     def test_inventory_and_seeds(self):
         _seed()
         d = self.get("/overview/insights")

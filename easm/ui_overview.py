@@ -297,8 +297,30 @@ def _week(c, days=7):
     out = {"days": days}
     for key, kinds in (("new_hosts", ("new_host",)), ("new_services", G["new_ports"]), ("fixed_findings", G["fixed_findings"])):
         out[key] = {"n": changes(kinds), "href": _q("changes", days=days, kind="|".join(kinds), after_first=1)}
+    out["closed_ports"] = {"n": changes(G["closed_ports"]), "href": _q("changes", days=days, kind="|".join(G["closed_ports"]), after_first=1)}
+    out["all"] = _q("changes", days=days, after_first=1)
     out["findings"] = findings("active")
     out["findings_passive"] = findings("passive")
+
+    # the rows behind the numbers, worst first, so the Overview can name what is new
+    kinds = G["new_ports"]
+    late, lp = after_first_scan(f"c.at>=? AND c.kind IN ({','.join('?' * len(kinds))})", [cut, *kinds])
+    out["ports"] = [dict(r) for r in c.execute(
+        f"""SELECT c.ip, c.port, MAX(c.at) at, h.hostname, p.proto, p.service, p.state, COALESCE(p.risk,0) risk
+            FROM changes c LEFT JOIN hosts h ON h.ip=c.ip LEFT JOIN ports p ON p.ip=c.ip AND p.port=c.port
+            WHERE c.at>=? AND c.kind IN ({','.join('?' * len(kinds))}) AND {late}
+            GROUP BY c.ip, c.port ORDER BY risk DESC, at DESC LIMIT 4""", [cut, *kinds, *lp])]
+
+    def newest(kind, limit):
+        return [dict(r, evidence=kind) for r in c.execute(
+            f"""SELECT v.id, v.vuln_id, v.name, v.ip, v.port, v.severity, COALESCE(v.kev,0) kev, v.first_seen at, h.hostname
+                FROM vulns v LEFT JOIN hosts h ON h.ip=v.ip
+                WHERE {vulnview.sql(kind, 'v')} AND v.first_seen>=? AND {firstscan.new_sql('v')}
+                ORDER BY CASE v.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
+                         COALESCE(v.kev,0) DESC, COALESCE(v.cvss,0) DESC, v.first_seen DESC, v.id LIMIT ?""", (cut, limit))]
+    # confirmed ones lead; a passive one fills the room that is left
+    mine = newest("active", 4)
+    out["vulns"] = mine + (newest("passive", 4 - len(mine)) if len(mine) < 4 else [])
     return out
 
 
