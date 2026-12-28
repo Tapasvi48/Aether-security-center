@@ -47,22 +47,28 @@ class BudgetTests(unittest.TestCase):
 class SweepTests(unittest.TestCase):
     def test_every_address_is_swept_at_the_normal_rate(self):
         db.init_db()
-        full, budget = [], scanner._DialBudget()
+        cmds, budget = [], scanner._DialBudget()
+        host = ('<host><status state="up"/><address addr="%s" addrtype="ipv4"/><ports><extraports state="filtered" count="%d"/>'
+                '<extraports state="closed" count="%d"/><port protocol="tcp" portid="443"><state state="open"/></port></ports></host>')
 
-        def rest(value, _p, _s, _ph, _c, ports, *_a):
-            full.append((value, ports))
-            return {ANSWERS: {8765: {"nmap"}}, DROPS: {443: {"nmap"}}}, "nmap"
-        s = dict(db.get_settings(), nmap_enabled="1")
-        with mock.patch.object(scanner, "_DIALS", budget), mock.patch.object(scanner, "_QUIET", set()) as q, \
-             mock.patch.object(scanner, "_answers", side_effect=lambda a, *_: [x for x in a if x == ANSWERS]), \
-             mock.patch.object(scanner, "have", return_value=True), mock.patch.object(scanner, "_run_cancellable") as run, \
-             mock.patch.object(scanner, "_fast_discover_run", side_effect=rest):
-            got = scanner._capped_discover(f"{ANSWERS} {DROPS}", "standard", s, lambda m: None, None, None, [], None, None, [])
-        self.assertEqual(full, [(f"{ANSWERS} {DROPS}", None)])      # one run, every port, no pace of its own
-        run.assert_not_called()
-        self.assertEqual({ip: sorted(p) for ip, p in got.items()}, {ANSWERS: [8765], DROPS: [443]})
+        def run(cmd, *_a, **_k):
+            cmds.append(cmd)      # the second address refuses a few ports and drops the rest
+            return mock.Mock(returncode=0, stderr="", stdout='<nmaprun>' + host % (ANSWERS, 0, 65534) + host % (DROPS, 65530, 4)
+                             + '<runstats><finished exit="success"/><hosts up="2" down="0" total="2"/></runstats></nmaprun>')
+        s = dict(db.get_settings(), nmap_enabled="1", tcp_discovery_engine="nmap", fast_rate="1000", scan_rate_pps="1000")
+        notes, errs = [], []
+        with mock.patch.object(scanner, "_DIALS", budget), mock.patch.object(scanner, "_QUIET", {ANSWERS}) as q, \
+             mock.patch.object(scanner, "have", return_value=True), mock.patch.object(scanner, "_run_cancellable", side_effect=run), \
+             mock.patch.object(scanner, "tcp_scan_method", return_value=("connect", "test")):
+            got = scanner._capped_discover(f"{ANSWERS} {DROPS}", "standard", s, lambda m: None, None, None, errs, None, None, notes)
+        self.assertEqual(errs, [])
+        self.assertEqual(len(cmds), 1)                      # one run, every port, no pace of its own
+        self.assertIn("-p-", cmds[0])
+        self.assertEqual(cmds[0][cmds[0].index("--max-rate") + 1], "1000")
+        self.assertEqual({ip: sorted(p) for ip, p in got.items()}, {ANSWERS: [443], DROPS: [443]})
         self.assertEqual(q, {DROPS})
         self.assertEqual(sum(n for _t, n in budget.items), scanner.DIAL_LIMIT)   # the service check waits for these
+        self.assertIn("1 address(es) drop packets", notes[-1])
 
 
 class UdpTests(unittest.TestCase):

@@ -2126,30 +2126,6 @@ class _DialBudget:
 _DIALS = _DialBudget()
 
 
-def _answers(addrs, cancel_event=None):
-    """The addresses of `addrs` that refuse or accept most of 8 connections: a sweep of these leaves nothing open."""
-    ports = (443, 80, 22, 7, 1027, 10007, 30011, 47001)
-
-    def one(job):
-        if cancel_event is not None and cancel_event.is_set():
-            return job[0], False
-        try:
-            socket.create_connection(job, 1.5).close()
-            return job[0], True
-        except ConnectionRefusedError:
-            return job[0], True
-        except OSError:
-            return job[0], False
-    yes = {}
-    for i in range(0, len(addrs), 64):
-        grp = addrs[i:i + 64]
-        with ThreadPoolExecutor(max_workers=64) as ex:
-            got = list(ex.map(one, [(a, p) for a in grp for p in ports]))
-        for a, ok in got:
-            yes[a] = yes.get(a, 0) + ok
-    return [a for a in addrs if yes.get(a, 0) * 2 > len(ports)]
-
-
 _QUIET = set()            # addresses that drop packets, as of the last sweep
 
 
@@ -2183,6 +2159,14 @@ def _port_states(xml_text):
     return out
 
 
+def _remember_quiet(xml_text):
+    """Which addresses of this sweep dropped packets, by the sweep's own count. (Asking 8 ports beforehand called an
+    address with a few refused ports one that answers, and its service check then started while Docker was full.)"""
+    for ip, (_open, _yes, no) in _port_states(xml_text).items():
+        with _DIALS.lock:
+            (_QUIET.add if no > 200 else _QUIET.discard)(ip)
+
+
 def _capped_discover(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes):
     """The sweep behind Docker Desktop at the normal rate, one nmap run per address family: names are resolved here, and
     addresses that drop packets are remembered for the service check. None: not for this value (a large range)."""
@@ -2210,11 +2194,8 @@ def _capped_discover(value, profile, s, phase, cancel_event, ports, errors, excl
     if not addrs or len(addrs) > 256 or not have("nmap") or s.get("nmap_enabled") != "1":
         return None
     found = {}
-    live = set(_answers(addrs, cancel_event))
-    quiet = [a for a in addrs if a not in live]
     with _DIALS.lock:
-        _QUIET.difference_update(live)
-        _QUIET.update(quiet)
+        _QUIET.difference_update(addrs)
 
     def add(got):
         for ip, ps in got.items():
@@ -2225,6 +2206,7 @@ def _capped_discover(value, profile, s, phase, cancel_event, ports, errors, excl
         add(_fast_discover_run(a4, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)[0])
     if a6:
         add(_discover_v6(a6, s, phase, cancel_event, ports, errors, exclude))
+    quiet = [a for a in addrs if a in _QUIET]
     if quiet:
         with _DIALS.lock:
             _DIALS.items.append([time.monotonic(), DIAL_LIMIT])
@@ -2276,6 +2258,7 @@ def _discover_v6(value, s, phase, cancel_event=None, ports=None, errors=None, ex
         if errors is not None:
             errors.append(f"nmap -6: rc={proc.returncode} {(proc.stderr or '')[-100:]}")
         return {}
+    _remember_quiet(proc.stdout)
     if _nmap_no_host(proc.stdout, value, proc.stderr, exclude) and errors is not None:
         errors.append("nmap -6 looked at no address")
     return {ip: {p["port"]: {"nmap"} for p in rec["ports"]} for ip, rec in _parse_nmap(proc.stdout).items()
@@ -2427,6 +2410,7 @@ def _fast_discover_run(value, profile, s, phase, cancel_event=None, ports=None, 
                     ncmd = _disc_cmd("nmap", shard, full, plist, per_engine_rate, exclude, method=method)
                     nout, ncomplete = lane(ncmd)
                     if _nmap_xml_complete(nout):
+                        _remember_quiet(nout)
                         if errors is not None and _nmap_no_host(nout, shard, exclude=exclude):
                             errors.append("nmap looked at no address")
                         for ip, rec in _parse_nmap(nout).items():
@@ -2440,6 +2424,7 @@ def _fast_discover_run(value, profile, s, phase, cancel_event=None, ports=None, 
                     if complete:
                         raise RuntimeError("nmap returned incomplete XML")
                     return found   # partial XML is not parseable; the lane failure is recorded
+                _remember_quiet(out)
                 if _nmap_no_host(out, shard, exclude=exclude):
                     raise RuntimeError("looked at no address")   # tried once more, then a failed lane
                 for ip, rec in _parse_nmap(out).items():
