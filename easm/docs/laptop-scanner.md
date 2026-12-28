@@ -118,7 +118,24 @@ raw SYN packets do not, so every port looked closed. Settings -> **TCP scan meth
 - `auto` (default): raw SYN on Linux; TCP connect (`nmap -sT`, masscan skipped) when the container runs under Docker
   Desktop or WSL2, or once a scan sees a raw sweep come back empty where a short connect check finds open ports. The
   scan message says which was used and why. `EASM_DOCKER_DESKTOP=1` / `0` overrides the detection.
-- `raw`: always masscan + `nmap -sS`. `connect`: always `nmap -sT` (no OS fingerprint, it needs raw packets).
+- `raw`: always masscan + `nmap -sS`. `connect`: always `nmap -sT`.
+
+### OS detection
+
+Every scan names a host's OS from whatever evidence it gets, and the console says where the name came from
+(strongest first):
+
+- **host**: the host named its own OS over SMB (`smb-os-discovery`) or NTLM (`rdp-ntlm-info`, `http-ntlm-info`, ...,
+  Windows build number mapped to its release). Works over a connect scan.
+- **nmap**: `nmap -O` fingerprint. A SYN scan always runs it. A connect scan (WSL2 / Docker Desktop) first sends one
+  raw SYN to a port it just found open: if that is answered, raw packets do get through and `-O` runs alongside `-sT`;
+  if not, `-O` is skipped (it would see nothing). The result is cached for 15 minutes (5 after a miss).
+- **service**: `nmap -sV` matched a service signature that names the OS (`Service Info: OS: Windows`, `cpe:/o:...`).
+- **banner**: an OS name in a banner or HTTP `Server` header (`Apache/2.4.41 (Ubuntu)`).
+- **passive**: an OS CPE Shodan InternetDB lists for the address; never confirmed by the scan.
+
+A weaker source never replaces a stronger one, except that a generic name (`Linux`) takes a more specific one of the
+same family (`Ubuntu`). The evidence line is stored in `hosts.os_detail` and shown in the OS tooltip.
 
 Connect scans keep the packet-rate limit (`scan_rate_pps`, nmap `--max-rate`). A target the kernel routes through
 another interface than the default route (a split-tunnel VPN) is swept by nmap, because masscan only sends out of the

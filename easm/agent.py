@@ -343,7 +343,7 @@ def _collect(tid, sid, with_media=True):
     scan = db.one("SELECT status, message, started_at FROM scans WHERE id=?", (sid,)) or {}
     artifacts = db.rows("""SELECT ip, phase, tool, command, exit_code, duration_ms, bytes_out, truncated, timed_out,
                                   cancelled, output, created_at FROM scan_artifacts WHERE scan_id=? ORDER BY id LIMIT 3000""", (sid,))
-    hosts = db.rows("""SELECT ip, hostname, os_guess, os_source, asn, asn_holder, netname, country, org, whois, cdn
+    hosts = db.rows("""SELECT ip, hostname, os_guess, os_source, os_detail, asn, asn_holder, netname, country, org, whois, cdn
                        FROM hosts WHERE last_scan_id=? AND up=1""", (sid,))
     web = db.rows("""SELECT ip, port, scheme, status, title, server, tech, headers, missing_headers, tls_grade,
                             tls, cdn, waf, source, screenshot, snapshot_path, body_hash, favicon_hash, login_form

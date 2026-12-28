@@ -139,8 +139,20 @@ const portStatePill = (st) => {
 
 /* An OS name is a claim of differing strength: a fingerprint we ran, a guess read from a service banner, or the OS of
    an internal record this address correlates to. The table shows the name; the tooltip says how it was learned. */
-const OS_HOW = { nmap: "Nmap OS fingerprint", banner: "Inferred from a service banner — not a fingerprint" };
-const osNote = (r) => (r.os_guess ? (OS_HOW[r.os_source] || "Reported by a scan") : r.os ? "From the correlated internal asset record" : "");
+const OS_HOW = {
+  host: "Reported by the host itself (SMB / NTLM / RDP)",
+  nessus: "Nessus OS detection",
+  nmap: "Nmap OS fingerprint",
+  service: "From nmap service detection — the service names its OS",
+  banner: "Inferred from a service banner — not a fingerprint",
+  passive: "Shodan InternetDB — not confirmed by our scan",
+};
+/* how the OS was learned, plus the one line of evidence behind it (hosts.os_detail) when the scan kept one */
+const osHow = (r) => { const how = OS_HOW[r.os_source] || "Reported by a scan"; return r.os_detail ? `${how} · ${r.os_detail}` : how; };
+/* the weaker kinds of OS evidence carry a mini-tag in tables: a service signature is "likely", a banner or a passive
+   database entry is "inferred" */
+const OS_TAG = { service: "likely", banner: "inferred", passive: "inferred" };
+const osNote = (r) => (r.os_guess ? osHow(r) : r.os ? "From the correlated internal asset record" : "");
 /* Brand marks for operating systems and web technologies: Phosphor for Microsoft / Apple / generic Linux, otherwise a
    coloured Simple Icons (CC0) mark vendored under /static/logos/tech, so no asset name ever leaves for a third-party CDN.
    First match wins: specific distributions and products before the generic family. */
@@ -189,7 +201,7 @@ const techLine = (list, n = 3) => (list || []).length ? `<span class="inline-fle
 const osCell = (r) => {
   const v = r.os_guess || r.os || "";
   if (!v) return `<span class="text-muted" title="No operating system identified — nmap -O runs on the next scan">—</span>`;
-  return `<span class="inline-flex items-center gap-1.5 max-w-full" title="${esc(osNote(r))}">${brandIcon(v, 15) || ph("desktop-tower", "text-[15px] text-muted")}<span class="truncate">${esc(v)}</span>${r.os_source === "banner" ? `<span class="ml-1 text-[10.5px] uppercase tracking-wide text-muted align-middle">inferred</span>` : ""}</span>`;
+  return `<span class="inline-flex items-center gap-1.5 max-w-full" title="${esc(osNote(r))}">${brandIcon(v, 15) || ph("desktop-tower", "text-[15px] text-muted")}<span class="truncate">${esc(v)}</span>${r.os_guess && OS_TAG[r.os_source] ? `<span class="ml-1 text-[10.5px] uppercase tracking-wide text-muted align-middle">${OS_TAG[r.os_source]}</span>` : ""}</span>`;
 };
 
 /* Chart.js follows the console palette: Inter, cool greys, one blue accent, light tooltip */
@@ -940,7 +952,7 @@ async function openHost(ip) {
                 <div class="font-mono text-[30px] md:text-[36px] leading-none font-bold tracking-tight break-all">${esc(ip)}</div>
                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 mt-3 text-[13px] text-fg2">
                   ${h.hostname ? `<span class="font-mono">${esc(h.hostname)}</span>` : ""}
-                  ${h.os_guess ? `<span title="${esc(OS_HOW[h.os_source] || "Reported by a scan")}">${chip(h.os_guess)}</span>` : ""}
+                  ${h.os_guess ? `<span title="${esc(osHow(h))}">${chip(h.os_guess)}</span>` : ""}
                   ${h.asset && h.asset.name ? chip(h.asset.name, "text-accent border-accent/30") : ""}
                   ${h.asset && h.asset.lobs ? chip(h.asset.lobs) : ""}
                   ${h.asn ? `<span class="text-muted">${esc(h.asn)} ${esc(h.asn_holder || "")}</span>` : ""}
@@ -1615,8 +1627,8 @@ async function asIpPanel(ip) {
       const openPassive = open.length - openConfirmed;
       const sources = h.scan_sources || [];
       // never present a guess as a measurement: the label says how the OS was learned
-      const osHow = h.os_guess ? (OS_HOW[h.os_source] || "Reported by a scan") : "";
-      const osVal = h.os_guess ? `${esc(h.os_guess)}${osHow ? ` <span class="text-[12px] text-muted whitespace-nowrap">· ${esc(osHow)}</span>` : ""}`
+      const osWhy = h.os_guess ? osHow(h) : "";
+      const osVal = h.os_guess ? `${esc(h.os_guess)}${osWhy ? ` <span class="text-[12px] text-muted whitespace-nowrap">· ${esc(osWhy)}</span>` : ""}`
         : (h.asset && h.asset.os) ? `${esc(h.asset.os)} <span class="text-[12px] text-muted">· ${esc(osNote({ os: h.asset.os }))}</span>`
         : "—";
       b.innerHTML = `<button id="asd-tag" class="mb-3 inline-flex items-center gap-1.5 hover:bg-[#e4e7ec]" style="background:#eef0f3;color:#17181c;border:0;border-radius:14px;padding:4px 12px;font-size:13px;font-weight:500">${ph("plus", "text-[13px]")}Tag</button>
@@ -1632,7 +1644,7 @@ async function asIpPanel(ip) {
         ${prop("Cloud Account", `None <span class="italic" style="font-size:13px;color:#6b7280">(reference currently not resolved)</span>`)}
         ${prop("Nessus scan", `<span class="capitalize">${esc(String(h.nessus_status || "unknown").replaceAll("_", " "))}</span>${h.nessus_last_scan?.started_at ? ` <span class="text-muted text-[12px]">· ${esc(rel(h.nessus_last_scan.started_at))}</span>` : ""}`)}
         <details class="asd-det mt-4"><summary class="inline-flex items-center gap-2 cursor-pointer py-1.5 select-none list-none" style="font-size:15px;font-weight:600;color:#17181c"><span class="ph ph-caret-right" data-caret style="font-size:12px;color:#6b7280"></span>Additional properties</summary><div class="pl-1">
-          ${prop("Hostname", esc(h.hostname || "—"))}${prop("OS / device fingerprint", h.os_guess ? esc(osHow || "reported by the scan") : `<span class="text-muted">not identified${h.up ? " (nmap -O runs on the next scan)" : ""}</span>`)}${prop("Seed", `<span class="font-mono">${esc(nb(h.seed && h.seed.value, "—"))}</span>`)}${prop("Open ports", fmt(h.open_ports))}${prop("Risk", riskPill(h.risk))}${prop("Owner", esc(nb(h.owner, h.org, h.asn_holder)))}${prop("LOB", esc(nb(h.lob)))}${prop("Tags", (h.tags || []).length ? h.tags.map((t) => `<span class="r7pill-nr mr-1.5">${esc(t)}</span>`).join("") : "—")}${prop("Identity resolved", h.identity_at ? esc(rel(h.identity_at)) : "not yet — runs on the next scan")}</div></details>
+          ${prop("Hostname", esc(h.hostname || "—"))}${prop("OS / device fingerprint", h.os_guess ? esc(osWhy || "reported by the scan") : `<span class="text-muted">not identified${h.up ? " yet — the next scan tries nmap -O where raw packets work, plus SMB/RDP/NTLM, service and banner signals" : ""}</span>`)}${prop("Seed", `<span class="font-mono">${esc(nb(h.seed && h.seed.value, "—"))}</span>`)}${prop("Open ports", fmt(h.open_ports))}${prop("Risk", riskPill(h.risk))}${prop("Owner", esc(nb(h.owner, h.org, h.asn_holder)))}${prop("LOB", esc(nb(h.lob)))}${prop("Tags", (h.tags || []).length ? h.tags.map((t) => `<span class="r7pill-nr mr-1.5">${esc(t)}</span>`).join("") : "—")}${prop("Identity resolved", h.identity_at ? esc(rel(h.identity_at)) : "not yet — runs on the next scan")}</div></details>
         <details class="asd-det mt-1"><summary class="inline-flex items-center gap-2 cursor-pointer py-1.5 select-none list-none" style="font-size:15px;font-weight:600;color:#17181c"><span class="ph ph-caret-right" data-caret style="font-size:12px;color:#6b7280"></span>System properties</summary><div class="pl-1">
           ${prop("First discovered", dform(h.first_seen))}${prop("Last discovered", dform(h.last_seen))}${prop("Last scanned", h.last_seen ? `${dform(h.last_seen)}${h.last_scan_id ? ` <span class="text-muted text-[12px]">· scan #${h.last_scan_id}</span>` : ""}` : "—")}</div></details>
         <div class="mt-5 py-1.5" style="font-size:16px;font-weight:600;color:#17181c">Correlation information</div>

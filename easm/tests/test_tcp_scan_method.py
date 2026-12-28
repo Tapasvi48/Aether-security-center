@@ -129,10 +129,17 @@ class Commands(Clean):
             raw = scanner._nmap_detail_cmd("192.0.2.1", [22], "standard", dict(s))
             self.assertIn("-sS", raw)
             self.assertIn("-O", raw)
-            con = scanner._nmap_detail_cmd("192.0.2.1", [22], "standard", dict(s, tcp_scan_method="connect"))
+            with mock.patch.object(scanner, "_raw_probe", return_value=False) as probe:
+                con = scanner._nmap_detail_cmd("192.0.2.1", [22], "standard", dict(s, tcp_scan_method="connect"))
+            probe.assert_called_once_with("192.0.2.1", [22])
             self.assertIn("-sT", con)
             self.assertNotIn("-sS", con)
-            self.assertNotIn("-O", con)                  # OS fingerprinting sends raw packets
+            self.assertNotIn("-O", con)                  # raw SYN unanswered: OS fingerprinting would see nothing
+            # WSL2 / a connect scan where raw packets do get through: -O runs alongside -sT
+            with mock.patch.object(scanner, "_raw_probe", return_value=True):
+                con = scanner._nmap_detail_cmd("192.0.2.1", [22], "standard", dict(s, tcp_scan_method="connect"))
+            self.assertIn("-sT", con)
+            self.assertIn("-O", con)
 
     def test_connect_check_command(self):
         cmd = scanner._connect_cmd(["192.0.2.1"], {443, 22}, {"scan_rate_pps": "300", "fast_rate": "300"})

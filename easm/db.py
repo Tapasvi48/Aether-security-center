@@ -837,8 +837,10 @@ def init_db(recover=True):
         c.execute("ALTER TABLE hosts ADD COLUMN attribution TEXT DEFAULT 'unverified'")
     if "whois" not in hcols:  # full RDAP/whois + BGP record per host, stored as JSON at identity time
         c.execute("ALTER TABLE hosts ADD COLUMN whois TEXT")
-    if "os_source" not in hcols:  # how the OS was learned: nmap (fingerprint) | banner (inferred from a service)
+    if "os_source" not in hcols:  # how the OS was learned: host | nessus | nmap | service | banner | passive (osmap.SOURCES)
         c.execute("ALTER TABLE hosts ADD COLUMN os_source TEXT")
+    if "os_detail" not in hcols:  # the evidence behind os_guess in one line ("smb-os-discovery on 445: ...", "nmap -O 96%")
+        c.execute("ALTER TABLE hosts ADD COLUMN os_detail TEXT")
     if "miss_count" not in hcols:  # consecutive authoritative scans in which this live host did not answer
         c.execute("ALTER TABLE hosts ADD COLUMN miss_count INTEGER DEFAULT 0")
     if "cdn" not in hcols:  # CDN / shared-edge provider (cdncheck) — such IPs are not given full-port sweeps
@@ -916,17 +918,25 @@ def init_db(recover=True):
         auth.init_schema(c)
 
 
-_OS_RANK = {"nessus": 3, "nmap": 2, "banner": 1}
-
-
 def better_os(prev_os, prev_src, new_os, new_src):
-    """Keep the stronger OS claim: Nessus's native fingerprint > nmap -O > an inference from a service banner.
-    A weaker source never replaces a stronger one, but a stronger one always replaces a weaker one."""
+    """Keep the stronger OS claim (osmap.SOURCES: the host's own SMB/NTLM answer > Nessus > nmap -O > nmap -sV service
+    signature > a service banner > InternetDB). A weaker source never replaces a stronger one, but a stronger one
+    always replaces a weaker one."""
+    o, src, _d = better_os_detail(prev_os, prev_src, "", new_os, new_src, "")
+    return o, src
+
+
+def better_os_detail(prev_os, prev_src, prev_detail, new_os, new_src, new_detail):
+    """better_os, carrying each claim's evidence line along: (os, source, detail)."""
     if not new_os:
-        return (prev_os or "", prev_src or "") if prev_os else ("", "")
-    if prev_os and _OS_RANK.get(prev_src or "", 0) > _OS_RANK.get(new_src or "", 0):
-        return prev_os, prev_src
-    return new_os, new_src
+        return (prev_os or "", prev_src or "", prev_detail or "") if prev_os else ("", "", "")
+    if prev_os and osmap.rank(prev_src) > osmap.rank(new_src):
+        # a generic stronger name ("Linux") still takes a specific one of the same family from the newcomer
+        if prev_os.strip().lower() in osmap.GENERIC and new_os.strip().lower() not in osmap.GENERIC \
+                and osmap.family(new_os) == osmap.family(prev_os):
+            return new_os, prev_src, "; ".join(x for x in (prev_detail, new_detail) if x)
+        return prev_os, prev_src, prev_detail or ""
+    return new_os, new_src, new_detail or ""
 
 
 def backfill_os():
@@ -943,7 +953,8 @@ def backfill_os():
         texts += ["".join(str(x or "") for x in row) for row in c.execute("SELECT server, tech FROM web WHERE ip=?", (ip,))]
         name = osmap.from_texts(texts)
         if name:
-            c.execute("UPDATE hosts SET os_guess=?, os_source='banner' WHERE ip=? AND COALESCE(os_guess,'')=''", (name, ip))
+            c.execute("UPDATE hosts SET os_guess=?, os_source='banner', os_detail=? WHERE ip=? AND COALESCE(os_guess,'')=''",
+                      (name, "OS name in a stored service banner", ip))
     return len(hosts)
 
 

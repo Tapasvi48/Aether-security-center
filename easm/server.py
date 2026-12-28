@@ -2548,15 +2548,27 @@ def _host_identity(h, ports=None):
     add("Reverse DNS", h.get("hostname"),
         "Pointer record read during the active scan" if measured else "Passive intelligence (never confirmed by us)",
         "measured" if measured else "claimed")
-    # The OS is only "measured" when nmap fingerprinted it. A name taken from a service banner is an inference about
-    # what the host runs, and the UI says so rather than lending it the scanner's authority.
+    # The OS is "measured" only when the host reported it itself (SMB / NTLM / RDP), nmap fingerprinted it, or Nessus
+    # detected it. A service signature, a banner or a passive database is a claim about what the host runs, and the UI
+    # says so rather than lending it the scanner's authority. os_detail is the one line of evidence behind the name.
     if h.get("os_guess"):
-        if h.get("os_source") == "banner":
-            add("Device / OS", h.get("os_guess"), "Inferred from a service banner on this host", "claimed")
-        else:
-            add("Device / OS", h.get("os_guess"), "Nmap OS fingerprint", "measured")
+        label, kind = OS_SOURCE_FACT.get(h.get("os_source") or "", OS_SOURCE_FACT["nmap"])
+        detail = str(h.get("os_detail") or "").strip()
+        add("Device / OS", h.get("os_guess"), f"{label} · {detail}" if detail else label, kind)
     add("Attribution", h.get("attribution"), "Set by an operator during review", "operator")
     return facts
+
+
+# how hosts.os_source learned the OS -> (fact source text, fact kind); an empty / unknown source keeps the old fallback
+# (a scan result from before os_source was recorded came from nmap -O)
+OS_SOURCE_FACT = {
+    "host": ("Reported by the host itself (SMB / NTLM / RDP)", "measured"),
+    "nessus": ("Nessus OS detection", "measured"),
+    "nmap": ("Nmap OS fingerprint", "measured"),
+    "service": ("From nmap service detection — the service names its OS", "claimed"),
+    "banner": ("Inferred from a service banner on this host", "claimed"),
+    "passive": ("Shodan InternetDB — not confirmed by our scan", "claimed"),
+}
 
 
 # a change logged while the host was scanned for the first time: the pages say "found", not "new" (easm/firstscan.py)

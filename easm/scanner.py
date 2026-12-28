@@ -946,6 +946,17 @@ def _parse_nmap(xml_text):
                    for m in host.findall("os/osmatch")]
         os_el = max(matches, key=lambda m: m[0])[1] if matches else None
         rec = out.setdefault(addr, {"hostname": hn.get("name") if hn is not None else "", "os_guess": os_el.get("name") if os_el is not None else "", "ports": [], "vulns": []})
+        # Every OS signal this run gave, each with its source (osmap.SOURCES): nmap -O when it could run, the host's own
+        # answer over SMB / NTLM / RDP, the OS a -sV service signature names, and banner / Server-header text. A connect
+        # scan (Docker Desktop) has no -O, so the other signals are what names the OS there.
+        os_cands = []
+        if os_el is not None:
+            acc = max(matches, key=lambda m: m[0])[0]
+            os_cands.append((os_el.get("name"), "nmap", f"nmap -O best match, accuracy {acc}%"))
+        for scr in host.findall("hostscript/script"):
+            name, why = osmap.from_script(scr.get("id"), scr.get("output"), {e.get("key"): e.text for e in scr.iter("elem")})
+            if name:
+                os_cands.append((name, "host", why))
         if hn is not None and hn.get("type"):
             rec["hostname_type"] = hn.get("type")   # "user" = the name the scan was given; "PTR" = reverse DNS
         if host.get("timedout") == "true":
@@ -971,9 +982,27 @@ def _parse_nmap(xml_text):
             portno = int(p.get("portid"))
             tls = None
             banner = ""
+            if svc is not None and (svc.get("method") or "").lower() != "table":
+                # -sV's service signature can name the OS ("Service Info: OS: Windows", cpe:/o:...): a claim made by the
+                # software answering, measured against nmap's signature database, not a stack fingerprint
+                sname = svc.get("product") or svc.get("name") or "service"
+                for c_ in svc.findall("cpe"):
+                    nm = osmap.from_cpe(c_.text)
+                    if nm:
+                        os_cands.append((nm, "service", f"nmap -sV on {p.get('portid')} ({sname}): {c_.text}"))
+                if svc.get("ostype"):
+                    os_cands.append((osmap.from_ostype(svc.get("ostype")), "service",
+                                     f"nmap -sV on {p.get('portid')} ({sname}): OS {svc.get('ostype')}"))
             for scr in p.findall("script"):
+                if scr.get("id") in osmap.HOST_SCRIPTS:
+                    name, why = osmap.from_script(scr.get("id"), scr.get("output"), {e.get("key"): e.text for e in scr.iter("elem")})
+                    if name:
+                        os_cands.append((name, "host", f"{why} (port {p.get('portid')})"))
+                elif scr.get("id") == "http-headers":
+                    rec.setdefault("os_texts", []).extend(osmap.http_header_texts(scr.get("output")))
                 if scr.get("id") == "banner":
                     banner = re.sub(r"\s+", " ", scr.get("output") or "").strip()[:160]
+                    rec.setdefault("os_texts", []).append(banner)
                 elif scr.get("id") == "ssl-cert":
                     out_tls = {e.get("key"): e.text for e in scr.findall("elem")}
                     tls = {"subject": out_tls.get("commonName", ""), "issuer": out_tls.get("issuer", ""), "raw": scr.get("output", "")[:400]}
@@ -988,6 +1017,7 @@ def _parse_nmap(xml_text):
                                  "cpe": [c_.text for c_ in svc.findall("cpe") if c_.text] if svc is not None else [],
                                  "tls": tls, "http": None,
                                  **({"service_hint": hint} if hint else {})})
+        rec["os_guess"], rec["os_source"], rec["os_detail"] = osmap.pick(os_cands)
     return out
 
 
@@ -2678,7 +2708,7 @@ def _nmap_detail_cmd(value, ports, profile, s, retries=1):
     # versions, safe default scripts + vulnerability scripts, one OS guess · thorough = full version probes, longer
     # script time. Measured on 4 slow ports: full version probing 115 s, light 11 s.
     mode = (s.get("nmap_mode") or ("thorough" if profile == "thorough" else "standard")).lower()
-    if s.get("os_detect_enabled", "1") == "1" and mode != "fast" and method != "connect":
+    if s.get("os_detect_enabled", "1") == "1" and mode != "fast" and os_fingerprint_ok(value, method, ports):
         # No --osscan-limit: that flag makes nmap skip OS detection unless it sees an open *and* a closed port, and a
         # host behind a default-deny firewall has no closed ports to offer — so the flag silently disabled
         # fingerprinting on exactly the hosts we care about. The live-host set is small, so the probe cost is bounded.
@@ -2713,6 +2743,11 @@ def _nmap_detail_cmd(value, ports, profile, s, retries=1):
     scripts += ["banner", "ssl-cert", "http-title", "http-headers"] if mode != "fast" else ["ssl-cert", "http-title"]
     if s.get("nmap_vuln_scripts", "1") == "1":
         scripts += ["ssl-heartbleed", "smb-protocols", *NSE_VULN_SCRIPTS]
+    if s.get("os_detect_enabled", "1") == "1":
+        # the host's own answer about its OS (SMB, and NTLM's Windows build over RDP / HTTP / SMTP / MSSQL ...): safe
+        # scripts already in "default", listed so fast mode and the command preview carry them too. They work over a
+        # connect scan, so they name the OS where -O cannot run (Docker Desktop)
+        scripts += list(osmap.HOST_SCRIPTS)
     if s.get("nmap_exposure_scripts", "1") == "1":
         # services that answer without authentication (redis / mongodb / memcached / vnc / ftp-anon / x11 ...): safe
         # scripts whose portrule limits them to their own service, so a host without one pays nothing (findings.py)
@@ -2866,6 +2901,53 @@ def tcp_scan_method(s=None):
     if dd:
         return "connect", f"{dd}: its network does not carry raw SYN packets reliably"
     return "raw", ""
+
+
+RAW_PROBE_TTL = 900          # seconds an answered raw-packet probe is trusted before it is tried again
+RAW_PROBE_TTL_FAIL = 300     # ... and an unanswered one (a stale port can make one probe miss)
+_RAW_PROBE = {}              # {"ok": bool, "at": monotonic, "why": str}: last raw-packet probe in this process
+
+
+def _raw_probe(ip, ports, timeout=20):
+    """Send raw SYNs (nmap -sS) to up to 3 ports a connect scan just found open. An answer (open, or even closed) means
+    raw packets do reach the target and come back from this machine - Docker Engine in WSL2, a Linux host, a VM with
+    NAT - so nmap -O can fingerprint it. "filtered" (no answer) means raw packets are lost on the way, as Docker
+    Desktop's network often does. One probe per RAW_PROBE_TTL; a failure to run nmap counts as no answer."""
+    now = time.monotonic()
+    if _RAW_PROBE and now - _RAW_PROBE["at"] < (RAW_PROBE_TTL if _RAW_PROBE["ok"] else RAW_PROBE_TTL_FAIL):
+        return _RAW_PROBE["ok"]
+    plist = ",".join(str(int(p)) for p in list(ports)[:3])
+    cmd = ["nmap", "-sS", "-Pn", "-n", "--max-retries", "1", "--host-timeout", f"{timeout}s", "-oX", "-",
+           "-p", plist, str(ip)]
+    ok, why = False, "no answer to a raw SYN"
+    try:
+        proc = _run_cancellable(cmd, timeout + 10)
+        root = ET.fromstring(proc.stdout or "<x/>")
+        for pe in root.findall("host/ports/port"):
+            st = pe.find("state")
+            if st is not None and st.get("state") in ("open", "closed"):
+                ok, why = True, f"raw SYN to {ip}:{pe.get('portid')} answered ({st.get('state')})"
+                break
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ET.ParseError) as e:
+        why = f"raw probe failed: {str(e)[:60]}"
+    with _RAW_LOCK:
+        _RAW_PROBE.update(ok=ok, at=now, why=why)
+    return ok
+
+
+def os_fingerprint_ok(value, method, ports=()):
+    """Whether nmap -O can run with this command. Its probes are raw packets: a SYN scan sends those already. A connect
+    scan (Docker Desktop / WSL2 detection, or Settings) gets -O when a live raw SYN to one of the host's known open
+    ports is answered (_raw_probe) - so a scanner in WSL2 whose raw packets do get through fingerprints the OS - and
+    not when it is lost. Without NET_RAW, or over IPv6 (always connect), -O cannot run."""
+    if method != "connect":
+        return True
+    if _six(value) or not _has_net_raw():
+        return False
+    open_ports = sorted(int(p) for p in ports or () if 0 < int(p) <= 65535)
+    if intel.is_ip(str(value)) and open_ports:
+        return _raw_probe(str(value), open_ports)
+    return bool(_RAW_PROBE.get("ok"))   # a range / preview: the last probe's answer
 
 
 def _tcp_flag(method):
@@ -3117,10 +3199,13 @@ def _merge_rec(dst, rec):
         dst["hostname"] = rec["hostname"]
         if rec.get("hostname_type"):
             dst["hostname_type"] = rec["hostname_type"]
-    if rec.get("os_guess") and not dst.get("os_guess"):
-        dst["os_guess"] = rec["os_guess"]
-        if rec.get("os_source"):
-            dst["os_source"] = rec["os_source"]
+    if rec.get("os_guess"):
+        # strongest evidence wins (osmap.SOURCES); an unlabelled guess is an nmap -O fingerprint (older callers)
+        dst["os_guess"], dst["os_source"], dst["os_detail"] = db.better_os_detail(
+            dst.get("os_guess"), dst.get("os_source") or ("nmap" if dst.get("os_guess") else ""), dst.get("os_detail"),
+            rec["os_guess"], rec.get("os_source") or "nmap", rec.get("os_detail"))
+    if rec.get("os_texts"):
+        dst.setdefault("os_texts", []).extend(rec["os_texts"])
     return dst
 
 
@@ -3710,11 +3795,14 @@ def _apply_host(scan_id, ip, rec, settings, first_baseline, partial=False, targe
     # An OS is only ever learned, never un-learned: a scan that got no fingerprint keeps the previous one instead of
     # blanking it. `os_source` says how we know — nmap's own fingerprint, or a name that appeared in a service banner.
     osv, os_src = rec.get("os_guess") or "", (rec.get("os_source") or "nmap" if rec.get("os_guess") else "")
-    if not osv:
-        osv = osmap.from_banners(rec)
-        os_src = "banner" if osv else ""
-    prev_h = db.one("SELECT os_guess, os_source FROM hosts WHERE ip=?", (ip,)) or {}
-    osv, os_src = db.better_os(prev_h.get("os_guess"), prev_h.get("os_source"), osv, os_src)
+    os_det = rec.get("os_detail") or ""
+    bnr = osmap.from_banners(rec)
+    if bnr:
+        # a banner can still refine a generic name ("Linux" from -sV, "Ubuntu" from Apache's Server header)
+        osv, os_src, os_det = db.better_os_detail(osv, os_src, os_det, bnr, "banner", "OS name in a service banner or HTTP Server header")
+    prev_h = db.one("SELECT os_guess, os_source, os_detail FROM hosts WHERE ip=?", (ip,)) or {}
+    osv, os_src, os_det = db.better_os_detail(prev_h.get("os_guess"), prev_h.get("os_source"), prev_h.get("os_detail"),
+                                              osv, os_src, os_det)
     # A host is alive only on active evidence. A third-party database still listing an address (InternetDB keeps
     # records for weeks) must not revive a host our own scans found offline, nor reset its miss counter.
     alive = (any(evidence.classify(w.get("source")) != "passive" for w in (rec.get("web") or []))
@@ -3726,18 +3814,19 @@ def _apply_host(scan_id, ip, rec, settings, first_baseline, partial=False, targe
     # port_close_misses silent scans, raised "Host … was reachable before but did not answer" for an address that never
     # answered at all.
     port_at = t if any(p.get("source") and evidence.classify(p["source"]) != "passive" for p in rec["ports"]) else None
-    c.execute("""INSERT INTO hosts(ip, ip_num, target_id, hostname, os_guess, os_source, up, first_seen, last_seen, last_scan_id, open_ports, risk, port_scanned_at)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+    c.execute("""INSERT INTO hosts(ip, ip_num, target_id, hostname, os_guess, os_source, os_detail, up, first_seen, last_seen, last_scan_id, open_ports, risk, port_scanned_at)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                  ON CONFLICT(ip) DO UPDATE SET
                  hostname=CASE WHEN COALESCE(excluded.hostname,'')<>'' THEN excluded.hostname ELSE hosts.hostname END,
                  target_id=COALESCE(hosts.target_id, excluded.target_id),
                  os_guess=CASE WHEN COALESCE(excluded.os_guess,'')<>'' THEN excluded.os_guess ELSE hosts.os_guess END,
                  os_source=CASE WHEN COALESCE(excluded.os_source,'')<>'' THEN excluded.os_source ELSE hosts.os_source END,
+                 os_detail=CASE WHEN COALESCE(excluded.os_guess,'')<>'' THEN excluded.os_detail ELSE hosts.os_detail END,
                  up=CASE WHEN ?=1 THEN 1 ELSE hosts.up END,
                  miss_count=CASE WHEN ?=1 THEN 0 ELSE hosts.miss_count END, last_seen=excluded.last_seen,
                  last_scan_id=excluded.last_scan_id, open_ports=excluded.open_ports, risk=excluded.risk,
                  port_scanned_at=COALESCE(excluded.port_scanned_at, hosts.port_scanned_at)""",
-              (ip, num, target_id, rec.get("hostname", ""), osv, os_src, 1 if alive else 0, t, t, scan_id, n_open, risk, port_at,
+              (ip, num, target_id, rec.get("hostname", ""), osv, os_src, os_det, 1 if alive else 0, t, t, scan_id, n_open, risk, port_at,
                1 if alive else 0, 1 if alive else 0))
     # per-finding priority needs the host row (its seed's criticality and surface), so it is computed after the upsert
     priority.refresh([ip], commit=False, s=settings)
@@ -4987,7 +5076,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                                (db.iso(), tid, ip, srcname.strip()))
             if prec.get("intel"):
                 db.save_intel(pc, ip, prec["intel"])
-            if prec.get("ports") or prec.get("vulns") or prec.get("hostnames"):
+            if prec.get("ports") or prec.get("vulns") or prec.get("hostnames") or prec.get("os_guess"):
                 merge_into(ip, prec)
                 with _apply_lock:
                     rec = merged[ip]

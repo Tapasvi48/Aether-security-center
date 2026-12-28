@@ -29,7 +29,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import db, egress
+from . import db, egress, osmap
 from .cache import cached_call, peek
 
 # A deep engine that stopped because the operator cancelled its scan. The worker turns this into a ScanCancelled, so
@@ -626,6 +626,12 @@ def _passive_lookup_ip(ip, s, sources=None):
                        for p in data.get("ports") or []], "internetdb")
             add_cves(data.get("vulns"), via="internetdb")
             out["hostnames"] = list(data.get("hostnames") or [])[:2]
+            # an OS CPE Shodan recorded for the address: the weakest OS claim (osmap 'passive'), shown as unconfirmed
+            for cpe in data.get("cpes") or []:
+                nm = osmap.from_cpe(cpe)
+                if nm:
+                    out["os_guess"], out["os_source"], out["os_detail"] = nm, "passive", f"Shodan InternetDB: {cpe}"
+                    break
     if "virustotal" in want and s.get("vt_key"):
         cache_id = hashlib.sha256(str(s["vt_key"]).encode()).hexdigest()[:12]
         data, err = cached_call("provider-virustotal", f"{ip}:{cache_id}", 1800, lambda: virustotal_ip(ip, s["vt_key"]))

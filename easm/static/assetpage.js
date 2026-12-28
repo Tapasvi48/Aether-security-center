@@ -76,7 +76,7 @@
     const names = d.hostnames || [];
     const seed = h.seed || {};
     const os = h.os_guess ? `${esc(h.os_guess)}` : (h.asset && h.asset.os) ? esc(h.asset.os) : `<span class="text-muted">Not identified</span>`;
-    const osTip = h.os_guess ? (OS_HOW[h.os_source] || "Reported by a scan") : (h.asset && h.asset.os) ? "From the correlated inventory record" : "";
+    const osTip = h.os_guess ? osHow(h) : (h.asset && h.asset.os) ? "From the correlated inventory record" : "";
     const org = nb(h.org, h.asn_holder) || "—";
     const tags = h.tags || [];
     const c = d.counts, bs = c.by_severity || {}, [band, bandCls, bandBg] = riskWord(h.risk || 0);

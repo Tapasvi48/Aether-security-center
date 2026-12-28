@@ -456,7 +456,7 @@ def ingest(job, payload, cancelled=False):
 
     def rec(ip):
         if ip not in recs:
-            recs[ip] = {"ports": [], "vulns": [], "web": [], "hostname": "", "os_guess": "", "os_source": ""}
+            recs[ip] = {"ports": [], "vulns": [], "web": [], "hostname": "", "os_guess": "", "os_source": "", "os_detail": ""}
         return recs[ip]
 
     for h in host_rows:
@@ -467,6 +467,7 @@ def ingest(job, payload, cancelled=False):
         r["hostname"] = h.get("hostname") or ""
         r["os_guess"] = h.get("os_guess") or ""
         r["os_source"] = h.get("os_source") or ""
+        r["os_detail"] = h.get("os_detail") or ""
     refuted = {}   # ip -> {(port, proto)} the worker's nmap probed and did not find open (check_note set)
     for p in payload.get("ports") or []:
         ip = str(p.get("ip") or "")
