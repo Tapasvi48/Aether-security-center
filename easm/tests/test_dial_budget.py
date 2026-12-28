@@ -60,15 +60,15 @@ class SweepTests(unittest.TestCase):
         with mock.patch.object(scanner, "_DIALS", budget), mock.patch.object(scanner, "_QUIET", {ANSWERS}) as q, \
              mock.patch.object(scanner, "have", return_value=True), mock.patch.object(scanner, "_run_cancellable", side_effect=run), \
              mock.patch.object(scanner, "tcp_scan_method", return_value=("connect", "test")):
-            got = scanner._capped_discover(f"{ANSWERS} {DROPS}", "standard", s, lambda m: None, None, None, errs, None, None, notes)
+            got = scanner._capped_discover(f"{ANSWERS} {DROPS} 198.18.0.3", "standard", s, lambda m: None, None, None, errs, None, None, notes)
         self.assertEqual(errs, [])
         self.assertEqual(len(cmds), 1)                      # one run, every port, no pace of its own
         self.assertIn("-p-", cmds[0])
         self.assertEqual(cmds[0][cmds[0].index("--max-rate") + 1], "1000")
         self.assertEqual({ip: sorted(p) for ip, p in got.items()}, {ANSWERS: [443], DROPS: [443]})
-        self.assertEqual(q, {DROPS})
+        self.assertEqual(q, {DROPS, "198.18.0.3"})          # the third is not in the output: no open port there
         self.assertEqual(sum(n for _t, n in budget.items), scanner.DIAL_LIMIT)   # the service check waits for these
-        self.assertIn("1 address(es) drop packets", notes[-1])
+        self.assertIn("2 address(es) drop packets", notes[-1])
 
 
 class UdpTests(unittest.TestCase):

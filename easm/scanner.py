@@ -2195,7 +2195,7 @@ def _capped_discover(value, profile, s, phase, cancel_event, ports, errors, excl
         return None
     found = {}
     with _DIALS.lock:
-        _QUIET.difference_update(addrs)
+        _QUIET.update(addrs)   # until the sweep shows one that answers: nmap --open leaves out an address without an open port
 
     def add(got):
         for ip, ps in got.items():
