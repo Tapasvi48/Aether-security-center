@@ -47,6 +47,7 @@
   const cap = (s) => String(s || "").replace(/^./, (c) => c.toUpperCase());
   const SEVTONE = { critical: "text-crit", high: "text-serious", medium: "text-warn", low: "text-info", info: "text-fg2" };
   EX.FACETS = {
+    active: { label: "Active ports", icon: "pulse", single: true, fmt: (e) => e.label || (e.value === "1" ? "With active ports" : "No active ports") },
     port: { label: "Port", icon: "plugs-connected", fmt: (e) => `${e.value}${typeof SVCNAME !== "undefined" && SVCNAME[e.value] ? ` · ${SVCNAME[e.value]}` : ""}`, mono: true },
     service: { label: "Service", icon: "plug" },
     product: { label: "Product", icon: "package" },
@@ -62,7 +63,7 @@
     os: { label: "OS", icon: "desktop" }, netname: { label: "Network", icon: "network" },
     name: { label: "Finding", icon: "bug-beetle" }, hostname: { label: "Hostname", icon: "textbox" }, response: { label: "Response", icon: "chat-text" }, first_days: { label: "First seen", icon: "calendar-plus", single: true, fmt: (e) => e.label || `Last ${e.value} days` },
     cloud: { label: "Cloud provider", icon: "cloud" }, vt: { label: "VirusTotal", icon: "shield-check", single: true, fmt: (e) => e.label || cap(e.value) }, nessus: { label: "Nessus scan", icon: "shield-check", fmt: (e) => e.label || cap(String(e.value).replace(/_/g, " ")) }, type: { label: "Type", icon: "tag", fmt: (e) => e.label || "IP address" },
-    ips: { label: "Asset", icon: "monitor", fmt: (e) => e.label || e.value, find: async (q) => ((await api(`/explore/hosts?${EX.qs({ q, size: 50, facets: "0" })}`)).rows || []).map((r) => ({ value: r.ip, label: r.hostname ? `${r.ip} · ${r.hostname}` : r.ip })) },
+    ips: { label: "Asset", icon: "monitor", fmt: (e) => e.label || e.value, find: async (q) => ((await api(`/explore/hosts?${EX.qs({ q, size: 50, facets: "0", live: "all" })}`)).rows || []).map((r) => ({ value: r.ip, label: r.hostname ? `${r.ip} · ${r.hostname}` : r.ip })) },
     org: { label: "Owner / Org", icon: "buildings" }, public: { label: "Public?", icon: "globe-simple", fmt: (e) => e.label || (e.value === "1" ? "Public" : "Private") }, ipver: { label: "IP version", icon: "hash", fmt: (e) => e.label || `IPv${e.value}` },
     risk_band: { label: "Risk", icon: "gauge", fmt: (e) => e.label || cap(e.value) }, seen_days: { label: "Last seen", icon: "calendar-blank", single: true, fmt: (e) => e.label || `Last ${e.value} days` },
     attribution: { label: "Attribution", icon: "git-fork", fmt: (e) => cap(e.value) }, tag: { label: "Tag", icon: "tag" },
@@ -183,8 +184,8 @@
   };
 
   /* ---------------------------------------------------------------- Assets tab */
-  const ASSET_FACETS = ["ips", "port", "service", "severity", "risk_band", "kev", "asn", "netname", "org", "country", "target", "os", "ipver", "public", "cloud", "type", "nessus", "web", "cert", "attribution", "tag", "seen_days"];
-  const ASSET_LEAD = ["port", "service", "severity"];
+  const ASSET_FACETS = ["active", "ips", "port", "service", "severity", "risk_band", "kev", "asn", "netname", "org", "country", "target", "os", "ipver", "public", "cloud", "type", "nessus", "web", "cert", "attribution", "tag", "seen_days"];
+  const ASSET_LEAD = ["active", "port", "service", "severity"];
   const ASSET_SORTS = { ip: "ip", network: "netname", asn: "asn", owner: "org", os: "os", ports: "ports", findings: "findings", risk: "risk", last: "last_seen" };
 
   async function exAssets(v) {
@@ -202,7 +203,7 @@
     v.innerHTML = `<div class="space-y-4 anim">
       <div class="flex gap-1 border-b border-[#e4e6eb]"><button data-asset-tab="assets" class="r7tab on shrink-0">Assets</button><button data-asset-tab="seeds" class="r7tab shrink-0">Seeds</button></div>
       <div class="flex flex-wrap items-end justify-between gap-3">
-        <div class="text-[13.5px] text-fg2"><span id="as-total" class="tnum font-semibold text-fg">—</span> assets</div>
+        <div class="text-[13.5px] text-fg2"><span id="as-total" class="tnum font-semibold text-fg">—</span> assets<span id="as-split"></span></div>
         <div class="flex flex-wrap items-center gap-2">
           <button id="as-csv" class="btn btn-ghost h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px]" title="Download every asset matching the search and filters">${ph("download-simple", "text-[14px]")}Export CSV</button>
           <button id="as-scan" class="btn btn-accent h-9 px-3.5 inline-flex items-center gap-1.5 text-[13px]">${ph("play", "text-[13px]")}Scan surface</button>
@@ -217,7 +218,6 @@
           <span id="as-tokens" class="flex flex-wrap items-center gap-1"></span>
           <button id="as-cols" class="tu-btn ml-auto" title="Show or hide columns">${ph("columns", "text-[14px]")}Columns${ph("caret-down", "text-[11px] opacity-70")}</button></div>
         <div id="as-facets"></div></div>
-      <div id="as-silent" class="hidden"></div>
       <div class="card overflow-hidden"><div class="overflow-auto max-h-[70vh]"><table id="as-table" data-native-filters="1" class="text-[13px] w-full">
         <thead id="as-head"></thead>
         <tbody id="as-body"></tbody></table></div>
@@ -234,6 +234,11 @@
     const boolPill = (on) => `<span class="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-0.5 text-[13px] font-medium ${on ? "bg-good/12 text-good" : "bg-surface2 text-fg2"}">${ph(on ? "check-circle" : "prohibit", "text-[13px]")}${on ? "True" : "False"}</span>`;
     const nessusPill = (s) => { const val = typeof s === "object" && s ? s.status : s; const cfg = { pending: ["Pending", "bg-warn/12 text-warn"], running: ["Running", "bg-accent/12 text-accent"], ok: ["Complete", "bg-good/12 text-good"], imported: ["Imported", "bg-good/12 text-good"], error: ["Failed", "bg-crit/12 text-crit"], not_configured: ["Not configured", "bg-surface2 text-muted"] }[String(val || "unknown").toLowerCase()] || [cap(val || "Unknown"), "bg-surface2 text-muted"];
       return `<span title="${esc(typeof s === "object" && s ? s.message || "" : "")}" class="inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-medium ${cfg[1]}">${cfg[0]}</span>`; };
+
+    /* an asset without a confirmed open port: say so, and name the ports a public database lists for it */
+    const noPorts = (r) => { const l = r.listed_ports || [], nums = [...new Set(l.map((p) => p.port))], src = l.length ? engNames(l[0].source) : "";
+      const tip = !l.length ? "Our scan found no open port here" : `${src} lists ${nums.join(", ")}. ${l.some((p) => p.state === "claimed") ? "Our scan has not confirmed them." : "Our scan did not find them open."}`;
+      return `<span title="${esc(tip)}"><span class="inline-flex items-center gap-1 rounded-full bg-warn/12 text-warn px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap">${ph("plugs", "text-[12px]")}No active ports</span>${l.length ? `<span class="block text-[11.5px] text-muted mt-0.5 truncate">${esc(src)}: <span class="font-mono">${esc(nums.slice(0, 4).join(", "))}${nums.length > 4 ? ` +${nums.length - 4}` : ""}</span></span>` : ""}</span>`; };
 
     /* every column defined once: header classes, cell renderer, the server filter its funnel opens, show/hide */
     const COLDEFS = [
@@ -259,7 +264,7 @@
         val: (r, d) => r.os_guess || d.a.os || r.os || "", cell: (r, d) => `<span class="block truncate max-w-[190px]">${osCell({ ...r, os: d.a.os })}</span>` },
       { id: "ports", facet: "port", label: "Open ports", th: "px-2", td: "px-2 py-2.5", sort: "ports",
         val: (r, d) => d.portAll.length || r.open_ports || 0,
-        cell: (r, d) => `<span class="tnum text-fg">${fmt(d.portAll.length || r.open_ports || 0)}</span>${d.portShow ? `<div class="text-[11.5px] text-muted font-mono truncate" title="${esc(d.portAll.join(", "))}">${esc(d.portShow)}</div>` : ""}` },
+        cell: (r, d) => !d.portAll.length ? noPorts(r) : `<span class="tnum text-fg">${fmt(d.portAll.length || r.open_ports || 0)}</span>${d.portShow ? `<div class="text-[11.5px] text-muted font-mono truncate" title="${esc(d.portAll.join(", "))}">${esc(d.portShow)}</div>` : ""}` },
       { id: "nessus", extra: true, facet: "nessus", label: "Nessus scan", th: "px-2", td: "px-2 py-2.5",
         cell: (r) => nessusPill(r.nessus_status) },
       { id: "findings", facet: "severity", label: "Findings", th: "px-2", td: "px-2 py-2.5", sort: "findings",
@@ -324,6 +329,12 @@
       const rows = filteredRows(), total = data.total || 0, pages = Math.max(1, Math.ceil(total / S.size));
       const from = total ? (S.page - 1) * S.size + 1 : 0, to = Math.min(total, S.page * S.size);
       $("#as-total", v).textContent = fmt(data.total_all ?? total);
+      // counts of the current list with and without active ports; each is a filter
+      const sp = $("#as-split", v), cnt = Object.fromEntries((facets.active || []).map((x) => [x.value, x.n])), cur = (S.f.active || [])[0] || "";
+      if (sp && facets.active) {
+        sp.innerHTML = [["1", "with active ports"], ["0", "with no active ports"]].map(([k, l]) => ` · <button type="button" data-active="${k}" aria-pressed="${cur === k}" class="hover:text-accent hover:underline ${cur === k ? "text-accent font-medium" : ""}"><span class="tnum font-semibold">${fmt(cnt[k] || 0)}</span> ${l}</button>`).join("");
+        sp.querySelectorAll("[data-active]").forEach((b) => b.onclick = () => { S.f.active = cur === b.dataset.active ? [] : [b.dataset.active]; S.page = 1; pushNext = true; renderHead(); load(); });
+      }
       const anyS = !!(S.q || S.watched || S.critical || S.new_ports || Object.keys(S.scope).length || ASSET_FACETS.some((k) => S.f[k].length));
       const vdefs = COLDEFS.filter((c) => S.cols[c.id] !== false), span = vdefs.length + 1;
       body.innerHTML = rows.length ? rows.map((r) => rowTr(r, vdefs)).join("") : emptyRow(span, anyS ? "No assets match these filters." : "No assets yet — run a scan to populate the unified model.", anyS ? null : ["Run a scan", "#dashboard"]);
@@ -349,7 +360,7 @@
       const want = sig !== lastSig;
       if (!data.rows.length) skel(); else body.style.opacity = ".55";
       let d;
-      try { d = await api(`/explore/hosts?${EX.qs({ ...p, page: S.page, size: S.size, facets: want ? ASSET_FACETS.join(",") : "0" })}`); }
+      try { d = await api(`/explore/hosts?${EX.qs({ ...p, live: "all", page: S.page, size: S.size, facets: want ? ASSET_FACETS.join(",") : "0" })}`); }
       catch (e) { if (my === seq && !viewStale(v)) body.innerHTML = emptyRow(COLDEFS.filter((c) => S.cols[c.id] !== false).length + 1, e.message || "Could not load assets."); return; }
       if (my !== seq || viewStale(v)) return;   // a newer search, or the reader navigated away mid-fetch
       body.style.opacity = "";
@@ -369,7 +380,7 @@
     const toggle = (k) => () => { S[k] = !S[k]; S.page = 1; exAssetsRepaint(); };
     $("#as-watch", v).onclick = toggle("watched"); $("#as-crit", v).onclick = toggle("critical"); $("#as-newp", v).onclick = toggle("new_ports");
     $("#as-cols", v).onclick = (e) => { e.stopPropagation(); openColsMenu(e.currentTarget); };
-    $("#as-csv", v).onclick = () => EX.download(`/explore/hosts?${EX.qs({ ...params(), format: "csv" })}`, `${fmt(data.total || 0)} assets`);
+    $("#as-csv", v).onclick = () => EX.download(`/explore/hosts?${EX.qs({ ...params(), live: "all", format: "csv" })}`, `${fmt(data.total || 0)} assets`);
     $("#as-scan", v).onclick = async () => { try { const r = await api("/scan", { method: "POST", body: { mode: "full" } }); toast(r.ok ? "Surface scan started" : (r.message || "Scan not started"), !r.ok); if (r.ok && typeof pollStatus === "function") pollStatus(); } catch (e) { toast(e.message, true); } };
     $("#as-wf", v).onclick = (e) => {
       e.stopPropagation();
@@ -391,7 +402,6 @@
     };
     renderHead();
     updateSel();
-    if (window.silentLine) silentLine($("#as-silent", v));   // scanned addresses that showed no open port (domains.js)
     await load();
   }
   window.exAssets = exAssets;
@@ -404,7 +414,7 @@
       const rq = state.routeQuery || {};
       if (state.r7asTab === "seeds" && Object.keys(rq).some((k) => k !== "tab")) state.r7asTab = "assets";
       if (rq.tab === "seeds") state.r7asTab = "seeds";
-      if (rq.status === "no-open-ports" && window.silentAssets) return silentAssets(v);
+      if (rq.status === "no-open-ports") { rq.active = "0"; delete rq.status; }   // the link of an earlier version
       return state.r7asTab === "seeds" ? seedsView(v) : exAssets(v);
     };
   }

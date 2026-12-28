@@ -128,6 +128,7 @@ def _startup():
         return
     db.init_db()
     threading.Thread(target=identities_mod.backfill, daemon=True, name="identity-backfill").start()
+    threading.Thread(target=ui_domains.keep_silent, daemon=True, name="silent-assets").start()
     policy.ensure_default_profile()   # first run: the one saved profile ("Custom") the profile builder starts from
     auth.bootstrap()     # first run: create the admin (EASM_ADMIN_USER / EASM_ADMIN_PASSWORD or a one-time password)
     auth.prune_audit()

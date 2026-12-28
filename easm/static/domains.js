@@ -231,26 +231,6 @@
     head(); own(); await load();
   }
 
-  /* ---------------------------------------------------------------- Assets page: scanned, but no open port */
-  window.silentLine = async (slot) => {
-    if (!slot) return;
-    let d; try { d = await api("/domains/silent"); } catch (_e) { return; }
-    if (!d.total || !slot.isConnected) return;
-    const who = d.rows.slice(0, 2).map((r) => r.name ? `${r.name} (${r.ip})` : r.ip).join(", ");
-    slot.className = "text-[13px] text-fg2";
-    slot.innerHTML = `${plural(d.total, "scanned address", "scanned addresses")} showed no open ports: ${esc(who)}${d.total > 2 ? ` and ${fmt(d.total - 2)} more` : ""}. <a href="#assets?status=no-open-ports" class="text-accent hover:underline">Show</a>`;
-  };
-  window.silentAssets = async (v) => {
-    v.innerHTML = `<div class="space-y-4 anim"><div class="flex flex-wrap items-center gap-3"><span class="tu-btn on">Status: No open ports<a href="#assets" class="rm" aria-label="Remove filter">${ph("x", "text-[11px]")}</a></span><span id="si-n" class="text-[13px] text-muted"></span></div>
-      <div class="text-[13px] text-fg2">These addresses were scanned and showed no open port, so they are not counted as live assets.</div>
-      <div class="card overflow-auto"><table class="text-[13px] w-full"><thead><tr class="text-left text-fg2 bg-surface2"><th class="pl-5 pr-2 py-2.5">Address</th><th class="px-2 py-2.5">Name</th><th class="px-2 py-2.5">Seed</th><th class="px-2 py-2.5">What the scan saw</th><th class="px-2 py-2.5">Scanned</th></tr></thead><tbody id="si-b"></tbody></table></div></div>`;
-    let d; try { d = await api("/domains/silent"); } catch (e) { $("#si-b", v).innerHTML = emptyRow(5, e.message); return; }
-    if (viewStale(v)) return;
-    $("#si-n", v).textContent = plural(d.total, "address", "addresses");
-    $("#si-b", v).innerHTML = d.rows.map((r) => `<tr class="border-t border-border/50 align-top"><td class="pl-5 pr-2 py-2.5 font-mono whitespace-nowrap">${esc(r.ip)}</td><td class="px-2 py-2.5">${r.name ? `<button type="button" data-name="${esc(r.name)}" class="text-left hover:text-accent">${esc(r.name)}</button>` : quiet("—")}</td><td class="px-2 py-2.5">${esc(r.seed || "—")}</td><td class="px-2 py-2.5">${esc(r.note)}</td><td class="px-2 py-2.5 whitespace-nowrap">${dshort(r.at)}</td></tr>`).join("") || emptyRow(5, "Every scanned address showed at least one open port.");
-    v.querySelectorAll("[data-name]").forEach((b) => b.onclick = () => openName(b.dataset.name));
-  };
-
   VIEWS.domains = domains;
   // a deep link painted before this file (and explorer.js, whose helpers it uses) had loaded: draw it again
   document.addEventListener("DOMContentLoaded", () => { if (state.route === "domains") render(); });

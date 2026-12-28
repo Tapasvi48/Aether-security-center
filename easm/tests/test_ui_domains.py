@@ -12,7 +12,7 @@ from unittest import mock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from easm import db, enrich, intel, scanner, server, ui_domains, ui_explorer
+from easm import db, enrich, intel, scanner, server, ui_assetpage, ui_domains, ui_explorer
 
 _TMP = _ORIG = None
 IDENT = {"asn": "AS64500", "asn_holder": "EXAMPLE-NET", "netname": "EX-NET", "country": "IN", "org": "Example Org",
@@ -47,6 +47,7 @@ class Base(unittest.TestCase):
         app = FastAPI()
         app.include_router(ui_domains.router)
         app.include_router(ui_explorer.router)
+        app.include_router(ui_assetpage.router)
         app.add_api_route("/api/easm/scan", server.start_scan, methods=["POST"])
         app.add_api_route("/api/easm/tags", server.tags_list, methods=["GET"])
         self.http = TestClient(app)
@@ -339,6 +340,24 @@ class SilentTests(Base):
         for p in (80, 443):
             self.x("INSERT INTO ports(ip,port,proto,state,source) VALUES ('192.0.2.10',?,'tcp','claimed','internetdb')", p)
         self.assertEqual(self.silent()[0]["note"], "Shodan lists 80, 443 open; our scan got no answer, so a firewall may be blocking this scanner")
+
+    def test_assets_list_every_address_and_mark_the_ones_without_ports(self):
+        self.scanned()
+        self.assertEqual(ui_domains.keep_silent(), 1)          # scanned, nothing found: an asset now, not a live one
+        self.assertEqual(ui_domains.keep_silent(), 0)
+        self.host("198.18.1.1")
+        self.x("INSERT INTO ports(ip,port,proto,state,source) VALUES ('198.18.1.1',443,'tcp','open','nmap')")
+        self.x("INSERT INTO ports(ip,port,proto,state,source) VALUES ('192.0.2.10',80,'tcp','claimed','internetdb')")
+        get = lambda **k: self.http.get("/api/easm/explore/hosts", params={"live": "all", "facets": "active", **k}).json()   # noqa: E731
+        d = get()
+        self.assertEqual([(r["ip"], len(r["ports"])) for r in d["rows"]], [("198.18.1.1", 1), ("192.0.2.10", 0)])
+        self.assertEqual((d["total_all"], [(x["value"], x["n"]) for x in d["facets"]["active"]]), (2, [("1", 1), ("0", 1)]))
+        self.assertEqual((d["rows"][1]["hostname"], d["rows"][1]["listed_ports"]),
+                         ("example.com", [{"port": 80, "source": "internetdb", "state": "claimed"}]))
+        self.assertEqual([r["ip"] for r in get(active="0")["rows"]], ["192.0.2.10"])
+        self.assertEqual([r["ip"] for r in get(active="1")["rows"]], ["198.18.1.1"])
+        self.assertEqual(self.http.get("/api/easm/explore/hosts").json()["total"], 1)     # other pages: live assets only
+        self.assertEqual(self.http.get("/api/easm/host/192.0.2.10/detail").status_code, 200)
 
     def test_not_shown_before_a_port_scan_or_when_live(self):
         self.scanned("passive")

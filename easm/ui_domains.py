@@ -421,6 +421,15 @@ def silent_addresses():
     return sorted(out.values(), key=lambda x: (not x["claimed"], x["name"] or "~", x["ip"]))
 
 
+def keep_silent():
+    """Addresses scanned before the scanner stored silent ones itself: give each a record, so Assets lists it."""
+    from . import scanner
+    have = {r["ip"] for r in db.rows("SELECT ip FROM hosts")}
+    c = db.get_conn()
+    return sum(scanner.keep_silent_host(c, [(x["ip"], x["target_id"], x["name"])], at=x["at"])
+               for x in silent_addresses() if x["ip"] not in have)
+
+
 def _source_label(s):
     s = str(s).strip().lower()
     return {"internetdb": "Shodan", "shodan": "Shodan", "censys": "Censys", "netlas": "Netlas", "fofa": "FOFA"}.get(s, s or "A public database")

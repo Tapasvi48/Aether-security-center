@@ -170,6 +170,10 @@
         <span class="w-[112px] shrink-0 text-[11.5px] ${daysCls(cert && cert.days)}">${cert ? `${ph("lock-simple", "text-[12px] align-[-1px] mr-1")}${esc(daysTxt(cert.days))}` : ""}</span>
         <span class="w-[74px] shrink-0 text-[12px] ${n ? "text-fg" : "text-muted"} tnum">${n ? plural(n, "finding") : "None"}</span>
         <span class="w-[52px] shrink-0 text-right">${riskPill(p.risk || 0)}</span>${caret}</button>`; };
+    /* nothing confirmed open: say so, and list what the public databases report for the address */
+    const noActive = () => { const l = (h.ports || []).filter((p) => p.state !== "open" && p.source);
+      return `<div class="flex items-center gap-2 px-4 py-3 text-[13px]"><span class="inline-flex items-center gap-1 rounded-full bg-warn/12 text-warn px-2 py-0.5 text-[11.5px] font-medium shrink-0">${ph("plugs", "text-[12px]")}No active ports</span><span class="text-fg2">Our scans found no open port on this address.</span></div>
+        ${l.length ? `<div class="px-4 py-1.5 border-y border-border/50 bg-surface2/50 text-[11.5px] text-muted">Reported before or by public databases, not open in our scan</div>${l.slice(0, 8).map((p) => `<button data-ap-tab="services" class="${row} py-2"><span class="w-[78px] shrink-0 font-mono text-[12.5px]"><span class="font-semibold">${p.port}</span><span class="text-muted">/${esc(p.proto || "tcp")}</span></span><span class="min-w-0 flex-1 truncate text-[12.5px] text-fg2">${esc(engNames(p.source))}</span>${portStatePill(p.state || "closed")}</button>`).join("")}` : ""}`; };
     const sevMax = Math.max(1, ...["critical", "high", "medium", "low", "info"].map((s) => bs[s] || 0));
     const pasN = (s) => pas.filter((v) => v.severity === s).length;
     const sevs = ["critical", "high", "medium", "low"].concat(bs.info || pasN("info") ? ["info"] : []);
@@ -188,7 +192,7 @@
           ${card("Fix first", risks.length ? `<div>${risks.slice(0, 5).map(riskRow).join("")}</div>` : emptyRow("Nothing to fix now: no open findings, risky services or certificate problems."),
             { count: risks.length > 5 ? `5 of ${risks.length}` : null, right: c.vulns_open ? more("vulns", c.vulns_open === 1 ? "Open the finding list" : `All ${fmt(c.vulns_open)} findings`) : "" })}
           ${card("Exposed services", open.length ? `<div class="flex items-center gap-3 px-4 py-1.5 border-b border-border/50 bg-surface2/50 text-[11.5px] text-muted"><span class="w-[78px] shrink-0">Port</span><span class="flex-1">Service</span><span class="w-[112px] shrink-0">Certificate</span><span class="w-[74px] shrink-0">Findings</span><span class="w-[52px] shrink-0 text-right">Risk</span><span class="w-3 shrink-0"></span></div><div>${open.slice(0, 8).map(svcRow).join("")}</div>`
-              : emptyRow("No open ports recorded. Use Scan above to check this address.", "plugs"),
+              : noActive(),
             { cls: "flex-1", count: open.length || null, right: more("services", open.length > 8 ? `${open.length - 8} more` : "All services") })}
         </div>
         <div class="min-w-0 flex flex-col gap-4">

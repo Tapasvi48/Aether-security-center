@@ -859,6 +859,15 @@ class WorkerIntegrationTests(DBTestCase):
         scanner._worker(job, tid, None, "manual", mode, [], False)
         return db.one("SELECT * FROM scans ORDER BY id DESC LIMIT 1")
 
+    def test_an_address_without_open_ports_is_kept_as_an_asset_that_is_not_live(self):
+        tid = self.add_target(self.IP)
+        self.open_ports = set()
+        r = self.scan(tid)
+        self.assertEqual(r["status"], "ok", r["message"])
+        h = db.one("SELECT up, open_ports, target_id FROM hosts WHERE ip=?", (self.IP,))
+        self.assertEqual((h["up"], h["open_ports"], h["target_id"]), (0, 0, tid))
+        self.assertEqual((self.changes("new_host"), self.changes("host_down")), (0, 0))
+
     def test_closure_host_down_and_failure_honesty(self):
         tid = self.add_target(self.IP)
         r = self.scan(tid)

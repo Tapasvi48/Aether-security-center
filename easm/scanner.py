@@ -1882,6 +1882,22 @@ def _fast_discover(value, profile, s, phase, cancel_event=None, ports=None, erro
         sem.release()
 
 
+def keep_silent_host(c, rows, scan_id=None, at=None):
+    """Store scanned addresses that answered nothing as assets that are not live (up=0), so Assets can show them with
+    their owner and name. `rows`: (address, seed id, name). An address already stored is left as it is."""
+    at = at or db.iso()
+    n = 0
+    for ip, tid, name in rows:
+        try:
+            _ipa.ip_address(ip)
+        except ValueError:
+            continue   # a name that did not resolve
+        n += c.execute("""INSERT OR IGNORE INTO hosts(ip, ip_num, target_id, hostname, up, first_seen, last_seen, last_scan_id, open_ports, risk)
+                          VALUES (?,?,?,?,0,?,?,?,0,0)""", (ip, db.ip_to_num(ip), tid, name or "", at, at, scan_id)).rowcount
+    c.commit()
+    return n
+
+
 def ipv6_ready(s=None):
     """True when IPv6 scanning is on and this machine has a route to the IPv6 internet. Connecting a UDP socket only
     asks the kernel for a route: no packet is sent."""
@@ -6114,6 +6130,14 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             # exactly the caveat that must not be pushed off the message by an informational one.
             notes[:0] = [f"nuclei gave up on {n_skips} target(s) across {len(nuclei_partial)} host(s) "
                          f"(unresponsive under load) · findings on those ports stay open"]
+        # ---------------- addresses that were swept and showed nothing: kept as assets with no active port ----------------
+        if net_ran and "fast" in phases and not disc_errors:
+            for tid, (t, ips) in active_by_target.items():
+                # single addresses and names, or addresses picked for this scan; never every silent address of a range
+                if (t["kind"] in ("ip", "host", "domain") or asset_ips) and tid not in unreliable_tids:
+                    seed_name = t["value"] if t["kind"] in ("host", "domain") else ""
+                    keep_silent_host(c, [(ip, tid, (scan_names.get(ip) or [seed_name])[0]) for ip in ips or []
+                                         if ip not in unreliable_ips], sid)
         # ---------------- identity: ASN + owner (whois/RDAP/routing) for every host that lacks it, so no table shows blanks ----------------
         stale = "COALESCE(identity_at,'')='' OR COALESCE(asn,'')=''"
         if by_target:
