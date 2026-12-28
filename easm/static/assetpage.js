@@ -356,7 +356,7 @@
   function tabWeb(h) {
     const web = h.web || [];
     if (!web.length) return `<div class="card anim">${emptyRow("No web service fingerprinted on this address. A full scan probes HTTP(S) on the open ports.", "globe-hemisphere-west")}</div>`;
-    return `<div class="space-y-4 anim">${web.map((w) => { const mh = jparse(w.missing_headers, []) || []; const tech = jparse(w.tech, []) || []; const url = `${w.scheme || "http"}://${h.ip}:${w.port}`;
+    return `<div class="space-y-4 anim">${web.map((w) => { const mh = jparse(w.missing_headers, []) || []; const tech = jparse(w.tech, []) || []; const url = `${w.scheme || "http"}://${urlHost(h.ip)}:${w.port}`;
       const hdrs = jparse(w.headers, {}) || {};
       const present = ["strict-transport-security", "content-security-policy", "x-frame-options", "x-content-type-options", "referrer-policy", "permissions-policy"].filter((k) => Object.keys(hdrs).some((x) => x.toLowerCase() === k));
       return `<section class="card p-4 flex flex-col md:flex-row gap-4">

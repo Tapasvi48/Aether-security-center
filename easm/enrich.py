@@ -524,6 +524,12 @@ def _res_args():
     return ["-r", res] if res else []
 
 
+def url_host(host):
+    """A host as it is written in a URL or host:port target: an IPv6 address goes in brackets."""
+    host = str(host)
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
 def _raw_headers(raw):
     """{header: value} (lower-case names) of the last HTTP answer in a raw header block; Set-Cookie kept one per line."""
     block = [b for b in re.split(r"\r?\n\r?\n", raw or "") if b.strip().upper().startswith("HTTP/")]
@@ -543,7 +549,7 @@ def _httpx_answers(ip, targets, s):
     exe = sources.tool_exe("httpx")
     if not exe or not targets:
         return {}
-    urls = "\n".join(f"{sch}://{ip}:{port}" for port, sch in targets)
+    urls = "\n".join(f"{sch}://{url_host(ip)}:{port}" for port, sch in targets)
     out = _run(httpx_cmd(exe, s), stdin=urls, timeout=40 + 12 * len(targets), engine="httpx")
     got = {}
     for line in (out or "").splitlines():
@@ -567,7 +573,7 @@ def _httpx_answers(ip, targets, s):
         cdn = d.get("cdn_name") or ""
         waf = cdn if (d.get("cdn_type") or "").lower() == "waf" else ""
         got[port] = (d.get("scheme") or "http", int(d["status_code"]), h, body, (d.get("title") or "").strip(),
-                     d.get("final_url") or d.get("url") or f"{d.get('scheme') or 'http'}://{ip}:{port}",
+                     d.get("final_url") or d.get("url") or f"{d.get('scheme') or 'http'}://{url_host(ip)}:{port}",
                      d.get("webserver") or h.get("server", ""), [str(x) for x in (d.get("tech") or [])][:12],
                      str(cdn)[:60], str(waf)[:60])
     return got
@@ -585,16 +591,16 @@ def httpx_probe(ip, targets, hostname=None, s=None):
     paths = exposure_paths(s)
     pd = _httpx_answers(ip, targets, s) if str(s.get("httpx_pd", "1")) == "1" else {}
     for port, scheme in targets:
-        url = f"{scheme}://{ip}:{port}"
+        url = f"{scheme}://{url_host(ip)}:{port}"
         tech, cdn, waf, server = [], "", "", None
         if port in pd:
             scheme, status, h, body, title, final, server, tech, cdn, waf = pd[port]
-            url, engine = f"{scheme}://{ip}:{port}", "httpx"
+            url, engine = f"{scheme}://{url_host(ip)}:{port}", "httpx"
         else:
             r = _curl_one(url + "/")
             if r is None and scheme == "http":
                 # a TLS-only port answered nothing to plain http: try https once, as httpx does
-                url = f"https://{ip}:{port}"
+                url = f"https://{url_host(ip)}:{port}"
                 r = _curl_one(url + "/")
                 scheme = "https" if r is not None else scheme
             if r is None:
@@ -640,7 +646,7 @@ def httpx_probe(ip, targets, hostname=None, s=None):
     if any(sch == "https" for sch, _st, _f, _e in finals.values()):
         for port, (sch, st, fin, eng) in finals.items():
             if sch == "http" and st and 200 <= int(st) < 300 and not str(fin).lower().startswith("https://"):
-                vulns.append(_rec("http-no-https-redirect", port, eng, info={"url": fin or f"http://{ip}:{port}/"}))
+                vulns.append(_rec("http-no-https-redirect", port, eng, info={"url": fin or f"http://{url_host(ip)}:{port}/"}))
     if urls and s.get("whatweb_tech", "1") == "1":   # httpx -td already named the technologies of its own rows
         tech = _whatweb_tech(list(urls))
         for url, i in urls.items():
@@ -674,7 +680,7 @@ def screenshot_probe(ip, targets, hostname=None, timeout=None, why=None):
         return {}
     if not browsershot.chrome_exe():
         if why is not None:
-            why.update({f"{sch}://{ip}:{port}/": "chromium is not installed" for port, sch in targets})
+            why.update({f"{sch}://{url_host(ip)}:{port}/": "chromium is not installed" for port, sch in targets})
         return {}
     host = hostname if (hostname and re.fullmatch(r"[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", hostname) and hostname != ip) else ip
     if ":" in host and not host.startswith("["):
@@ -735,7 +741,7 @@ def tlsx_cmd(exe, ip, port, hostname=None):
     """ProjectDiscovery tlsx for one TLS port: version, cipher, certificate facts and the certificate itself (PEM, read
     locally for the key size and signature). -duc: no update check; no -re (revocation lookups go to the CAs' servers)
     and no -ctl (certificate-transparency streaming)."""
-    cmd = [exe, "-u", f"{ip}:{port}", "-json", "-silent", "-duc", "-nc", "-tv", "-cipher", "-cert", "-timeout", "8",
+    cmd = [exe, "-u", f"{url_host(ip)}:{port}", "-json", "-silent", "-duc", "-nc", "-tv", "-cipher", "-cert", "-timeout", "8",
            "-retry", "1"]
     if hostname and re.fullmatch(r"[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", hostname):
         cmd += ["-sni", hostname]
@@ -796,7 +802,7 @@ def _openssl_probe(ip, port, hostname=None):
     exe = _sh.which("openssl")
     if not exe:
         return None
-    cmd = [exe, "s_client", "-connect", f"{ip}:{port}", "-showcerts"]
+    cmd = [exe, "s_client", "-connect", f"{url_host(ip)}:{port}", "-showcerts"]
     if hostname and re.fullmatch(r"[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", hostname):
         cmd += ["-servername", hostname]
     out = _run(cmd, stdin="", timeout=_tset("openssl_timeout", 15), engine="openssl")
@@ -843,7 +849,7 @@ def sslscan_probe(ip, port):
     exe = sources.tool_exe("sslscan")
     if not exe:
         return None
-    out = _run([exe, "--no-colour", "--no-failed", "--xml=-", f"{ip}:{port}"], timeout=_tset("sslscan_timeout", 90))
+    out = _run([exe, "--no-colour", "--no-failed", "--xml=-", f"{url_host(ip)}:{port}"], timeout=_tset("sslscan_timeout", 90))
     i = out.find("<?xml")
     if i < 0:
         return None
@@ -960,12 +966,12 @@ def testssl_probe(ip, port, timeout=None, sni=None):
     fd, path = tempfile.mkstemp(suffix=".json")
     os.close(fd)
     name = sni if (sni and re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}", sni) and sni != ip) else None
-    target = f"{name}:{port}" if name else (f"[{ip}]:{port}" if ":" in str(ip) else f"{ip}:{port}")
+    target = f"{name}:{port}" if name else f"{url_host(ip)}:{port}"
     started = time.time()
     try:
         # through `_run` rather than a bare subprocess.run: a testssl that timed out must be named as an engine that
         # did not answer, or its silence reads as a completed measurement and last scan's finding on this port is closed
-        _run([exe, *TESTSSL_ARGS, *(["--ip", str(ip)] if name else []), "--jsonfile", path, target],
+        _run([exe, *TESTSSL_ARGS, *(["-6"] if ":" in str(ip) else []), *(["--ip", url_host(ip)] if name else []), "--jsonfile", path, target],
              timeout=timeout, engine="testssl")
         try:
             with open(path, errors="replace") as fh:
@@ -1186,7 +1192,7 @@ def legacy_tls_probe(ip, port, hostname=None, timeout=None):
     if not exe:
         return {}
     timeout = timeout or min(6, _tset("openssl_timeout", 15))
-    base = [exe, "s_client", "-connect", f"{ip}:{port}"]
+    base = [exe, "s_client", "-connect", f"{url_host(ip)}:{port}"]
     if hostname and re.fullmatch(r"[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", hostname):
         base += ["-servername", hostname]
 
@@ -1446,17 +1452,17 @@ def nikto_probe(ip, port, scheme, maxtime=None):
             sink = _engine_sink.get()
             if sink is not None:
                 sink.add("nikto")
-            _note("nikto", f"nikto failed on {scheme}://{ip}:{port}: {err.group(1).strip()[:120]}" if err and not kept else
-                           f"nikto was ended on {scheme}://{ip}:{port} after {took} s · {kept} item(s) kept from its output")
+            _note("nikto", f"nikto failed on {scheme}://{url_host(ip)}:{port}: {err.group(1).strip()[:120]}" if err and not kept else
+                           f"nikto was ended on {scheme}://{url_host(ip)}:{port} after {took} s · {kept} item(s) kept from its output")
     elif any(str(v.get("id") or "").upper() == "FAIL" for h in (data if isinstance(data, list) else [data])
              for v in ((h or {}).get("vulnerabilities") or []) if isinstance(v, dict)):
         # {"id": "FAIL", "msg": "Unable to connect to 1.2.3.4:80."}: nikto never got an answer, so it measured nothing
         sink = _engine_sink.get()
         if sink is not None:
             sink.add("nikto")
-        _note("nikto", f"nikto could not connect to {scheme}://{ip}:{port} within its {NIKTO_REQUEST_TIMEOUT} s request limit")
+        _note("nikto", f"nikto could not connect to {scheme}://{url_host(ip)}:{port} within its {NIKTO_REQUEST_TIMEOUT} s request limit")
     elif re.search(r"(?m)^\+ Scan terminated:|maximum execution time of \d+ seconds reached", stdout or ""):
-        _note("nikto", f"nikto used its full {int(maxtime)} s on {scheme}://{ip}:{port} (Connectors: nikto time limit) "
+        _note("nikto", f"nikto used its full {int(maxtime)} s on {scheme}://{url_host(ip)}:{port} (Connectors: nikto time limit) "
                        f"· {len(nikto_items(data))} item(s)")
     out, seen = [], set()
     for v in nikto_items(data):
@@ -1471,7 +1477,7 @@ def nikto_probe(ip, port, scheme, maxtime=None):
               "info" if re.search(r"header|allowed http methods|uncommon|x-frame|deprecated", low) else "low"  # hygiene notes, not findings
         out.append({"port": port, "vuln_id": vid, "name": msg[:140], "severity": sev, "cvss": 0, "source": "nikto",
                     "category": "Web server misconfiguration", "kev": 0, "epss": 0, "remediation": "Review the nikto finding and harden the web server.",
-                    "info": {"url": f"{scheme}://{ip}:{port}{v.get('url') or ''}", "refs": v.get("references") or ""}})
+                    "info": {"url": f"{scheme}://{url_host(ip)}:{port}{v.get('url') or ''}", "refs": v.get("references") or ""}})
         if len(out) >= 15:
             return out
     return out
@@ -1713,7 +1719,7 @@ def zap_probe(ip, port, scheme, timeout=None, include_info=None):
     timeout = max(ZAP_MIN_TIMEOUT, int(timeout or _tset("zap_timeout", 180)))   # also refreshes the settings below
     if include_info is None:
         include_info = str((_TSET["s"] or {}).get("zap_include_info") or "0") == "1"
-    url = f"{scheme}://{ip}:{port}"
+    url = f"{scheme}://{url_host(ip)}:{port}"
     work = tempfile.mkdtemp(prefix="easm-zap-")
     final_path = os.path.join(work, "zap-report.json")
     partial_path = os.path.join(work, "zap-report-spider.json")
@@ -1794,7 +1800,7 @@ def deep_web_targets(ip, web_rows, web_t, probed):
         port, sch = w.get("port"), w.get("scheme") or "http"
         if not port or not w.get("status"):
             continue
-        start = _origin(f"{sch}://{ip}:{port}/")
+        start = _origin(f"{sch}://{url_host(ip)}:{port}/")
         fin = _origin(w.get("_final"))
         if fin and start and fin[0] and fin != start:
             moved.append((port, sch, str(w.get("_final"))))
@@ -1894,7 +1900,7 @@ def enrich_host(ip, rec, s, profile, phase=lambda m: None, allow_shot=True):
                 # wait on it, so it is skipped and said so
                 fin = _origin(moved)
                 if not (fin and fin[1] == str(web_host).lower() and fin[2] in answered):
-                    tool_notes.append({"engine": "zap", "text": f"ZAP skipped {scheme}://{ip}:{port}: it only redirects to "
+                    tool_notes.append({"engine": "zap", "text": f"ZAP skipped {scheme}://{url_host(ip)}:{port}: it only redirects to "
                                                                 f"{moved[:120]}, which the web probe did not reach on this host"})
             if zap_t:
                 phase(f"zap {ip}")
@@ -2003,13 +2009,13 @@ def _augment_web_fingerprint(ip, web_rows, s, phase):
     from the web probe's response headers (cdncheck, a ProjectDiscovery tool, is not used). wafw00f is only pointed at
     a service our own web probe got an HTTP answer from in this scan."""
     primary = web_rows[0]
-    url = f"{primary.get('scheme', 'https')}://{ip}:{primary.get('port')}"
+    url = f"{primary.get('scheme', 'https')}://{url_host(ip)}:{primary.get('port')}"
     if s.get("wafw00f_enabled", "1") == "1" and sources.tool_exe("wafw00f"):
         live = next((w for w in web_rows if w.get("status")), None)
         waf = ""
         if live:
             phase(f"wafw00f {ip}")
-            waf = _wafw00f_probe(f"{live.get('scheme', 'https')}://{ip}:{live.get('port')}")
+            waf = _wafw00f_probe(f"{live.get('scheme', 'https')}://{url_host(ip)}:{live.get('port')}")
         if waf:
             for w in web_rows:
                 w["waf"] = w.get("waf") or waf

@@ -301,7 +301,7 @@ def _history(ip, h, ports, vulns, web, certs, scans, first):
     for w in web:
         if w["after_first"]:
             ev.append({"at": w["first_seen"], "kind": "web_new", "source": "observed", "port": w["port"], "severity": "",
-                       "detail": f"{w.get('scheme') or 'http'}://{ip}:{w['port']} {('· ' + w['title']) if w.get('title') else ''}".strip()})
+                       "detail": f"{w.get('scheme') or 'http'}://{'[' + ip + ']' if ':' in ip else ip}:{w['port']} {('· ' + w['title']) if w.get('title') else ''}".strip()})
     for c in certs:
         exp = c.get("expires")
         if exp and c.get("days") is not None:

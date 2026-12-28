@@ -304,6 +304,7 @@ DEFAULT_SETTINGS = {
     "tcp_scan_method": "auto",             # auto | raw | connect. raw = masscan + nmap -sS (SYN packets); connect = nmap -sT full
                                            # connections, masscan skipped. auto = raw, except under Docker Desktop / WSL2 (its network
                                            # drops raw SYNs: every port looked closed) or after a raw sweep missed ports a connect check found
+    "ipv6_scan_enabled": "1",              # scan the IPv6 addresses of names and IPv6 seeds too (nmap -6), when this scanner has IPv6
     "discovery_shard_ips": "65536",        # split a single range seed larger than this into shards swept in parallel (0 = never shard)
     "udp_enabled": "1",                    # phase 3b: UDP service discovery + version via nmap -sU on the UDP port set
     "udp_ports": "",                       # extra UDP ports to probe (comma list); always probes the built-in major + telecom UDP set

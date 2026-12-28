@@ -1,0 +1,8 @@
+# Optional: gives the console's container an IPv6 address, so IPv6 addresses can be scanned too (Docker 27 or newer).
+#   docker compose -f docker-compose.yml -f docker-compose.ipv6.yml up -d
+# A container that is already running can be given one without being recreated:
+#   docker network create --ipv6 aether-ipv6 && docker network connect aether-ipv6 aether-easm
+# The host itself needs an IPv6 internet connection. Without one, IPv4 is scanned as before and the scan notes say so.
+networks:
+  default:
+    enable_ipv6: true

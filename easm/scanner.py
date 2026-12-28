@@ -797,7 +797,7 @@ def _nmap_cmd(ip_or_net, profile):
     #   --min-parallelism 10 → keep the packet queue busy across a whole CIDR.
     #   --max-rtt-timeout 3s → cap retransmit-time accounting so dead space is dropped sooner.
     host_to = int(s.get("host_timeout") or _HOST_TIMEOUT.get(profile, 120))
-    cmd = ["nmap", *(["-sT"] if tcp_scan_method(s)[0] == "connect" else []), "-sV", "-Pn", "-T4", "--open", "-oX", "-",
+    cmd = ["nmap", *_six(ip_or_net), *(["-sT"] if _six(ip_or_net) or tcp_scan_method(s)[0] == "connect" else []), "-sV", "-Pn", "-T4", "--open", "-oX", "-",
            "--host-timeout", f"{host_to}s", *_probe_rate_flags(s),
            "--max-retries", "1", "--min-parallelism", "10", "--max-rtt-timeout", "3s"]
     if profile != "thorough":
@@ -807,7 +807,7 @@ def _nmap_cmd(ip_or_net, profile):
         cmd += prof["scripts"].split()
     if profile != "thorough":
         cmd += ["--script", "ssl-cert"]
-    cmd.append(ip_or_net)
+    cmd += str(ip_or_net).split()
     return cmd
 
 
@@ -994,6 +994,8 @@ def _parse_nmap(xml_text):
 def _run_nmap(value, profile, phase, cancel_event=None, errors=None):
     """Scan a whole target value in one nmap invocation (discovery + fingerprint together); returns {ip: record}.
     A failed / truncated run appends to `errors` so its empty result is not read as "everything closed"."""
+    if all(split_family(value)):
+        return _by_family(lambda v: _run_nmap(v, profile, phase, cancel_event, errors), value)
     try:
         phase("running nmap")
         proc = _run_cancellable(_nmap_cmd(value, profile), 900, cancel_event)
@@ -1238,7 +1240,7 @@ def _run_nuclei(ip, ports, phase, cancel_event=None, extra_urls=None, status=Non
     mine = [p for p in ports if not (p.get("source") and _port_state(p.get("source")) == "claimed")]   # claims: not ours to probe
     web = enrich.web_targets(mine)
     web_ports = {n for n, _ in web}
-    urls = [f"{sch}://{h}:{n}" for h in (names or [ip]) for n, sch in web]
+    urls = [f"{sch}://{enrich.url_host(h)}:{n}" for h in (names or [ip]) for n, sch in web]
     if extra_urls and urls and str((s or {}).get("nuclei_crawled_urls", "0")) == "1":
         # scope guard: crawled URLs that point at another host are dropped, never scanned. Each crawled URL is a
         # whole extra nuclei target (every template again), so static assets are dropped and the rest capped.
@@ -1247,7 +1249,7 @@ def _run_nuclei(ip, ports, phase, cancel_event=None, extra_urls=None, status=Non
         # requests its own path from the site root, so a crawled page adds the same requests again, not new checks.
         urls += nuclei_crawl_targets(_same_host_urls(ip, [u for u in extra_urls if str(u).lower().startswith("http")], names))
     urls = list(dict.fromkeys(urls))[:1500]
-    net = [f"{ip}:{p['port']}" for p in mine if p.get("proto", "tcp") == "tcp" and p.get("port") and p["port"] not in web_ports]
+    net = [f"{enrich.url_host(ip)}:{p['port']}" for p in mine if p.get("proto", "tcp") == "tcp" and p.get("port") and p["port"] not in web_ports]
     net = list(dict.fromkeys(net))
     if not urls and not net:
         return []
@@ -1747,11 +1749,12 @@ def _disc_cmd(engine, shard, full, plist, rate, exclude=None, listfile=None, wai
             cmd += ["--exclude", exclude.tool_list()]
         return cmd
     # -n: no reverse DNS for every address; -sS when root: half-open SYN, the fastest nmap sweep
-    cmd = ["nmap", *_tcp_flag(method), "-n", "-Pn", "-T4", "--open", "-oX", "-", "--min-rate", rate,
+    cmd = ["nmap", *_six(shard), *_tcp_flag(method), "-n", "-Pn", "-T4", "--open", "-oX", "-", "--min-rate", rate,
            "--max-rate", rate, "--max-retries", "1", "--min-parallelism", "10", "--max-rtt-timeout", "1s"]
     cmd += ["-p-"] if full else ["-p", plist]
-    if exclude and exclude.tool_list(ranges=False):
-        cmd += ["--exclude", exclude.tool_list(ranges=False)]
+    skip = exclude.tool_list(ranges=False, version=6 if _six(shard) else 4) if exclude else ""
+    if skip:
+        cmd += ["--exclude", skip]
     return cmd + shard.split()
 
 
@@ -1868,9 +1871,97 @@ def _fast_discover(value, profile, s, phase, cancel_event=None, ports=None, erro
         if notes is None:   # the scan's own list (the job's), so the worker's notes say why a lane fell back
             job = _job_for_event(cancel_event)
             notes = job.setdefault("disc_notes", []) if job is not None else None
-        return _fast_discover_run(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)
+        v4, v6 = split_family(value)
+        if not v6:
+            return _fast_discover_run(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)
+        found, src = _fast_discover_run(v4, profile, s, phase, cancel_event, ports, errors, exclude, status,
+                                        notes) if v4 else ({}, "nmap")
+        found = {**found, **_discover_v6(v6, s, phase, cancel_event, ports, errors, exclude)}
+        return found, src
     finally:
         sem.release()
+
+
+def ipv6_ready(s=None):
+    """True when IPv6 scanning is on and this machine has a route to the IPv6 internet. Connecting a UDP socket only
+    asks the kernel for a route: no packet is sent."""
+    if (s or {}).get("ipv6_scan_enabled", "1") != "1":
+        return False
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sk:
+            sk.connect(("2001:4860:4860::8888", 53))
+            return not _ipa.ip_address(sk.getsockname()[0].split("%")[0]).is_link_local
+    except (OSError, ValueError):
+        return False
+
+
+def seed_addresses(name):
+    """([IPv4], [IPv6]) a name has now. An IPv6 answer that is no host of its own (loopback, link-local, ::, an IPv4
+    address written as IPv6) is left out."""
+    out = ([], [])
+    for i, fam in enumerate((socket.AF_INET, socket.AF_INET6)):
+        try:
+            got = {str(ai[4][0]).split("%")[0] for ai in socket.getaddrinfo(name, None, fam)}
+        except (OSError, UnicodeError):
+            continue
+        for a in sorted(got):
+            try:
+                ad = _ipa.ip_address(a)
+            except ValueError:
+                continue
+            if ad.version == 4 and i == 0:
+                out[0].append(a)
+            elif ad.version == 6 and i == 1 and not (ad.is_loopback or ad.is_link_local or ad.is_unspecified
+                                                     or ad.is_multicast or ad.ipv4_mapped):
+                out[1].append(str(ad))
+    return out
+
+
+def split_family(value):
+    """(the IPv4 addresses, ranges and names, the IPv6 addresses) of a space-separated target string: nmap takes one
+    family per run (-6) and masscan / naabu get IPv4 only."""
+    toks = str(value or "").split()
+    return " ".join(t for t in toks if ":" not in t), " ".join(t for t in toks if ":" in t)
+
+
+def _six(value):
+    """nmap's -6 when the target is an IPv6 address."""
+    return ["-6"] if ":" in str(value) else []
+
+
+def _by_family(run, value):
+    """run(value) for one address family, or for each of the two when `value` mixes them, records merged."""
+    v4, v6 = split_family(value)
+    return {**run(v4), **run(v6)} if v4 and v6 else run(value)
+
+
+def _discover_v6(value, s, phase, cancel_event=None, ports=None, errors=None, exclude=None):
+    """The port sweep of IPv6 addresses: nmap -6 -sT at the discovery rate, every port or `ports`. masscan needs the
+    router's MAC address for IPv6 and naabu resolves names to IPv4, so neither is used. {ip: {port: {"nmap"}}}"""
+    if not have("nmap") or s.get("nmap_enabled") != "1":
+        if errors is not None:
+            errors.append("IPv6 needs nmap, which is off or not installed")
+        return {}
+    rate = max(1, ratebudget.discovery_rate(s))
+    n = len(value.split())
+    plist = None if ports is None else ",".join(str(p) for p in sorted({int(p) for p in ports}))
+    phase(f"fast ports · nmap · {n} IPv6 address(es)")
+    cmd = _disc_cmd("nmap", value, ports is None, plist, rate, exclude, method="connect")
+    limit = int(max(600.0, 1.5 * ratebudget.eta_secs(n, 65535 if ports is None else len(ports), rate, 0) + 120))
+    try:
+        proc = _run_cancellable(cmd, limit, cancel_event)
+    except ScanCancelled:
+        raise
+    except (subprocess.TimeoutExpired, OSError, ValueError) as e:
+        if errors is not None:
+            errors.append(f"nmap -6: {str(e)[:80]}")
+        return {}
+    if not _nmap_xml_complete(proc.stdout):
+        if errors is not None:
+            errors.append(f"nmap -6: rc={proc.returncode} {(proc.stderr or '')[-100:]}")
+        return {}
+    return {ip: {p["port"]: {"nmap"} for p in rec["ports"]} for ip, rec in _parse_nmap(proc.stdout).items()
+            if rec["ports"] and not (exclude and exclude.excluded(ip))}
 
 
 def _fast_discover_run(value, profile, s, phase, cancel_event=None, ports=None, errors=None, exclude=None, status=None,
@@ -2269,10 +2360,10 @@ def _nmap_detail_cmd(value, ports, profile, s, retries=1):
     host_to = int(s.get("host_timeout") or _HOST_TIMEOUT.get(profile, 120))
     cmd = ["nmap", "-sV", "-Pn", "-T4", "--open", "-oX", "-", "--host-timeout", f"{host_to}s", *_probe_rate_flags(s),
            "--max-retries", str(retries), "--max-rtt-timeout", "3s"]
-    method = tcp_scan_method(s)[0]
+    method = "connect" if _six(value) else tcp_scan_method(s)[0]   # IPv6 always connects: see _discover_v6
     # raw sockets: an explicit SYN scan gives nmap -O the probes it needs; a connect scan (Docker Desktop, no raw
     # right, or Settings -> tcp_scan_method) uses -sT and runs no OS fingerprint, whose probes are raw packets too
-    cmd[1:1] = _tcp_flag(method)
+    cmd[1:1] = _six(value) + _tcp_flag(method)
     # OS fingerprint (device/OS detection): only on the already-small live-host set, so it adds little time.
     # Needs raw sockets (root / NET_RAW) — the container runs as root, so this is available in the sandbox.
     # nmap mode (Scan Policies): fast = light versions, vulnerability scripts only, no OS guess · standard = light
@@ -2330,6 +2421,8 @@ def _nmap_detail(value, ports, profile, s, phase, cancel_event=None, retries=1, 
     Returns {ip: record} exactly like _parse_nmap. When `errors` (a list) is given, every address this run could
     NOT measure reliably (nmap crashed / timed out / produced unparsable XML / hit --host-timeout) is appended to it,
     so the caller never mistakes a failed run's empty result for "every port closed"."""
+    if all(split_family(value)):
+        return _by_family(lambda v: _nmap_detail(v, ports, profile, s, phase, cancel_event, retries, errors), value)
     cmd = _nmap_detail_cmd(value, ports, profile, s, retries)
     phase(f"active scan · {value}")
     try:
@@ -2369,7 +2462,7 @@ def _nmap_ident_cmd(ip, ports, s):
     the port sends. Only these few ports."""
     host_to = int(s.get("ident_host_timeout") or 120)
     vi = str(s.get("ident_version_intensity") or "5")
-    cmd = ["nmap", *_tcp_flag(tcp_scan_method(s)[0]), "-sV", "--version-intensity", vi, "-Pn", "-T4", "--open",
+    cmd = ["nmap", *_six(ip), *_tcp_flag("connect" if _six(ip) else tcp_scan_method(s)[0]), "-sV", "--version-intensity", vi, "-Pn", "-T4", "--open",
            "-oX", "-", "--host-timeout", f"{host_to}s", "--max-retries", "1", "--max-rate", str(ratebudget.probe_rate(s)),
            "-p", ",".join(str(p) for p in sorted(set(ports))),
            "--script", "banner,ssl-cert", "--script-timeout", "20s", ip]
@@ -2604,7 +2697,7 @@ def _nmap_udp_cmd(value, s):
     # UDP is inherently slow (ICMP-rate-limited silence on closed ports). --max-retries 1, a floor min-rate and
     # --version-light keep it bounded; nmap sends each port's own protocol payload (DNS, SNMP, NTP, IKE, SIP OPTIONS,
     # GTP echo ...) and version-probes the handful of ports that answer, so a UDP service is named by what answered.
-    cmd = ["nmap", "-sU", "-sV", "--version-light", "-Pn", "-T4", "--open", "-oX", "-",
+    cmd = ["nmap", *_six(value), "-sU", "-sV", "--version-light", "-Pn", "-T4", "--open", "-oX", "-",
            "--host-timeout", f"{host_to}s", "--max-retries", "1", *rate_flags, "--defeat-icmp-ratelimit",
            "-p", plist] + value.split()
     return cmd, ports
@@ -2613,6 +2706,8 @@ def _nmap_udp_cmd(value, s):
 def _nmap_udp(value, s, phase, cancel_event=None, errors=None):
     """UDP service discovery + version on the major + telecom UDP port set, via nmap -sU -sV. naabu is TCP-only, so
     nmap is the right tool for UDP. Returns {ip: record} like _parse_nmap, with every port marked proto 'udp'."""
+    if all(split_family(value)):
+        return _by_family(lambda v: _nmap_udp(v, s, phase, cancel_event, errors), value)
     cmd, ports = _nmap_udp_cmd(value, s)
     phase(f"udp scan · {len(ports)} ports · {value}")
     try:
@@ -3272,7 +3367,7 @@ def _apply_host(scan_id, ip, rec, settings, first_baseline, partial=False, targe
                      source=CASE WHEN COALESCE(excluded.source,'')='' THEN web.source ELSE excluded.source END,
                      screenshot=CASE WHEN COALESCE(excluded.screenshot,'')<>'' THEN excluded.screenshot ELSE web.screenshot END,
                      last_seen=excluded.last_seen, last_scan_id=excluded.last_scan_id, miss_count=0""",
-                  (ip, w["port"], w["scheme"], f"{w['scheme']}://{ip}:{w['port']}", w.get("status"), w.get("title", ""), w.get("server", ""),
+                  (ip, w["port"], w["scheme"], f"{w['scheme']}://{enrich.url_host(ip)}:{w['port']}", w.get("status"), w.get("title", ""), w.get("server", ""),
                    json.dumps(w.get("tech") or []), json.dumps(w.get("headers") or {}), json.dumps(w.get("missing_headers") or []),
                    w.get("tls_grade"), json.dumps(w.get("tls")) if w.get("tls") else None, w.get("cdn", ""), w.get("waf", ""),
                    w.get("screenshot", ""), wsrc or "httpx", t, t, scan_id))
@@ -3790,8 +3885,9 @@ class Exclusions:
     def filter(self, ips):
         return [ip for ip in ips if not self.excluded(ip)]
 
-    def tool_list(self, ranges=True):
-        """Comma list for masscan --exclude (ranges=True: a-b ranges allowed) / naabu -eh / nmap --exclude.
+    def tool_list(self, ranges=True, version=4):
+        """Comma list of the entries of one address family (a tool stops on an address of the other)
+        for for masscan --exclude (ranges=True: a-b ranges allowed) / naabu -eh / nmap --exclude.
         A tool that cannot take `a-b` gets the equivalent CIDRs instead — dropping the token let packets reach an
         excluded range whenever the exclusion was written as a range."""
         toks = []
@@ -3803,7 +3899,7 @@ class Exclusions:
             if kind == "range":
                 toks.extend(str(n) for n in _ipa.summarize_address_range(*data))
         toks += sorted(self.hosts)
-        return ",".join(dict.fromkeys(toks))
+        return ",".join(t for t in dict.fromkeys(toks) if (":" in t) == (version == 6))
 
 
 _RESOLVE_CACHE = {}
@@ -3864,7 +3960,7 @@ def cdn_classify(ips, s, timeout=60):
     The check is local (easm/cdnranges.py): each provider's own published IP range list (Cloudflare, Fastly,
     CloudFront, Google, Akamai), shipped with the code and refreshed at most weekly in the background. It replaced
     ProjectDiscovery cdncheck (egress.py), so no packet and no tool run is involved. `timeout` is kept for callers."""
-    ips = [ip for ip in dict.fromkeys(ips) if db.ip_to_num(ip) is not None]
+    ips = [ip for ip in dict.fromkeys(ips) if ":" in ip or db.ip_to_num(ip) is not None]
     if not ips or s.get("cdncheck_enabled", "1") != "1" or s.get("cdn_skip_full_sweep", "1") != "1":
         return {}
     from . import cdnranges
@@ -4207,6 +4303,8 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         passive_cap = int(s.get("passive_max_ips") or 8192)
         bounds = []          # (tid, lo, hi) integer ranges for mapping a discovered IP back to its target
         small_ips, seen = [], set()
+        v6_on = ipv6_ready(s)
+        v6_skipped, v6_names = [], {}   # seeds whose IPv6 address this scanner cannot reach; IPv6 address -> seed name
         by_target = {}       # tid -> (target, [ips] | None)   None = large/unexpanded
         scope_total = 0
         large_targets = 0
@@ -4234,6 +4332,9 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                        if (lo is not None and db.ip_to_num(ip) is not None and lo <= db.ip_to_num(ip) <= hi)
                        or db.one("SELECT 1 FROM hosts WHERE ip=? AND target_id=?", (ip, t["id"])) is not None
                        or _seed_names_at(t["id"], ip, asset_names.get(ip))]
+                if not v6_on and any(":" in ip for ip in ips):
+                    v6_skipped.extend(ip for ip in ips if ":" in ip)
+                    ips = [ip for ip in ips if ":" not in ip]
                 by_target[t["id"]] = (t, ips)
                 small_ips.extend((t, ip) for ip in ips)
             elif (size or 0) <= cap:  # small enough to expand (passive + per-IP mapping)
@@ -4242,22 +4343,36 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                     # a name can have several A records; gethostbyname returned only the first and the rest were
                     # dropped by the scope guard, so part of the seed was never scanned.
                     reals = [ip]
-                    if db.ip_to_num(ip) is None:
-                        try:
-                            reals = sorted({ai[4][0] for ai in socket.getaddrinfo(ip, None, socket.AF_INET)})
-                        except (OSError, UnicodeError):
-                            reals = [ip]
+                    if ":" in ip:
+                        reals = [str(_ipa.ip_address(ip))]   # the form nmap prints it in
+                        if not v6_on:
+                            v6_skipped.append(ip)
+                            continue
+                    elif db.ip_to_num(ip) is None:
+                        v4, v6 = seed_addresses(ip)
+                        if v6 and not v6_on:
+                            v6_skipped.append(ip)
+                            v6 = []
+                        reals = v4 + v6 or [ip]
+                        v6_names.update((a, ip) for a in v6)
                     for real in reals:
                         if (t["id"], real) not in seen:
                             seen.add((t["id"], real))
                             ips.append(real)
                             small_ips.append((t, real))
                 by_target[t["id"]] = (t, ips)
+            elif kind == "cidr" and _data.version == 6:
+                by_target[t["id"]] = (t, [])
+                notes.append(f"{t['value']}: an IPv6 range this large is not swept; add its hosts as single addresses or names")
             else:                 # large: don't expand — discovery runs on the value, IPs mapped by range
                 by_target[t["id"]] = (t, None)
                 large_targets += 1
         if large_targets:
             notes.append(f"{large_targets} large range(s): passive skipped, discovery via masscan/naabu")
+        if v6_skipped:
+            notes.append(f"IPv6 address of {', '.join(list(dict.fromkeys(v6_skipped))[:3])} not scanned: "
+                         + ("IPv6 scanning is off in Settings" if s.get("ipv6_scan_enabled", "1") != "1" else
+                            "this scanner has no IPv6 connection"))
         small_map = {ip: t["id"] for t, ip in small_ips}
 
         def tgt_of(ip):
@@ -4318,6 +4433,8 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             r = {"ports": [], "vulns": [], "web": [], "hostname": "", "os_guess": ""}
             if scan_names.get(ip):   # the scan was given this name: web / TLS engines use it, not the bare address
                 r.update(hostname=scan_names[ip][0], hostname_type="user", scan_name=scan_names[ip][0])
+            elif ip in v6_names:   # no database names an IPv6 address: the seed that led here is its name
+                r.update(hostname=v6_names[ip], hostname_type="user")
             return r
 
         scan_names = {}
@@ -4476,9 +4593,10 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         def _passive_pass(progress=True):
             """Internet-database lookups for the expanded addresses. Runs on the worker thread, or alongside the
             port sweep on a thread of its own (its own SQLite connection, merges under the lock)."""
+            ask = [ip for _, ip in small_ips if ":" not in ip]   # the internet databases hold IPv4 addresses
             if progress:
-                STATUS.update(total=len(small_ips), done=0, phase="passive · internet databases")
-            _passive_failed_note(*_passive_lookups([ip for _, ip in small_ips], progress))
+                STATUS.update(total=len(ask), done=0, phase="passive · internet databases")
+            _passive_failed_note(*_passive_lookups(ask, progress))
 
         # The internet-database lookups send nothing to the target and the port sweep needs nothing from them (it
         # reads the ports already stored; passive claims are never 'open'), so they run side by side and the
@@ -5152,7 +5270,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             lost packet. Ports it could not identify get a second look in the background (_ident_bg)."""
             errs = []
             r1 = _nmap_detail(ip, pset, profile, s, lambda m: None, STATUS.get("cancel_event"), errors=errs)
-            if not errs and known_p and not _tcp_ports_of(r1, ip) and tcp_scan_method(s)[0] == "raw":
+            if not errs and known_p and ":" not in ip and not _tcp_ports_of(r1, ip) and tcp_scan_method(s)[0] == "raw":
                 # a raw (-sS) verify that sees none of the ports this host had open: before its silence closes them,
                 # the same ports get one connect check. When connect finds them, raw scanning is unreliable here:
                 # the host is verified again with -sT, and every later nmap / sweep of this process uses connect.
@@ -5289,7 +5407,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             urls = vulns = er = err = None
             if plan["crawl"]:
                 try:
-                    bases = [f"{sch}://{names_[0] if names_ else ip}:{p}" for p, sch in plan["web"]]
+                    bases = [f"{sch}://{enrich.url_host(names_[0] if names_ else ip)}:{p}" for p, sch in plan["web"]]
                     # scope guard: only this host's own pages go on to nuclei / mirror / screenshots
                     urls = _same_host_urls(ip, enrich.katana_crawl(bases, s), names_) or None
                 except ScanCancelled:
@@ -6004,7 +6122,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             rows = c.execute(f"SELECT ip FROM hosts WHERE ({stale}) AND (target_id IN ({ph}) OR last_scan_id=?)", tids + [sid]).fetchall()
         else:
             rows = c.execute(f"SELECT ip FROM hosts WHERE ({stale})").fetchall()
-        need = [r["ip"] for r in rows if db.ip_to_num(r["ip"]) is not None and intel.is_public(r["ip"])][:600]
+        need = [r["ip"] for r in rows if intel.is_public(r["ip"])][:600]
         _ident_start(need)
         with ident["lock"]:
             futs = dict(ident["futs"])
@@ -6054,7 +6172,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                 ip, mc = row["ip"], row["mc"] + 1
                 if ip in active_seen or ip in unreliable_ips or excl.excluded(ip):
                     continue
-                if ip in not_swept and tgt_of(ip) is None:
+                if (ip in not_swept and tgt_of(ip) is None) or (":" in ip and not v6_on):
                     continue
                 if mc < need:
                     c.execute("UPDATE hosts SET miss_count=? WHERE ip=?", (mc, ip))

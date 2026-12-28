@@ -3928,7 +3928,7 @@ def page_shots(request: Request):
         home = pages.get((ip_, port_, "/"))
         if home is None:
             scheme = wr.get("scheme") or "http"
-            pages[(ip_, port_, "/")] = {"ip": ip_, "port": port_, "path": "/", "url": f"{scheme}://{ip_}:{port_}/", "scheme": scheme,
+            pages[(ip_, port_, "/")] = {"ip": ip_, "port": port_, "path": "/", "url": f"{scheme}://{enrich.url_host(ip_)}:{port_}/", "scheme": scheme,
                                         "host": ip_, "title": wr.get("title") or "", "status": wr.get("status"),
                                         "file": wr["screenshot"], "html_url": None, "size": None, "content_type": None,
                                         "first_seen": wr.get("first_seen"), "last_seen": wr.get("last_seen"),
