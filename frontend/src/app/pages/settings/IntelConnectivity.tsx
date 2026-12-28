@@ -218,7 +218,9 @@ export function ConnectivitySection({ admin, request }: { admin: boolean; reques
         {!data && !err && <PageLoading compact label="Loading the connectivity checks…" />}
         {data && (
           <div className="col" style={{ gap: 12 }}>
-            {data.offline && <Callout tone="warn" title="Offline mode on">PUBLIC_INTEL_OFFLINE is set: public feeds are never contacted. Integrations are still tested.</Callout>}
+            {data.offline && <Callout tone="warn" title="Offline mode on">{data.offline_mode
+              ? "OFFLINE_MODE is on: nothing outside this machine is contacted - neither public feeds nor integrations."
+              : "PUBLIC_INTEL_OFFLINE is set: public feeds are never contacted. Integrations are still tested."}</Callout>}
             <div className="row wrap" style={{ gap: 18, alignItems: "flex-start" }}>
               <div className="col" style={{ gap: 3, minWidth: 220, flex: 1 }}>
                 <span className="small strong"><Icon name="flow" size={13} /> Proxy</span>

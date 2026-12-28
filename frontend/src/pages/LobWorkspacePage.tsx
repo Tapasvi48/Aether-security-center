@@ -1105,7 +1105,7 @@ function StatBadge({
 
 // Report links are plain <a href> (browser download), not axios, so they need the
 // same base the API client uses.
-const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+const API_BASE = (["same-origin", "/"].includes(import.meta.env.VITE_API_BASE_URL ?? "") ? "" : import.meta.env.VITE_API_BASE_URL || "http://localhost:8000");
 
 export function LobWorkspacePage() {
   const { lobId = "" } = useParams();

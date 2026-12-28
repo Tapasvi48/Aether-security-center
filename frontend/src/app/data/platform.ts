@@ -793,7 +793,14 @@ export function hasBackendToken() { return !!backendToken; }
 export function getBackendToken() { return backendToken; }
 /** The build-time API URL (VITE_API_BASE_URL), if any. */
 export function envBackendUrl(): string {
-  try { return String((import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL ?? "").trim(); } catch { return ""; }
+  let v = "";
+  try { v = String((import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL ?? "").trim(); } catch { return ""; }
+  // "same-origin" (or "/"): the console is served by the same host as the API (the production / offline
+  // image: nginx serves the build and proxies /api), so the API is wherever the page came from.
+  if (v === "same-origin" || v === "/") {
+    try { return window.location.origin; } catch { return ""; }
+  }
+  return v;
 }
 export function backendBase(): string {
   const b = backendSlice.get();

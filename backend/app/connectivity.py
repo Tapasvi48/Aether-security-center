@@ -436,6 +436,10 @@ def probe(url: str, *, timeout: float = DEFAULT_TIMEOUT, ctx: ssl.SSLContext | N
         out["reason"] = "Not an https URL - feeds and integrations are only called over https."
         out["failed_step"] = "config"
         return out
+    if net_guard.offline_mode() and not net_guard.allowed_host(host):
+        out["reason"] = "Offline mode on (OFFLINE_MODE): this installation makes no outbound calls."
+        out["failed_step"] = "offline"
+        return out
     if is_public and net_guard.offline():
         out["reason"] = "Offline mode on (PUBLIC_INTEL_OFFLINE): public feeds are never contacted."
         out["failed_step"] = "offline"
@@ -515,7 +519,7 @@ def overview(db: Session) -> dict:
         host = (urlsplit(s.test_url).hostname or "").lower()
         rows.append({**asdict(s), "host": host, "proxy": net_guard.mask_proxy(net_guard.proxy_for(s.test_url)),
                      "guard": guard_note(host) if s.public else None, "last_test": last.get(s.id)})
-    return {"offline": net_guard.offline(), "proxy": proxy_summary(), "trust": net_guard.trust_info(),
+    return {"offline": net_guard.offline(), "offline_mode": net_guard.offline_mode(), "proxy": proxy_summary(), "trust": net_guard.trust_info(),
             "verify": net_guard.public_verify(), "sources": rows}
 
 

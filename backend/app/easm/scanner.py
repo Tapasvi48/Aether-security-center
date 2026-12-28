@@ -3779,6 +3779,15 @@ def scheduler_tick(now=None):
 _SCHED = {"started": False}
 
 
+def offline_mode() -> bool:
+    """The console's offline mode (app/net_guard.py, OFFLINE_MODE): no scheduled scans, no template updates."""
+    try:
+        from app import net_guard
+    except ImportError:   # standalone scanner image without the console package
+        return False
+    return net_guard.offline_mode()
+
+
 def start_scheduler():
     """Start the background scheduler once per process (a second startup event — reload, tests — must not run two
     loops that race each other for the same due seeds)."""
@@ -3804,8 +3813,11 @@ def start_scheduler():
         last_templates = time.time() - 6.9 * 86400   # first refresh ~2 hours after start-up, not on every restart
         while True:
             time.sleep(60)
+            if offline_mode():
+                last_templates = time.time()   # no template download either; the backup below still runs
             try:
-                scheduler_tick()
+                if not offline_mode():
+                    scheduler_tick()
             except Exception:  # noqa: BLE001 - the loop must survive, but a failure is logged, not hidden
                 logging.getLogger("easm.scheduler").exception("scheduler tick failed")
             try:

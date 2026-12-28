@@ -1,5 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+// Self-hosted fonts: no request leaves the console's own origin (docs/offline-vm.md).
+import "./assets/fonts/fonts.css";
 
 /**
  * Two front ends live in this folder:

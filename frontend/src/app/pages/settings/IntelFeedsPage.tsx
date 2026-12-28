@@ -739,7 +739,8 @@ export function IntelFeedsPage() {
       {!status && !loadError && <PageLoading compact label="Loading feed status from the backend…" />}
       {status?.offline && (
         <Callout tone="warn" title="Public threat intel is offline">
-          This installation runs with PUBLIC_INTEL_OFFLINE set: the feeds are never contacted and scores use the cached data below.
+          This installation runs offline (OFFLINE_MODE or PUBLIC_INTEL_OFFLINE): the feeds are never contacted and scores use
+          the cached data below. To refresh it, sync on a connected machine and import the export here (docs/offline-vm.md).
         </Callout>
       )}
 

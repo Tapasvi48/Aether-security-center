@@ -23,6 +23,7 @@ cd backend
 export DATABASE_URL="postgresql+psycopg://vuln:vuln@127.0.0.1:5432/vuln_platform"
 alembic upgrade head                      # head is 0045
 export PUBLIC_INTEL_OFFLINE=1             # no NVD/EPSS/KEV/CIRCL calls - cached intel only
+# export OFFLINE_MODE=1                   # air-gapped: no outbound call at all (docs/offline-vm.md)
 DEMO_ADMIN_PASSWORD='choose-one' python scripts/seed_demo.py
 uvicorn app.main:app --port 8000
 ```

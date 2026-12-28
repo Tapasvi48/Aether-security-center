@@ -293,11 +293,17 @@ def startup(background: bool = True) -> None:
     server.attribution.ensure()
     if not background:
         return
+    from app import net_guard
+
+    # Both schedulers skip their outside work while offline mode is on (scanner.offline_mode()):
+    # no scheduled scans, nuclei template updates, connector / SIEM / ticket / report pushes.
+    # The daily SQLite backup still runs.
+    offline = net_guard.offline_mode()
     server.scanner.start_scheduler()
     server.integrations.start_scheduler()
     threading.Thread(target=server.sources.tool_status, daemon=True, name="easm-tool-probe-warmup").start()
     threading.Thread(target=lambda: (server._quiet(server.scanner.merge_duplicate_findings),
-                                     server._quiet(server.sources.backfill_cves)),
+                                     None if offline else server._quiet(server.sources.backfill_cves)),
                      daemon=True, name="easm-findings-upkeep").start()
 
     def _auto_push_loop():
