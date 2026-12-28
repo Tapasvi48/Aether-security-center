@@ -208,6 +208,7 @@ def build(row):
         # and the central console counted it as a miss and took it offline after a few batches.
         msql, mprm = db.seed_match_sql([{"id": tid, "value": row.get("value")}], "h")
         mine = {r["ip"] for r in db.rows(f"SELECT h.ip FROM hosts h WHERE {msql}", mprm)}
+        mine.add(str(row.get("value") or ""))   # a failed lookup of the seed's name is stored under the name
         for key, val in list(payload.items()):
             if isinstance(val, list) and val and isinstance(val[0], dict) and "ip" in val[0]:
                 payload[key] = [r for r in val if r.get("ip") in mine]
