@@ -2675,13 +2675,6 @@ def detail_port_set(ports, s):
     return want
 
 
-def near_ports(ports, reach=3, most=60):
-    """`ports` and the numbers next to them: where the sweep can miss an open port, a service on 2065 is a good hint
-    that 2064 and 2066 are open too (load balancers and VPN gateways number their services in a row)."""
-    base = sorted({int(p) for p in ports or ()})
-    return set(base) | {n for p in base[:most] for n in range(max(1, p - reach), min(65535, p + reach) + 1)}
-
-
 def _nmap_detail_cmd(value, ports, profile, s, retries=1):
     """The nmap service/version command for these ports — shared by the scan and the Scan Policies preview."""
     prof = PROFILES.get(profile, PROFILES["standard"])
@@ -2755,8 +2748,6 @@ def _nmap_detail(value, ports, profile, s, phase, cancel_event=None, retries=1, 
     so the caller never mistakes a failed run's empty result for "every port closed"."""
     if all(split_family(value)):
         return _by_family(lambda v: _nmap_detail(v, ports, profile, s, phase, cancel_event, retries, errors), value)
-    if dial_capped(s) and any(a in _QUIET for a in value.split()):
-        ports = near_ports(ports)
     cmd = _nmap_detail_cmd(value, ports, profile, s, retries)
     if dial_capped(s):   # wait for room, so an open port is not read as closed; only quiet addresses use it up
         quiet = sum(1 for a in value.split() if a in _QUIET)
