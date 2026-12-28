@@ -2691,6 +2691,18 @@ def _why(err):
 SCRIPT_TIMEOUT = {"fast": 30, "standard": 45, "medium": 45, "thorough": 90}   # nmap --script-timeout by nmap mode (s)
 
 
+RECHECK_WAIT = 10.0   # seconds before the ports a sweep saw open and the verify run missed are asked again
+
+
+def _recheck_seen_open(ip, missed, profile, s, cancel_event=None):
+    """The ports nmap's sweep saw open on one address minutes ago and its verify run did not: the verify run sends ~90
+    ports at once, and a firewall (or a full connection table) that drops the burst makes them all look closed. After a
+    pause they are asked again on their own. -> {ip: record} of _nmap_detail."""
+    if cancel_event is not None and cancel_event.wait(RECHECK_WAIT):
+        return {}
+    return _nmap_detail(ip, missed, profile, dict(s, verify_major_ports="0"), lambda m: None, cancel_event, retries=2)
+
+
 def detail_port_set(ports, s):
     """The TCP ports the nmap verify pass probes on a host: what discovery (masscan) found, what passive sources claim,
     what was open before — `ports` — plus the major TCP ports, so a sparse sweep never leaves 22/21/25/… unchecked."""
@@ -3140,7 +3152,9 @@ def _merge_rec(dst, rec):
         cur_id = bool(service_name(cur.get("service")) or cur.get("product") or cur.get("version"))
         if not cur_id and new_id and not service_name(p.get("service")) and not p.get("product") and cur.get("service"):
             new_id = False   # "unknown" does not replace "unknown" / "ssl/unknown" (keeps the TLS layer nmap saw)
-        if new_id and (not cur_id or (_measured_src(p.get("source")) and not _measured_src(cur.get("source")))):
+        # (a sweep's bare "nmap" tag names nothing: a product nmap then reads off the port still lands)
+        if new_id and (not cur_id or (_measured_src(p.get("source")) and (
+                not _measured_src(cur.get("source")) or (p.get("product") and not cur.get("product"))))):
             for f in ("service", "product", "version", "extrainfo", "cpe", "tls", "http"):
                 if p.get(f):
                     cur[f] = p[f]
@@ -4905,6 +4919,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             with _apply_lock:
                 return merged.setdefault(ip, _blank(ip))
 
+        nmap_open = {}       # ip -> TCP ports nmap itself saw open in this scan's sweep (an answered handshake, no claim)
         refuted_by_ip = {}   # ip -> {(port, proto)} nmap's completed verification probed and did not find open
 
         def refuted_of(ip):
@@ -5382,6 +5397,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                     landed.add(ip)
                     with _apply_lock:
                         discovered.setdefault(ip, set()).update(port_sources)
+                        nmap_open.setdefault(ip, set()).update(p for p, srcs in port_sources.items() if "nmap" in srcs)
                         active_seen.add(ip)
                     merge_into(ip, {"ports": [{"port": p, "proto": "tcp", "service": "", "product": "", "version": "",
                                                "source": "+".join(sorted(srcs))} for p, srcs in port_sources.items()], "vulns": []})
@@ -5746,6 +5762,17 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                             notes.append(note)
                     errs = []
                     r1 = _nmap_detail(ip, pset, profile, s, lambda m: None, STATUS.get("cancel_event"), errors=errs)
+            with _apply_lock:
+                seen = set(nmap_open.get(ip, ()))
+            missed = set() if errs else seen - _tcp_ports_of(r1, ip)
+            if missed:
+                again = _recheck_seen_open(ip, missed, profile, s, STATUS.get("cancel_event"))
+                if (again or {}).get(ip):
+                    r1 = dict(r1 or {})
+                    if r1.get(ip):
+                        _merge_rec(r1[ip], again[ip])
+                    else:
+                        r1[ip] = again[ip]
             nmode = (s.get("nmap_mode") or ("thorough" if profile == "thorough" else "standard")).lower()
             if r1 and nmode != "fast" and s.get("nmap_identify_unknown", "1") == "1" and have("nmap"):
                 # the service shown must be one nmap identified: an unknown 5060 is sent SIP OPTIONS (and the rest of
@@ -5767,7 +5794,8 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                 probed = detail_port_set(pset, s)
                 got = {p["port"] for p in ((r1 or {}).get(ip) or {}).get("ports") or [] if (p.get("proto") or "tcp") == "tcp"}
                 with _apply_lock:
-                    refuted_by_ip.setdefault(ip, set()).update((p, "tcp") for p in probed - got)
+                    # a port the sweep saw open is never refuted in the same scan: its web / TLS engines still try it
+                    refuted_by_ip.setdefault(ip, set()).update((p, "tcp") for p in probed - got - seen)
             return r1
 
         def _verify_batch(ips, kind, tid, value):
