@@ -164,6 +164,7 @@ class NiktoProbeTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index(a) + 1], b)
         for flag in ("-nointeractive", "-nocheck", "-nolookup"):
             self.assertIn(flag, cmd)
+        self.assertNotIn("-nolookup", enrich.nikto_command("nikto", "www.example.com", 443, "https", 40, "x"))   # it could not open the site
         self.assertNotIn("-port", cmd)   # nikto refuses -port beside a full URI
         self.assertIn("-nossl", enrich.nikto_command("nikto", "10.0.0.5", 80, "http", 40, "/tmp/r.json"))
         self.assertEqual(enrich.nikto_command("nikto", "2001:db8::5", 80, "http", 40, "x")[2], "http://[2001:db8::5]:80")

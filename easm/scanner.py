@@ -2675,6 +2675,13 @@ def detail_port_set(ports, s):
     return want
 
 
+def near_ports(ports, reach=3, most=60):
+    """`ports` and the numbers next to them: where the sweep can miss an open port, a service on 2065 is a good hint
+    that 2064 and 2066 are open too (load balancers and VPN gateways number their services in a row)."""
+    base = sorted({int(p) for p in ports or ()})
+    return set(base) | {n for p in base[:most] for n in range(max(1, p - reach), min(65535, p + reach) + 1)}
+
+
 def _nmap_detail_cmd(value, ports, profile, s, retries=1):
     """The nmap service/version command for these ports — shared by the scan and the Scan Policies preview."""
     prof = PROFILES.get(profile, PROFILES["standard"])
@@ -2748,6 +2755,8 @@ def _nmap_detail(value, ports, profile, s, phase, cancel_event=None, retries=1, 
     so the caller never mistakes a failed run's empty result for "every port closed"."""
     if all(split_family(value)):
         return _by_family(lambda v: _nmap_detail(v, ports, profile, s, phase, cancel_event, retries, errors), value)
+    if dial_capped(s) and any(a in _QUIET for a in value.split()):
+        ports = near_ports(ports)
     cmd = _nmap_detail_cmd(value, ports, profile, s, retries)
     if dial_capped(s):   # wait for room, so an open port is not read as closed; only quiet addresses use it up
         quiet = sum(1 for a in value.split() if a in _QUIET)
@@ -7179,7 +7188,7 @@ def command_preview(pol, s=None, profile=None):
             add("web", t, web[t],
                 {"httpx": "each host's web URLs on stdin, one run (curl + whatweb when httpx is missing)",
                  "tlsx": "each TLS port (openssl s_client when tlsx is missing)", "nikto": "first four web ports of each host that answered HTTP, with the scheme that answered",
-                 "testssl": f"first TLS port per host, {s.get('testssl_timeout') or 90} s; a run cut short keeps the checks it finished",
+                 "testssl": f"first TLS port per host, {s.get('testssl_timeout') or 300} s; a run cut short keeps the checks it finished",
                  "zap": f"passive baseline (no active scan) on the first four web ports of each host that answered HTTP and do not "
                         f"only redirect elsewhere, {s.get('zap_timeout') or 180} s each"}.get(t, ""))
     if pol.get("screenshots", pol.get("mirror")):

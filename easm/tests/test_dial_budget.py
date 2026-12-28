@@ -65,6 +65,13 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(sum(n for _t, n in budget.items), scanner.DIAL_LIMIT)   # the service check waits for these
 
 
+class NearPortTests(unittest.TestCase):
+    def test_the_numbers_next_to_a_known_port_are_checked_too(self):
+        self.assertEqual(scanner.near_ports({7065}), set(range(7062, 7069)))
+        self.assertEqual(min(scanner.near_ports({1})), 1)
+        self.assertEqual(max(scanner.near_ports({65535})), 65535)
+
+
 class UdpTests(unittest.TestCase):
     def test_every_udp_port_in_one_run_slow_enough_for_docker_desktop(self):
         s = dict(db.DEFAULT_SETTINGS, udp_all_ports="1")

@@ -991,7 +991,7 @@ def sslscan_probe(ip, port):
     return res
 
 
-TESTSSL_TIMEOUT = 90
+TESTSSL_TIMEOUT = 300
 # testssl.sh sections, chosen for what the findings read: protocols (-p), cipher categories (-s), server defaults /
 # certificate (-S) and the vulnerability checks one by one instead of -U. Measured on the lab TLS server behind a
 # 250 ms-per-connection delay (a slow WAN host), the old `-p -s -f -S -U` took 99 s, past the 90 s limit, and was
@@ -1058,7 +1058,7 @@ def testssl_probe(ip, port, timeout=None, sni=None):
     """Run testssl.sh's finding-bearing checks for one TLS endpoint and retain actionable results.
 
     testssl.sh runs one `openssl s_client` after another; each connect and each openssl call has its own 5 s limit, and
-    the run as a whole gets `testssl_timeout` (90 s), after which its process group is ended. The JSON rows written up
+    the run as a whole gets `testssl_timeout` (300 s), after which its process group is ended. The JSON rows written up
     to then are still read (a cut run keeps every check it finished) and a scan note says where it stopped; the engine
     is still recorded as not having answered, so last scan's testssl findings are not closed by checks that never ran.
     `sni`: a name the scan was given for this host, sent as SNI with the connection pinned to `ip` (--ip)."""
@@ -1512,14 +1512,19 @@ def nikto_command(exe, ip, port, scheme, maxtime, report_path):
     """Nikto, bounded: -maxtime ends the host's tests (checked before every request), -timeout bounds each request,
     -ssl / -nossl names the scheme the web probe got an answer with (without it nikto tries plain HTTP and then HTTPS
     on the port, and its HTTPS handshake has no time limit of its own, which is where a port that holds connections hung
-    it past every limit), -nocheck skips the update check (a call out to the internet), -nolookup any DNS lookup.
+    it past every limit), -nocheck skips the update check (a call out to the internet), -nolookup any DNS lookup (addresses
+    only: with it nikto cannot open a site by name and exits 1 at once).
     Tuning 1 interesting files, 2 misconfiguration, 3 info disclosure, b software id, d web-service, e admin console.
     Left out on purpose: 4 injection, 5 remote retrieval, 6 DoS, 7 retrieval, 8 command exec, 9 SQLi, 0 upload,
     a auth bypass, c source inclusion."""
     host = f"[{ip}]" if ":" in str(ip) else str(ip)
+    try:
+        literal = bool(ipaddress.ip_address(str(ip)))
+    except ValueError:
+        literal = False
     return [exe, "-h", f"{scheme}://{host}:{port}", "-ssl" if scheme == "https" else "-nossl",
             "-maxtime", f"{int(maxtime)}s", "-timeout", str(NIKTO_REQUEST_TIMEOUT), "-Tuning", "123bde",
-            "-nointeractive", "-ask", "no", "-nocheck", "-nolookup", "-Format", "json", "-o", report_path]
+            "-nointeractive", "-ask", "no", "-nocheck", *(["-nolookup"] if literal else []), "-Format", "json", "-o", report_path]
 
 
 def nikto_probe(ip, port, scheme, maxtime=None):
@@ -1552,11 +1557,13 @@ def nikto_probe(ip, port, scheme, maxtime=None):
         data = nikto_stdout_items(stdout)
         kept = len(nikto_items(data))
         err = re.search(r"(?m)^[-+] ERROR: (?!Host maximum execution time)(.+)$", stdout or "")
-        if kept or took >= maxtime or err:
+        quit_early = not kept and not err and "Target" not in (stdout or "")   # it never opened the site
+        if kept or took >= maxtime or err or quit_early:
             sink = _engine_sink.get()
             if sink is not None:
                 sink.add("nikto")
             _note("nikto", f"nikto failed on {scheme}://{url_host(ip)}:{port}: {err.group(1).strip()[:120]}" if err and not kept else
+                           f"nikto quit on {scheme}://{url_host(ip)}:{port} before its first check" if quit_early and took < maxtime else
                            f"nikto was ended on {scheme}://{url_host(ip)}:{port} after {took} s · {kept} item(s) kept from its output")
     elif any(str(v.get("id") or "").upper() == "FAIL" for h in (data if isinstance(data, list) else [data])
              for v in ((h or {}).get("vulnerabilities") or []) if isinstance(v, dict)):

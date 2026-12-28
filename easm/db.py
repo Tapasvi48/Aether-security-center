@@ -478,7 +478,7 @@ DEFAULT_SETTINGS = {
     "sync_insecure": "0",                  # 1 = do not verify the central console's certificate (testing only)
     "nuclei_crawled_urls": "0",            # 1 = also give nuclei up to 25 crawled pages per host (each runs every template again)
     "nuclei_system_resolvers": "1",        # nuclei resolves names with this machine's own DNS servers, not public ones
-    "testssl_timeout": "90",               # one testssl.sh run (s); each connect / openssl call also has its own 5 s limit
+    "testssl_timeout": "300",              # one testssl.sh run (s); each connect / openssl call also has its own 5 s limit
     "katana_timeout": "90",                # one host's katana crawl (s)
     "udp_host_timeout": "180",             # nmap --host-timeout for the UDP pass (s); UDP on a filtered host is the slowest probe
     "port_close_misses": "2",              # consecutive authoritative scans a port/finding must be missing before it is closed/fixed
@@ -595,6 +595,17 @@ def _raise_bbot_limit(c):
         return
     c.execute("UPDATE settings SET value=? WHERE key='bbot_timeout' AND value='180'", (DEFAULT_SETTINGS["bbot_timeout"],))
     c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, '1')", (_BBOT_LIMIT_MARK,))
+
+
+_TESTSSL_LIMIT_MARK = "migration_testssl_timeout_300"
+
+
+def _raise_testssl_limit(c):
+    """The same for testssl: its old default (90 s) ended runs in the vulnerability checks on ordinary internet hosts."""
+    if c.execute("SELECT 1 FROM settings WHERE key=?", (_TESTSSL_LIMIT_MARK,)).fetchone():
+        return
+    c.execute("UPDATE settings SET value=? WHERE key='testssl_timeout' AND value='90'", (DEFAULT_SETTINGS["testssl_timeout"],))
+    c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, '1')", (_TESTSSL_LIMIT_MARK,))
 
 
 _PORT_SCANNED_MARK = "migration_port_scanned_at"
@@ -867,6 +878,7 @@ def init_db(recover=True):
     for h in junk:
         c.execute("DELETE FROM subdomains WHERE host=?", (h,))
     _raise_bbot_limit(c)
+    _raise_testssl_limit(c)
     _backfill_port_scanned(c)
     for k, v in DEFAULT_SETTINGS.items():
         c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?,?)", (k, v))
