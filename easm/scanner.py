@@ -1888,7 +1888,7 @@ def _fast_discover(value, profile, s, phase, cancel_event=None, ports=None, erro
 
 def keep_silent_host(c, rows, scan_id=None, at=None):
     """Store scanned addresses that answered nothing as assets that are not live (up=0), so Assets can show them with
-    their owner and name. `rows`: (address, seed id, name). An address already stored is left as it is."""
+    their owner and name. `rows`: (address, seed id, name). An address already stored only gets the scan's date."""
     at = at or db.iso()
     n = 0
     for ip, tid, name in rows:
@@ -1898,6 +1898,7 @@ def keep_silent_host(c, rows, scan_id=None, at=None):
             continue   # a name that did not resolve
         n += c.execute("""INSERT OR IGNORE INTO hosts(ip, ip_num, target_id, hostname, up, first_seen, last_seen, last_scan_id, open_ports, risk)
                           VALUES (?,?,?,?,0,?,?,?,0,0)""", (ip, db.ip_to_num(ip), tid, name or "", at, at, scan_id)).rowcount
+        db.mark_port_scanned(c, [ip], at)
     c.commit()
     return n
 
@@ -3635,8 +3636,9 @@ def _apply_host(scan_id, ip, rec, settings, first_baseline, partial=False, targe
     # engines got an answer from) is stored as known but not live: up=1 counted it among the live hosts and, after
     # port_close_misses silent scans, raised "Host … was reachable before but did not answer" for an address that never
     # answered at all.
-    c.execute("""INSERT INTO hosts(ip, ip_num, target_id, hostname, os_guess, os_source, up, first_seen, last_seen, last_scan_id, open_ports, risk)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+    port_at = t if any(p.get("source") and evidence.classify(p["source"]) != "passive" for p in rec["ports"]) else None
+    c.execute("""INSERT INTO hosts(ip, ip_num, target_id, hostname, os_guess, os_source, up, first_seen, last_seen, last_scan_id, open_ports, risk, port_scanned_at)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                  ON CONFLICT(ip) DO UPDATE SET
                  hostname=CASE WHEN COALESCE(excluded.hostname,'')<>'' THEN excluded.hostname ELSE hosts.hostname END,
                  target_id=COALESCE(hosts.target_id, excluded.target_id),
@@ -3644,8 +3646,9 @@ def _apply_host(scan_id, ip, rec, settings, first_baseline, partial=False, targe
                  os_source=CASE WHEN COALESCE(excluded.os_source,'')<>'' THEN excluded.os_source ELSE hosts.os_source END,
                  up=CASE WHEN ?=1 THEN 1 ELSE hosts.up END,
                  miss_count=CASE WHEN ?=1 THEN 0 ELSE hosts.miss_count END, last_seen=excluded.last_seen,
-                 last_scan_id=excluded.last_scan_id, open_ports=excluded.open_ports, risk=excluded.risk""",
-              (ip, num, target_id, rec.get("hostname", ""), osv, os_src, 1 if alive else 0, t, t, scan_id, n_open, risk,
+                 last_scan_id=excluded.last_scan_id, open_ports=excluded.open_ports, risk=excluded.risk,
+                 port_scanned_at=COALESCE(excluded.port_scanned_at, hosts.port_scanned_at)""",
+              (ip, num, target_id, rec.get("hostname", ""), osv, os_src, 1 if alive else 0, t, t, scan_id, n_open, risk, port_at,
                1 if alive else 0, 1 if alive else 0))
     # per-finding priority needs the host row (its seed's criticality and surface), so it is computed after the upsert
     priority.refresh([ip], commit=False, s=settings)
@@ -6336,13 +6339,23 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             notes[:0] = [f"nuclei gave up on {n_skips} target(s) across {len(nuclei_partial)} host(s) "
                          f"(unresponsive under load) · findings on those ports stay open"]
         # ---------------- addresses that were swept and showed nothing: kept as assets with no active port ----------------
-        if net_ran and "fast" in phases and not disc_errors:
+        if net_ran and "fast" in phases and not disc_errors and not job.get("cancel_requested"):
             for tid, (t, ips) in active_by_target.items():
                 # single addresses and names, or addresses picked for this scan; never every silent address of a range
                 if (t["kind"] in ("ip", "host", "domain") or asset_ips) and tid not in unreliable_tids:
                     seed_name = t["value"] if t["kind"] in ("host", "domain") else ""
                     keep_silent_host(c, [(ip, tid, (scan_names.get(ip) or [seed_name])[0]) for ip in ips or []
                                          if ip not in unreliable_ips], sid)
+        # every address the sweep or nmap really covered; the ones only looked up in internet databases never count
+        if net_ran and not job.get("cancel_requested"):
+            covered = set(merged)
+            for t, ips in active_by_target.values():
+                span = db.seed_span(t["value"]) if ips is None else None
+                covered.update(ips or [])
+                if span:
+                    covered.update(r["ip"] for r in db.rows("SELECT ip FROM hosts WHERE ip_num BETWEEN ? AND ?", span))
+            db.mark_port_scanned(c, [ip for ip in covered if ip in refuted_by_ip or (
+                measured(ip) and ("fast" in phases or (use_nmap and ip in all_tips)))])
         # ---------------- identity: ASN + owner (whois/RDAP/routing) for every host that lacks it, so no table shows blanks ----------------
         stale = "COALESCE(identity_at,'')='' OR COALESCE(asn,'')=''"
         if by_target:

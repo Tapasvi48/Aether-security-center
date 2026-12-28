@@ -299,7 +299,8 @@ class ScanTests(Base):
         self.assertEqual((recs["198.18.1.1"]["scan_name"], recs["198.18.1.1"]["hostname_type"], nuc), ("a.example.com", "user", {"198.18.1.1": ["a.example.com"]}))
         row = db.one("SELECT * FROM scans ORDER BY id DESC LIMIT 1")
         self.assertEqual((row["status"], row["scope"]), ("ok", "a.example.com"))
-        self.assertEqual(db.one("SELECT hostname FROM hosts WHERE ip='198.18.1.1'")["hostname"], "a.example.com")
+        h = db.one("SELECT hostname, port_scanned_at FROM hosts WHERE ip='198.18.1.1'")
+        self.assertEqual((h["hostname"], bool(h["port_scanned_at"])), ("a.example.com", True))
 
     def test_a_customer_name_is_refused_by_the_scanner_too(self):
         self.names(("c.example.com", ["198.18.1.1"]))
@@ -336,7 +337,7 @@ class SilentTests(Base):
 
     def test_ports_a_public_source_lists_are_named(self):
         self.scanned()
-        self.host("192.0.2.10", up=0)
+        self.host("192.0.2.10", up=0, port_scanned_at=db.iso())
         for p in (80, 443):
             self.x("INSERT INTO ports(ip,port,proto,state,source) VALUES ('192.0.2.10',?,'tcp','claimed','internetdb')", p)
         self.assertEqual(self.silent()[0]["note"], "Shodan lists 80, 443 open; our scan got no answer, so a firewall may be blocking this scanner")
@@ -358,6 +359,80 @@ class SilentTests(Base):
         self.assertEqual([r["ip"] for r in get(active="1")["rows"]], ["198.18.1.1"])
         self.assertEqual(self.http.get("/api/easm/explore/hosts").json()["total"], 1)     # other pages: live assets only
         self.assertEqual(self.http.get("/api/easm/host/192.0.2.10/detail").status_code, 200)
+
+    def test_an_address_no_port_scan_covered_is_not_an_asset(self):
+        """A sub-domain's address the internet databases list: on the Domains page, never in Assets."""
+        self.scanned()
+        self.names(("a.example.com", ["198.18.0.7"]))
+        self.host("198.18.0.7", up=0, hostname="a.example.com")
+        self.x("INSERT INTO ports(ip,port,proto,state,source) VALUES ('198.18.0.7',80,'tcp','claimed','internetdb')")
+        self.host("198.18.0.8", up=0, port_scanned_at=db.iso())
+        self.host("198.18.0.9")
+        d = self.http.get("/api/easm/explore/hosts", params={"live": "all", "facets": "active,ips"}).json()
+        self.assertEqual({r["ip"] for r in d["rows"]}, {"198.18.0.8", "198.18.0.9"})
+        self.assertEqual((d["total"], d["total_all"], sum(x["n"] for x in d["facets"]["active"])), (2, 2, 2))
+        self.assertEqual({x["value"] for x in d["facets"]["ips"]}, {"198.18.0.8", "198.18.0.9"})
+        self.assertNotIn("198.18.0.7", self.http.get("/api/easm/explore/hosts", params={"live": "all", "format": "csv"}).text)
+        self.assertNotIn("198.18.0.7", {r["ip"] for r in self.silent()})
+        r = self.one("a.example.com")
+        self.assertEqual((r["scanned"], r["note"], ui_domains.SCANNED[r["scanned"]]), ("no", "", "Not port-scanned"))
+        # a scan of just that name: nothing open, so it is an asset without active ports now
+        scanner.keep_silent_host(db.get_conn(), [("198.18.0.7", self.tid, "a.example.com")])
+        self.assertEqual(self.http.get("/api/easm/explore/hosts?live=all").json()["total"], 3)
+        self.assertEqual(self.one("a.example.com")["scanned"], "silent")
+
+    def test_a_failed_sweep_or_a_newer_address_does_not_count_as_scanned(self):
+        self.scanned()
+        self.x("INSERT INTO dns_records(target_id,host,type,value,first_seen,last_seen) VALUES (?,'example.com','A','192.0.2.11','2099-01-01T00:00:00Z',?)", self.tid, db.iso())
+        self.assertEqual([r["ip"] for r in self.silent()], ["192.0.2.10"])
+        self.x("UPDATE scans SET message='Baseline captured · DEGRADED: discovery failed (nmap: x)'")
+        self.assertEqual(self.silent(), [])
+
+    def backfill(self):
+        self.x("DELETE FROM settings WHERE key=?", db._PORT_SCANNED_MARK)
+        db.init_db()
+        return {r["ip"] for r in db.rows("SELECT ip FROM hosts WHERE port_scanned_at IS NOT NULL")}
+
+    def test_the_upgrade_marks_only_addresses_with_proof_of_a_port_scan(self):
+        self.scanned()
+        sub, own, live, was, picked, cmd, rng = ("198.18.0.7", "192.0.2.10", "198.18.0.1", "198.18.0.2", "198.18.0.3", "198.18.0.4", "198.18.5.9")
+        self.seed("198.18.5.0/24")
+        self.seed("198.18.6.0/24")          # never scanned
+        self.x("INSERT INTO scans(target_id,kind,status,finished_at,asset_ips) SELECT id,'fast','ok',?,'[]' FROM targets WHERE value='198.18.5.0/24'", db.iso())
+        self.x("INSERT INTO scans(target_id,kind,status,finished_at,asset_ips) VALUES (?,'full','ok',?,?)", self.tid, db.iso(), json.dumps([picked]))
+        self.x("INSERT INTO scans(target_id,kind,status,finished_at,asset_ips) VALUES (?,'full','cancelled',?,'[\"198.18.0.5\"]')", self.tid, db.iso())
+        self.x("INSERT INTO scans(target_id,kind,status,finished_at,asset_ips) VALUES (?,'passive','ok',?,'[\"198.18.0.6\"]')", self.tid, db.iso())
+        for ip in (sub, own, was, picked, cmd, rng, "198.18.0.5", "198.18.0.6", "198.18.0.10", "198.18.0.11", "198.18.0.12", "198.18.0.13", "198.18.6.9", "2001:db8::1", "2001:db8::2"):
+            self.host(ip, up=0, ip_num=db.ip_to_num(ip))
+        self.host(live)
+        self.x("INSERT INTO ports(ip,port,proto,state,source) VALUES (?,80,'tcp','closed','internetdb+nmap')", was)
+        self.x("INSERT INTO ports(ip,port,proto,state,source) VALUES (?,80,'tcp','claimed','internetdb')", sub)
+        self.x("INSERT INTO dns_records(target_id,host,type,value,first_seen,last_seen) VALUES (?,'example.com','AAAA','2001:db8::2',?,?)", self.tid, db.iso(), db.iso())
+
+        def ran(tool, command, code=0, stop=0):
+            self.x("INSERT INTO scan_artifacts(tool,command,exit_code,timed_out,cancelled,created_at) VALUES (?,?,?,?,0,?)", tool, command, code, stop, db.iso())
+        ran("nmap", f"nmap -sT -n -Pn -p- --exclude 198.18.0.10 {cmd} 198.18.99.1")
+        ran("nmap", "nmap -6 -sT -Pn -p 80 2001:db8::1")
+        ran("nmap", "nmap -sn 198.18.0.11")
+        ran("nmap", "nmap -sU -p 53 198.18.0.11")
+        ran("nmap", "nmap -sT -p- 198.18.0.12", stop=1)
+        ran("curl", "curl https://198.18.0.13")
+        self.assertEqual(self.backfill(), {own, live, was, picked, cmd, rng, "2001:db8::1"})
+        # once: a later start does not guess again, and a second run keeps the dates
+        self.x("UPDATE hosts SET port_scanned_at='2020-01-01T00:00:00Z' WHERE ip=?", own)
+        self.host("198.18.5.10", up=0, ip_num=db.ip_to_num("198.18.5.10"))
+        db.init_db()
+        self.assertIsNone(db.one("SELECT port_scanned_at a FROM hosts WHERE ip='198.18.5.10'")["a"])
+        self.assertIn("198.18.5.10", self.backfill())
+        self.assertEqual(db.one("SELECT port_scanned_at a FROM hosts WHERE ip=?", (own,))["a"], "2020-01-01T00:00:00Z")
+
+    def test_a_database_without_the_column_is_upgraded(self):
+        self.scanned()
+        self.host("192.0.2.10", up=0)
+        self.host("198.18.0.7", up=0)
+        self.x("ALTER TABLE hosts DROP COLUMN port_scanned_at")
+        db.init_db()
+        self.assertEqual([r["ip"] for r in db.rows("SELECT ip FROM hosts WHERE port_scanned_at IS NOT NULL")], ["192.0.2.10"])
 
     def test_not_shown_before_a_port_scan_or_when_live(self):
         self.scanned("passive")

@@ -868,6 +868,22 @@ class WorkerIntegrationTests(DBTestCase):
         self.assertEqual((h["up"], h["open_ports"], h["target_id"]), (0, 0, tid))
         self.assertEqual((self.changes("new_host"), self.changes("host_down")), (0, 0))
 
+    def test_a_scan_records_which_addresses_it_port_scanned(self):
+        def at():
+            return (db.one("SELECT port_scanned_at a FROM hosts WHERE ip=?", (self.IP,)) or {}).get("a")
+        tid = self.add_target(self.IP)
+        # known from an internet database only
+        self.c.execute("INSERT INTO hosts(ip, ip_num, target_id, up) VALUES (?,?,?,0)", (self.IP, db.ip_to_num(self.IP), tid))
+        self.open_ports, self.disc_fail = set(), True
+        self.scan(tid)
+        self.assertIsNone(at())                                  # the sweep failed: nothing was covered
+        self.disc_fail = False
+        self.scan(tid, "passive")
+        self.assertIsNone(at())
+        self.scan(tid)
+        self.assertTrue(at())                                    # nothing open, but scanned
+        self.assertEqual(db.one("SELECT up FROM hosts WHERE ip=?", (self.IP,))["up"], 0)
+
     def test_closure_host_down_and_failure_honesty(self):
         tid = self.add_target(self.IP)
         r = self.scan(tid)

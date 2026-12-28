@@ -509,6 +509,18 @@ def ingest(job, payload, cancelled=False):
             applied += 1
         except Exception as exc:  # noqa: BLE001 - one bad host must not lose the rest of the run
             errors.append(f"{ip}: {exc}")
+    if close_ports and (job.get("mode") or "full") in ("full", "fast"):
+        # silent addresses of a name or a single address are kept as assets that are not live, as in a local scan
+        swept = {str(x.get("ip") or "") for x in payload.get("port_scanned") or [] if isinstance(x, dict)} - passive_only
+        # a laptop's list can hold addresses of its other seeds: only this scan's own ones may become assets of this seed
+        kind, name = db.parse_scope(seed_value)[0], str(seed_value or "").strip().lower().rstrip(".")
+        chosen = {str(x) for x in payload.get("asset_ips") or []}
+        own = chosen or ({name} if kind == "ip" else set() if kind != "host" else {str(x) for x in payload.get("scope_ips") or []} | {
+            str(r.get("value") or "") for r in payload.get("dns_records") or []
+            if r.get("type") in ("A", "AAAA") and str(r.get("host") or "").lower().rstrip(".") == name})
+        with _INGEST_LOCK:
+            scanner.keep_silent_host(db.get_conn(), [(ip, tid, name if kind == "host" and not chosen else "") for ip in sorted(swept & own)], sid)
+            db.mark_port_scanned(db.get_conn(), swept)
     if not partial and recs:
         try:   # why each measured host belongs to the organisation, as a local scan's tail does
             from . import attribution

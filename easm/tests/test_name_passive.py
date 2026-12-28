@@ -169,6 +169,11 @@ class DomainSeedNamesGetPassiveLookups(unittest.TestCase):
         self.assertIn("InternetDB looked up 1 address(es) behind 2 name(s) of example.com", row["message"])
         self.assertIn("1 CDN", row["message"])
         self.assertEqual(job["_passive_only_ips"], (SUB_IP,))
+        # only the swept address counts as port-scanned, and only it goes up from a laptop scanner
+        self.assertIsNone(h["port_scanned_at"])
+        self.assertTrue(db.one("SELECT port_scanned_at a FROM hosts WHERE ip=?", (APEX_IP,))["a"])
+        sid = db.one("SELECT MAX(id) i FROM scans")["i"]
+        self.assertEqual([r["ip"] for r in agent._collect(self.tid, sid, with_media=False)["port_scanned"]], [APEX_IP])
 
     def test_a_passive_scan_files_them_too_and_the_cap_holds(self):
         _job, _d, _dt, looked = self.run_scan(mode="passive")
@@ -232,6 +237,18 @@ class RemoteIngestKeepsThemPassive(unittest.TestCase):
         self.assertEqual(db.one("SELECT state FROM ports WHERE ip=? AND port=8443", (SUB_IP,))["state"], "claimed")
         self.assertEqual(db.one("SELECT up FROM hosts WHERE ip=?", (SUB_IP,))["up"], 1)
         self.assertIn("internetdb", db.intel_for([SUB_IP]).get(SUB_IP) or {})
+
+    def test_a_silent_address_the_scanner_swept_is_kept(self):
+        new, lookup, other = "198.18.0.1", "198.18.0.2", "198.18.0.3"   # other: a different seed of the same laptop
+        payload = {"scan": {"status": "ok"}, "hosts": [], "ports": [{"ip": lookup, "port": 80, "proto": "tcp", "source": "internetdb"}],
+                   "vulns": [], "web": [], "ran_engines": ["nmap", "passive"], "close_ports": True, "passive_only_ips": [lookup],
+                   "port_scanned": [{"ip": new}, {"ip": lookup}, {"ip": other}],
+                   "dns_records": [{"host": "example.com", "type": "A", "value": new}, {"host": "a.example.com", "type": "A", "value": lookup}]}
+        with mock.patch.object(scanner.notify, "dispatch", return_value={}), mock.patch("easm.attribution.refresh_hosts"), \
+             mock.patch("easm.attribution.schedule"), mock.patch.object(ui_domains, "schedule_owners"):
+            remote.ingest({"scan_id": self.sid, "target_id": self.tid, "mode": "full"}, payload)
+        got = {r["ip"]: (r["up"], bool(r["port_scanned_at"])) for r in db.rows("SELECT * FROM hosts WHERE ip LIKE '198.18.%'")}
+        self.assertEqual(got, {new: (0, True), lookup: (0, False)})
 
     def test_the_laptop_scanner_sends_the_intel_of_a_passive_only_address(self):
         c = db.get_conn()
