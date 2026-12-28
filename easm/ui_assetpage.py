@@ -23,7 +23,7 @@ import json
 
 from fastapi import APIRouter, HTTPException, Request
 
-from . import db, evidence, firstscan, samename, vulnview
+from . import db, evidence, firstscan, vulnview
 from .ui_certweb import _load_certs, cert_from, same_id
 
 router = APIRouter()
@@ -394,6 +394,5 @@ def host_detail_extra(ip: str, request: Request):
         c.pop("issuer_raw", None)
     return {"ip": ip, "hostnames": hostnames, "certificates": certs, "related": related, "history": history,
             "commands": commands, "scans": scans, "counts": counts, "first_scan": first, "passive_sources": _passive_sources(ip),
-            "same_name": samename.details([ip]).get(ip),
             "new": {"ports": [f"{p['port']}/{p.get('proto') or 'tcp'}" for p in ports if p.get("state") == "open" and p["is_new"]],
                     "vulns": [v["id"] for v in vulns if vulnview.is_open(v) and v["is_new"]]}}

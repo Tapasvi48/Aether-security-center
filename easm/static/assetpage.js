@@ -174,17 +174,6 @@
     const noActive = () => { const done = h.up || h.port_scanned_at, l = (h.ports || []).filter((p) => p.state !== "open" && p.source);
       return `<div class="flex items-center gap-2 px-4 py-3 text-[13px]"><span class="inline-flex items-center gap-1 rounded-full ${done ? "bg-warn/12 text-warn" : "bg-surface2 text-muted"} px-2 py-0.5 text-[11.5px] font-medium shrink-0">${ph("plugs", "text-[12px]")}${done ? "No active ports" : "Not port-scanned yet"}</span><span class="text-fg2">${done ? "Our scans found no open port on this address." : "No port scan has covered this address."}</span></div>
         ${l.length ? `<div class="px-4 py-1.5 border-y border-border/50 bg-surface2/50 text-[11.5px] text-muted">${done ? "Reported before or by public databases, not open in our scan" : "Listed by public databases, not checked by us"}</div>${l.slice(0, 8).map((p) => `<button data-ap-tab="services" class="${row} py-2"><span class="w-[78px] shrink-0 font-mono text-[12.5px]"><span class="font-semibold">${p.port}</span><span class="text-muted">/${esc(p.proto || "tcp")}</span></span><span class="min-w-0 flex-1 truncate text-[12.5px] text-fg2">${esc(engNames(p.source))}</span>${portStatePill(p.state || "closed")}</button>`).join("")}` : ""}`; };
-    /* a name with several addresses (IPv4 + IPv6): all of them here, what our scan found open apart from what databases list */
-    const sameName = () => { const g = d.same_name; if (!g) return "";
-      const chip = (p, cls) => `<span class="rounded px-1.5 font-mono text-[12px] leading-5 ${cls}">${p.port}</span>`;
-      const chips = (l, cls) => `${l.slice(0, 12).map((p) => chip(p, cls)).join("")}${l.length > 12 ? `<span class="text-[12px] text-muted">+${l.length - 12}</span>` : ""}`;
-      const line = (a) => { const here = a.ip === h.ip;
-        const head = `<span class="md:w-[250px] shrink-0 min-w-0"><span class="block font-mono text-[12.5px] font-semibold break-all">${esc(a.ip)}</span>${here ? `<span class="block text-[11.5px] text-muted">This asset</span>` : ""}</span>
-          <span class="min-w-0 flex-1 flex flex-wrap items-center gap-1.5 text-[12.5px]">${a.ports.length ? `<span class="text-fg2">Open:</span>${chips(a.ports, "bg-good/10 text-good font-semibold")}` : `<span class="text-fg2">${a.scanned ? "No open port in our scan" : "Not port-scanned yet"}</span>`}</span>
-          <span class="min-w-0 flex-1 flex flex-wrap items-center gap-1.5 text-[12.5px]">${a.listed.length ? `<span class="text-fg2" title="Reported by a public database, not confirmed by our scan">${esc(engNames(a.listed[0].source))} lists:</span>${chips(a.listed, "border border-dashed border-borderStrong text-fg2")}` : ""}</span>`;
-        const cls = "flex flex-col md:flex-row md:items-center gap-x-4 gap-y-1.5 px-4 py-2.5 border-b border-border/50 last:border-0";
-        return here || !a.known ? `<div class="${cls}">${head}<span class="hidden md:block w-3 shrink-0"></span></div>` : `<a href="${hostHref(a.ip)}" class="${cls} hover:bg-surface2/60 transition-colors">${head}<span class="hidden md:block w-3 shrink-0">${caret}</span></a>`; };
-      return card(`IP addresses of ${esc(g.name)}`, `<div>${g.addresses.map(line).join("")}</div>`, { count: g.addresses.length }); };
     const sevMax = Math.max(1, ...["critical", "high", "medium", "low", "info"].map((s) => bs[s] || 0));
     const pasN = (s) => pas.filter((v) => v.severity === s).length;
     const sevs = ["critical", "high", "medium", "low"].concat(bs.info || pasN("info") ? ["info"] : []);
@@ -198,7 +187,6 @@
         : x.key === "internetdb" && pas.length ? `<button data-ap-vkind="passive" class="${row} py-2" title="Show the passive findings">${inner}</button>`
         : `<div class="flex items-center gap-3 px-4 py-2 border-b border-border/50 last:border-0">${inner}</div>`; };
     return `<div class="space-y-4 anim">
-      ${sameName()}
       <div class="grid lg:grid-cols-3 gap-4 items-stretch">
         <div class="lg:col-span-2 min-w-0 flex flex-col gap-4">
           ${card("Fix first", risks.length ? `<div>${risks.slice(0, 5).map(riskRow).join("")}</div>` : emptyRow("Nothing to fix now: no open findings, risky services or certificate problems."),

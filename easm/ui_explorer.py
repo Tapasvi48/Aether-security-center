@@ -32,7 +32,7 @@ from datetime import timedelta
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
-from . import db, evidence, firstscan, samename, vulnview
+from . import db, evidence, firstscan, vulnview
 
 router = APIRouter()
 
@@ -680,14 +680,12 @@ def _host_rows(ips, kind="active"):
     ctx = srv._console_assets(set(ips))
     nessus = srv._nessus_status_index([hosts[i] for i in ips if i in hosts])
     intel = db.intel_for(ips)
-    same = samename.details(ips)
     out = []
     for ip in ips:
         h = hosts.get(ip)
         if not h:
             continue
         h.pop("whois", None)
-        h["same_name"] = same.get(ip)
         base = h.pop("first_scan_end", None)   # ports from the host's first scan are not "new" (easm/firstscan.py)
         c = vc.get(ip) or {}
         pl = ports.get(ip, [])
