@@ -120,7 +120,7 @@ class ScopeBase(unittest.TestCase):
             P(scanner, "have", side_effect=lambda t: t == "nmap"), P(scanner, "_fast_discover", side_effect=disc),
             P(scanner, "_nmap_detail", side_effect=detail), P(scanner, "_run_nmap", side_effect=rec("profile", dict)),
             P(scanner, "_nmap_udp", side_effect=rec("udp", dict)), P(scanner, "_connect_probe", side_effect=rec("connect", set)),
-            P(scanner, "_nmap_identify", side_effect=rec("identify", set)), P(scanner, "_run_nuclei", side_effect=rec("nuclei", list)),
+            P(scanner, "_run_nuclei", side_effect=rec("nuclei", list)),
             P(scanner, "cdn_classify", return_value={}), P(scanner.enrich, "crawl_ready", return_value=True),
             P(scanner.enrich, "katana_crawl", side_effect=rec("crawl", list)),
             # nikto, ZAP, testssl, TLS, WAF and the service screenshots all start inside enrich_host

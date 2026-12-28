@@ -2083,17 +2083,20 @@ def resolve_seeds(names, s, v6_on=True, cancel_event=None):
 # about a second, and from then on every connection of the container failed: open ports on that address, on the next
 # one and in the service checks all read as closed. So here the sweeps count what they leave unanswered.
 DIAL_LIMIT = 800          # unanswered connections this scanner allows itself (the rest is room for the other tools)
-DIAL_HOLD = 80.0          # seconds one counts
-QUIET_PORTS = 800         # most common ports checked on an address that drops packets
-QUIET_ADDRS = 10          # a sweep of more addresses than this checks only the likely ports of the quiet ones
+DIAL_HOLD = 80.0          # seconds one counts, when dial_hold() cannot measure it (macOS: net.inet.tcp.keepinit, 75 s)
+SWEEP_DIALS = 700         # of those, the ones the all-port sweep of quiet addresses may keep open
+QUIET_MAX_SECS = 4 * 3600   # a sweep of quiet addresses that needs longer checks only their likely and known ports
+UDP_FLOWS = 4000          # UDP ports the proxy may remember at once: each is an open file, and near 10,000 Docker Desktop stops
+UDP_FLOW_HOLD = 90.0      # seconds it remembers one (measured)
+UDP_PACED_HOSTS = 4       # a scan of more hosts than this checks only their common UDP ports there
 
 
 class _DialBudget:
     def __init__(self):
-        self.lock, self.items = threading.Lock(), []
+        self.lock, self.items, self.hold = threading.Lock(), [], None
 
     def _used(self, now):
-        self.items = [x for x in self.items if now - x[0] < DIAL_HOLD]
+        self.items = [x for x in self.items if now - x[0] < (self.hold or DIAL_HOLD)]
         return sum(x[1] for x in self.items)
 
     def take(self, n, cancel_event=None, waiting=None):
@@ -2121,6 +2124,55 @@ class _DialBudget:
 
 
 _DIALS = _DialBudget()
+_HOLD_AT = [0.0]
+
+
+def dial_hold():
+    """Seconds Docker Desktop keeps an unanswered connection: macOS gives up on one after net.inet.tcp.keepinit (75 s
+    unless changed), and only then is its place free. Measured on 192.0.2.1 (TEST-NET-1, nobody's address) for at most
+    20 s, once in ten minutes: a connection still open by then means the long default."""
+    if _DIALS.hold is None or time.monotonic() - _HOLD_AT[0] > 600:
+        t0, hold = time.monotonic(), DIAL_HOLD
+        try:
+            socket.create_connection(("192.0.2.1", 9), 20).close()
+        except ConnectionRefusedError:      # the proxy's answer when macOS gave up
+            took = time.monotonic() - t0
+            hold = took + 2 if took >= 2 else DIAL_HOLD
+        except OSError:
+            pass
+        _DIALS.hold, _HOLD_AT[0] = hold, time.monotonic()
+    return _DIALS.hold
+
+
+def quiet_rate():
+    """Ports a second a sweep may try on addresses that drop packets, so that open ports are not read as closed."""
+    return max(5, int(SWEEP_DIALS / dial_hold()))
+
+
+def _answers(addrs, cancel_event=None):
+    """The addresses of `addrs` that refuse or accept most of 8 connections: a sweep of these leaves nothing open."""
+    ports = (443, 80, 22, 7, 1027, 10007, 30011, 47001)
+
+    def one(job):
+        if cancel_event is not None and cancel_event.is_set():
+            return job[0], False
+        try:
+            socket.create_connection(job, 1.5).close()
+            return job[0], True
+        except ConnectionRefusedError:
+            return job[0], True
+        except OSError:
+            return job[0], False
+    yes = {}
+    for i in range(0, len(addrs), 64):
+        grp = addrs[i:i + 64]
+        item = _DIALS.take(len(grp) * len(ports), cancel_event)
+        with ThreadPoolExecutor(max_workers=64) as ex:
+            got = list(ex.map(one, [(a, p) for a in grp for p in ports]))
+        _DIALS.settle(item, sum(1 for _a, ok in got if not ok))
+        for a, ok in got:
+            yes[a] = yes.get(a, 0) + ok
+    return [a for a in addrs if yes.get(a, 0) * 2 > len(ports)]
 _QUIET = set()            # addresses that dropped most probes in the last sweep
 
 
@@ -2155,8 +2207,8 @@ def _port_states(xml_text):
 
 
 def _capped_discover(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes):
-    """The sweep behind Docker Desktop: likely and known ports of every address first, then every port of the
-    addresses that answer, and the most common ports of those that do not. None: not for this value (a large range)."""
+    """The sweep behind Docker Desktop, one nmap run per address family: addresses that answer at the normal rate, those
+    that drop packets at quiet_rate(). None: not for this value (a large range)."""
     addrs, names = [], False
     for tok in value.split():
         kind = db.parse_scope(tok)[0]
@@ -2186,77 +2238,69 @@ def _capped_discover(value, profile, s, phase, cancel_event, ports, errors, excl
         ch = addrs[i:i + 400]
         for r in db.rows(f"SELECT DISTINCT ip, port FROM ports WHERE COALESCE(proto,'tcp')='tcp' AND ip IN ({','.join('?' * len(ch))})", ch):
             known.setdefault(r["ip"], set()).add(int(r["port"]))
-    likely = set(tcp_major_ports(s))
     found = {}
-    rate = str(max(1, ratebudget.discovery_rate(s)))
+    live = set(_answers(addrs, cancel_event))
+    quiet = [a for a in addrs if a not in live]
+    with _DIALS.lock:
+        _QUIET.difference_update(live)
+        _QUIET.update(quiet)
 
-    def run(group, ptxt, count, retries, label):
-        item = _DIALS.take(count * len(group) * (retries + 1), cancel_event,
-                           lambda: phase(f"fast ports · nmap · {label} · waiting for free connections (Docker Desktop allows few at once)"))
-        phase(f"fast ports · nmap · {label}")
-        cmd = ["nmap", *_six(group[0]), "-sT", "-n", "-Pn", "-T4", "-oX", "-", "--max-rate", rate, "--max-retries", str(retries),
-               "--max-rtt-timeout", "1s", *ptxt, *group]
+    def add(got):
+        for ip, ps in got.items():
+            for p, src in ps.items():
+                found.setdefault(ip, {}).setdefault(p, set()).update(src)
+    a4, a6 = split_family(" ".join(a for a in addrs if a in live))
+    if a4:
+        add(_fast_discover_run(a4, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)[0])
+    if a6:
+        add(_discover_v6(a6, s, phase, cancel_event, ports, errors, exclude))
+    if not quiet:
+        return found
+    rate = min(quiet_rate(), max(1, ratebudget.discovery_rate(s)))
+    known_q = set().union(*(known.get(a, ()) for a in quiet))
+    want = None if asked is None else asked | known_q
+    if len(quiet) * (65535 if want is None else len(want)) / rate > QUIET_MAX_SECS:
+        short = set(tcp_major_ports(s)) | known_q
+        want = short if want is None else (want & short) | known_q
+        if notes is not None:
+            notes.append(f"{len(quiet)} address(es) drop packets: only the {len(want)} likely and known ports were checked there, every "
+                         f"port would take over {QUIET_MAX_SECS // 3600} hours through Docker Desktop on this Mac{KEEPINIT_TIP}")
+    count = len(quiet) * (65535 if want is None else len(want))
+    secs = int(count / rate)
+    if want is None and notes is not None:
+        notes.append(f"{len(quiet)} address(es) drop packets: all 65,535 ports checked at {rate} a second"
+                     + (KEEPINIT_TIP if dial_hold() > 30 else ""))
+    if status is not None:
+        status["disc_eta_end"] = max(status.get("disc_eta_end") or 0, time.time() + secs)
+    for fam in split_family(" ".join(quiet)):
+        grp = fam.split()
+        if not grp:
+            continue
+        n = len(grp) * (65535 if want is None else len(want))
+        label = f"fast ports · nmap · {'all 65,535' if want is None else len(want)} ports of {len(grp)} quiet address(es) · about {max(1, round(n / rate / 60))} min"
+        item = _DIALS.take(min(n, SWEEP_DIALS), cancel_event, lambda: phase(label + " · waiting for free connections"))
+        item[0] = float("inf")   # its connections stay in use until the run ends
+        phase(label)
+        cmd = ["nmap", *_six(grp[0]), "-sT", "-n", "-Pn", "-T4", "-oX", "-", "--max-rate", str(rate), "--max-retries", "0",
+               "--initial-rtt-timeout", "1500ms", "--max-rtt-timeout", "2s",
+               *(["-p-"] if want is None else ["-p", ",".join(map(str, sorted(want)))]), *grp]
         try:
-            proc = _run_cancellable(cmd, 600, cancel_event)
+            proc = _run_cancellable(cmd, int(n / rate * 4.5) + 300, cancel_event)   # the shared rate budget may grant a quarter
         except (subprocess.TimeoutExpired, OSError, ValueError) as e:
             if errors is not None:
                 errors.append(f"nmap: {str(e)[:80]}")
-            return {}
-        if not _nmap_xml_complete(proc.stdout):
+            continue
+        finally:
+            _DIALS.settle(item, SWEEP_DIALS)
+        if not _nmap_xml_complete(proc.stdout) or _nmap_no_host(proc.stdout, fam, proc.stderr):
             if errors is not None:
-                errors.append(f"nmap: rc={proc.returncode} {(proc.stderr or '')[-100:]}")
-            return {}
-        if _nmap_no_host(proc.stdout, " ".join(group), proc.stderr):
-            _DIALS.settle(item, 0)
-            if errors is not None:
-                errors.append("nmap looked at no address")
-            return {}
-        got = _port_states(proc.stdout)
-        _DIALS.settle(item, sum(no for _o, _y, no in got.values()) * (retries + 1))
-        for ip, (opened, _y, _n) in got.items():
-            for p in opened:
-                found.setdefault(ip, {}).setdefault(p, set()).add("nmap")
-        return got
-
-    answers, quiet = [], []
-    for fam in (4, 6):
-        mine = [a for a in addrs if (":" in a) == (fam == 6)]
-        again = 1 if len(addrs) <= QUIET_ADDRS else 0   # a second try per port, on short lists only
-        step = max(1, DIAL_LIMIT // ((1 + again) * max(1, len(likely))))
-        for i in range(0, len(mine), step):
-            grp = mine[i:i + step]
-            want = likely.union(*(known.get(a, ()) for a in grp))
-            if asked is not None:
-                want &= asked | set().union(*(known.get(a, ()) for a in grp))
-            if not want:
-                quiet.extend(grp)
-                continue
-            got = run(grp, ["-p", ",".join(map(str, sorted(want)))], len(want), again, f"likely ports of {len(grp)} address(es)")
-            for a in grp:
-                _o, yes, no = got.get(a, (set(), 0, 1))
-                (answers if yes > no else quiet).append(a)
-    with _DIALS.lock:
-        _QUIET.difference_update(answers)
-        _QUIET.update(quiet)
-    if answers:
-        a4, a6 = split_family(" ".join(answers))
-        if a4:
-            for ip, ps in _fast_discover_run(a4, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)[0].items():
-                for p, src in ps.items():
-                    found.setdefault(ip, {}).setdefault(p, set()).update(src)
-        if a6:
-            for ip, ps in _discover_v6(a6, s, phase, cancel_event, ports, errors, exclude).items():
-                for p, src in ps.items():
-                    found.setdefault(ip, {}).setdefault(p, set()).update(src)
-    rest = None if asked is None else sorted(asked - likely)[:QUIET_PORTS]
-    if quiet and len(addrs) <= QUIET_ADDRS and (rest is None or rest):
-        ptxt, count = (["--top-ports", str(QUIET_PORTS)], QUIET_PORTS) if rest is None else (["-p", ",".join(map(str, rest))], len(rest))
-        for i, a in enumerate(quiet, 1):
-            run([a], ptxt, count, 0, f"common ports of quiet address {i}/{len(quiet)}")
-    if quiet and notes is not None and asked is None:
-        notes.append(f"{len(quiet)} address(es) dropped most probes: checked the likely and known"
-                     + (f" and the {QUIET_PORTS} most common" if len(addrs) <= QUIET_ADDRS else "") + " ports there, not all 65,535 (Docker Desktop carries too few unanswered connections)")
+                errors.append(f"nmap: rc={proc.returncode} {(proc.stderr or 'looked at no address')[-100:]}")
+        for ip, (opened, _y, _n) in _port_states(proc.stdout).items():
+            add({ip: {p: {"nmap"} for p in opened}})
     return found
+
+
+KEEPINIT_TIP = " (much faster after: sudo sysctl -w net.inet.tcp.keepinit=5000)"
 
 
 def split_family(value):
@@ -2691,21 +2735,10 @@ def _why(err):
 SCRIPT_TIMEOUT = {"fast": 30, "standard": 45, "medium": 45, "thorough": 90}   # nmap --script-timeout by nmap mode (s)
 
 
-RECHECK_WAIT = 10.0   # seconds before the ports a sweep saw open and the verify run missed are asked again
-
-
-def _recheck_seen_open(ip, missed, profile, s, cancel_event=None):
-    """The ports nmap's sweep saw open on one address minutes ago and its verify run did not: the verify run sends ~90
-    ports at once, and a firewall (or a full connection table) that drops the burst makes them all look closed. After a
-    pause they are asked again on their own. -> {ip: record} of _nmap_detail."""
-    if cancel_event is not None and cancel_event.wait(RECHECK_WAIT):
-        return {}
-    return _nmap_detail(ip, missed, profile, dict(s, verify_major_ports="0"), lambda m: None, cancel_event, retries=2)
-
-
 def detail_port_set(ports, s):
     """The TCP ports the nmap verify pass probes on a host: what discovery (masscan) found, what passive sources claim,
-    what was open before — `ports` — plus the major TCP ports, so a sparse sweep never leaves 22/21/25/… unchecked."""
+    what was open before — `ports` — plus the major TCP ports, so a sparse sweep never leaves 22/21/25/… unchecked. A
+    scan that sweeps all 65,535 ports switches the major ports off: they were just looked at."""
     want = {int(p) for p in ports or () if 0 < int(p) <= 65535}
     if s.get("verify_major_ports", "1") == "1":
         want |= set(tcp_major_ports(s))
@@ -2739,7 +2772,9 @@ def _nmap_detail_cmd(value, ports, profile, s, retries=1):
     # custom services), measured 115 s for 4 such ports against 11 s with --version-light. "light" (the default for
     # the fast and standard profiles) still names ssh / http / smtp / tls and the other common services;
     # "full" keeps nmap's default, which the thorough profile uses.
-    vi = (s.get("nmap_version_intensity") or ("full" if mode == "thorough" else "light")).lower()
+    # standard probes up to rarity 5 in this one run (SIP OPTIONS on a non-standard port, RTSP, X11, Java RMI): the ports
+    # are few, and it replaces the second identification run there used to be
+    vi = (s.get("nmap_version_intensity") or {"thorough": "full", "fast": "light"}.get(mode, "5")).lower()
     if vi == "light":
         cmd += ["--version-light"]
     elif vi.isdigit():
@@ -2760,7 +2795,7 @@ def _nmap_detail_cmd(value, ports, profile, s, retries=1):
     # site through itself, and nothing in a scan may make a target contact an outside host (egress.py)
     scripts = ["(default and not external)"] if "-sC" in prof["scripts"] and mode != "fast" else []
     # fast mode: no "banner" (it waits out a timeout on every silent port: 33 s against 13 s on two ports, measured)
-    scripts += ["ssl-cert", "http-title", "http-headers"] if mode != "fast" else ["ssl-cert", "http-title"]
+    scripts += ["banner", "ssl-cert", "http-title", "http-headers"] if mode != "fast" else ["ssl-cert", "http-title"]
     if s.get("nmap_vuln_scripts", "1") == "1":
         scripts += ["ssl-heartbleed", "smb-protocols", *NSE_VULN_SCRIPTS]
     if s.get("nmap_exposure_scripts", "1") == "1":
@@ -2810,59 +2845,6 @@ def _nmap_detail(value, ports, profile, s, phase, cancel_event=None, retries=1, 
         for p in rec["ports"]:
             p["source"] = "nmap"
     return recs
-
-
-def unidentified_ports(rec):
-    """TCP ports of one nmap record whose service nmap could not name ("unknown", or only its port-number guess).
-    tcpwrapped is left out: the port closed the connection at once, so no probe can learn more."""
-    return sorted(p["port"] for p in (rec or {}).get("ports") or []
-                  if (p.get("proto") or "tcp") == "tcp" and not service_name(p.get("service"))
-                  and str(p.get("service") or "").split("/")[-1] != "tcpwrapped" and not p.get("product"))
-
-
-def _nmap_ident_cmd(ip, ports, s):
-    """Second look at the ports the verify pass could not identify: version probes up to rarity 5 (SIP OPTIONS on a
-    non-standard port, RTSP, X11, Java RMI and the other probes the light pass skips; intensity 9 measured 154 s on
-    three silent lab ports against 74 s at 5, which already named the SIP server), the banner script to keep whatever
-    the port sends. Only these few ports."""
-    host_to = int(s.get("ident_host_timeout") or 120)
-    vi = str(s.get("ident_version_intensity") or "5")
-    cmd = ["nmap", *_six(ip), *_tcp_flag("connect" if _six(ip) else tcp_scan_method(s)[0]), "-sV", "--version-intensity", vi, "-Pn", "-T4", "--open",
-           "-oX", "-", "--host-timeout", f"{host_to}s", "--max-retries", "1", "--max-rate", str(ratebudget.probe_rate(s)),
-           "-p", ",".join(str(p) for p in sorted(set(ports))),
-           "--script", "banner,ssl-cert", "--script-timeout", "20s", ip]
-    return cmd
-
-
-def _nmap_identify(ip, rec, s, cancel_event=None):
-    """Re-probe the unidentified ports of one verified host with every version probe; merge what it names into
-    `rec` in place. -> the ports it identified."""
-    todo = unidentified_ports(rec)[:int(s.get("ident_max_ports") or 8)]
-    if not todo:
-        return []
-    try:
-        proc = _run_cancellable(_nmap_ident_cmd(ip, todo, s), int(s.get("ident_host_timeout") or 120) + 60, cancel_event)
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-        return []
-    got = (_parse_nmap(proc.stdout or "") or {}).get(ip) or {}
-    by_port = {p["port"]: p for p in rec.get("ports") or [] if (p.get("proto") or "tcp") == "tcp"}
-    named = []
-    for p in got.get("ports") or []:
-        cur = by_port.get(p["port"])
-        if cur is None:
-            continue
-        if service_name(p.get("service")) or p.get("product"):
-            for f in ("service", "product", "version", "extrainfo", "cpe"):
-                cur[f] = p.get(f) or ("" if f != "cpe" else [])
-            cur.pop("service_hint", None)
-            named.append(p["port"])
-        elif p.get("extrainfo") and not cur.get("extrainfo"):
-            cur["extrainfo"] = p["extrainfo"]   # the banner it sent, still unidentified
-    have_ids = {(v.get("port"), v.get("vuln_id")) for v in rec.get("vulns") or []}
-    for v in got.get("vulns") or []:
-        if (v.get("port"), v.get("vuln_id")) not in have_ids:
-            rec.setdefault("vulns", []).append(v)
-    return named
 
 
 def _has_net_raw():
@@ -3071,12 +3053,21 @@ def _nmap_udp_cmd(value, s):
         rate = max(1, ratebudget.total(s) // 2)
         rate_flags = ["--min-rate", str(rate), "--max-rate", str(rate)]
         host_to = max(host_to, min(UDP_ALL_MAX_SECS, int(65535 * 2 / max(1, rate // 4) * 1.3) + 120))
+    retries = "1"
+    if dial_capped(s):   # each port is an open file in Docker Desktop for UDP_FLOW_HOLD seconds: 9,000 at once stopped it
+        rate = max(1, int(UDP_FLOWS / UDP_FLOW_HOLD))
+        if rate_flags[-1].isdigit() and int(rate_flags[-1]) > rate:
+            rate_flags = ["--max-rate", str(rate)]
+        retries = "0" if len(ports) > 1000 else "1"
+        host_to = max(host_to, int(len(ports) * len(value.split()) * (1 + int(retries)) / rate * 1.3) + 120)
+    # the services that answer are checked in the same run: safe default scripts, open resolvers, and the exposure scripts
+    scripts = ["(default and not external)", "dns-recursion", *findings.NSE_EXPOSURE_SCRIPTS]
     # UDP is inherently slow (ICMP-rate-limited silence on closed ports). --max-retries 1, a floor min-rate and
     # --version-light keep it bounded; nmap sends each port's own protocol payload (DNS, SNMP, NTP, IKE, SIP OPTIONS,
     # GTP echo ...) and version-probes the handful of ports that answer, so a UDP service is named by what answered.
     cmd = ["nmap", *_six(value), "-sU", "-sV", "--version-light", "-Pn", "-T4", "--open", "-oX", "-",
-           "--host-timeout", f"{host_to}s", "--max-retries", "1", *rate_flags, "--defeat-icmp-ratelimit",
-           "-p", plist] + value.split()
+           "--host-timeout", f"{host_to}s", "--max-retries", retries, *rate_flags, "--defeat-icmp-ratelimit",
+           "-p", plist, "--script", ",".join(scripts), "--script-timeout", "30s"] + value.split()
     return cmd, ports
 
 
@@ -5760,6 +5751,11 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         udp_on = active_on and s.get("udp_enabled", "1") == "1"
         udp_batch = max(1, _int("udp_batch_hosts", 32)) if s.get("udp_all_ports") != "1" else 1   # all ports: a host at a time
         udp_workers = max(1, _int("udp_workers", 2))
+        udp_paced = s.get("udp_all_ports") == "1" and dial_capped(s)
+        if udp_paced:
+            udp_workers = 1   # they share the few UDP ports Docker Desktop can carry
+        if s.get("policy_sweep") == "full" and disc_on:
+            s = dict(s, verify_major_ports="0")   # every port is swept: nmap then looks only at what was found, claimed or known
         silent_batch = max(1, _int("silent_verify_batch", 64))
 
         def _fp_stamp(ip):
@@ -5776,33 +5772,11 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             fp_stamped.add(ip)
             db.get_conn().execute("UPDATE hosts SET deep_fp=?, deep_at=? WHERE ip=?", (fp, db.iso(), ip))
 
-        idpass = {"pool": None, "futs": []}   # the second identification pass, beside the deep pass
-
-        def _ident_bg(ip, rec):
-            """Background: the ports the verify pass left unidentified get version probes up to rarity 5 and the
-            banner script (_nmap_identify). What it names lands in the host's record like any nmap result."""
-            work = {"ports": [dict(p) for p in rec.get("ports") or []], "vulns": []}
-            try:
-                named = _nmap_identify(ip, work, s, STATUS.get("cancel_event"))
-            except ScanCancelled:
-                return
-            except Exception:  # noqa: BLE001 - the first pass's result stands
-                return
-            got = {"ports": [p for p in work["ports"] if p["port"] in named or
-                             (p.get("extrainfo") and not service_name(p.get("service")))],
-                   "vulns": work["vulns"]}
-            if not (got["ports"] or got["vulns"]):
-                return
-            for p in got["ports"]:
-                p["source"] = "nmap"
-            merge_into(ip, got)
-            apply_ip(ip, partial=True)
-
         def _verify_host(ip, pset, known_p):
             """nmap one host on its own ports — one run: the ports masscan found, the ports passive sources claim,
             the ports open before and the major ports. No second "re-check" run for known ports it missed: a port
             is closed only after it is missed in port_close_misses (2) consecutive scans, which already absorbs a
-            lost packet. Ports it could not identify get a second look in the background (_ident_bg)."""
+            lost packet. A port nmap's own sweep saw open stays open when this run misses it (`seen`)."""
             errs = []
             r1 = _nmap_detail(ip, pset, profile, s, lambda m: None, STATUS.get("cancel_event"), errors=errs)
             if not errs and known_p and ":" not in ip and not _tcp_ports_of(r1, ip) and tcp_scan_method(s)[0] == "raw":
@@ -5823,27 +5797,6 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                     r1 = _nmap_detail(ip, pset, profile, s, lambda m: None, STATUS.get("cancel_event"), errors=errs)
             with _apply_lock:
                 seen = set(nmap_open.get(ip, ()))
-            missed = set() if errs else seen - _tcp_ports_of(r1, ip)
-            if missed:
-                again = _recheck_seen_open(ip, missed, profile, s, STATUS.get("cancel_event"))
-                if (again or {}).get(ip):
-                    r1 = dict(r1 or {})
-                    if r1.get(ip):
-                        _merge_rec(r1[ip], again[ip])
-                    else:
-                        r1[ip] = again[ip]
-            nmode = (s.get("nmap_mode") or ("thorough" if profile == "thorough" else "standard")).lower()
-            if r1 and nmode != "fast" and s.get("nmap_identify_unknown", "1") == "1" and have("nmap"):
-                # the service shown must be one nmap identified: an unknown 5060 is sent SIP OPTIONS (and the rest of
-                # the rarer probes) before it is left "unknown" — never labelled from its number. In the background,
-                # so the slow probes of silent ports overlap the web / TLS pass instead of delaying it.
-                for rip, rec in r1.items():
-                    if unidentified_ports(rec):
-                        with _apply_lock:
-                            if idpass["pool"] is None:
-                                idpass["pool"] = ThreadPoolExecutor(max_workers=max(1, _int("ident_workers", 4)),
-                                                                    thread_name_prefix=f"easm-idpass-{sid}")
-                            idpass["futs"].append(idpass["pool"].submit(_ident_bg, rip, rec))
             if errs:
                 with _apply_lock:
                     unreliable_ips.add(ip)
@@ -5862,6 +5815,8 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             ("silent"), or the profile scan of a seed when the scan has no discovery phase ("profile")."""
             errs = []
             if kind == "silent":
+                if not detail_port_set((), s):
+                    return {}   # every port was just swept and none is open: nothing to look at
                 recs = _nmap_detail(" ".join(ips), set(), profile, s, lambda m: None,
                                     cancel_event=STATUS.get("cancel_event"), errors=errs)
                 with _apply_lock:
@@ -5934,7 +5889,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                 return False
             web = enrich.web_targets(ports)
             plan = {"ip": ip, "ports": ports, "rec": rec_copy, "web": web, "crawl": crawl_on and bool(web),
-                    "nuc": nuc_on, "enr": enr_on and bool(web or enrich.tls_ports(ports, [])), "shot": False}
+                    "nuc": nuc_on, "enr": enr_on and bool(web or enrich.tls_ports(ports, []) or enrich.web_candidates(ports)), "shot": False}
             if not (plan["crawl"] or plan["nuc"] or plan["enr"]):
                 return False
             if plan["enr"]:
@@ -5975,7 +5930,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                     err = e
             if plan["nuc"]:
                 try:
-                    vulns = _run_nuclei(ip, plan["ports"], lambda m: None, STATUS.get("cancel_event"),
+                    vulns = _run_nuclei(ip, enrich.name_web_ports(plan["ports"], er), lambda m: None, STATUS.get("cancel_event"),
                                         urls, nuc_status[ip], s, **({"names": names_} if names_ else {}))
                 except ScanCancelled:
                     raise
@@ -6361,7 +6316,14 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                             # port is justified.
                             with _apply_lock:
                                 udp_probe_ips.update(chunk)
-                            running[ux.submit(_nmap_udp, " ".join(chunk), s, lambda m: None,
+                            us = s
+                            if udp_paced and len(udp_probe_ips) > UDP_PACED_HOSTS:
+                                us = dict(s, udp_all_ports="0")
+                                why_ = (f"every UDP port on the first {UDP_PACED_HOSTS} hosts, the common ones on the rest: "
+                                        "Docker Desktop on a Mac carries few UDP ports at once")
+                                if why_ not in notes:
+                                    notes.append(why_)
+                            running[ux.submit(_nmap_udp, " ".join(chunk), us, lambda m: None,
                                               STATUS.get("cancel_event"), udp_errs)] = ("u", chunk)
                             nu += 1
                     if not running and not ready and not vq and not deep_q and not silent_pending and not post_q \
@@ -6559,12 +6521,6 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                         STATUS["done"] = 1
                         notes.append(f"{engine_label} imported findings for {n} hosts")
 
-        if idpass["futs"]:
-            pend = [f for f in idpass["futs"] if not f.done()]
-            if pend:
-                STATUS.update(phase=f"identifying unknown services · {len(pend)} host(s)")
-                wait(pend, timeout=int(s.get("ident_host_timeout") or 120) + 90)
-            idpass["pool"].shutdown(wait=False, cancel_futures=True)
         _join_bbot()   # before the diff: what it found belongs to this scan
         # ---------------- final apply: baseline diff (close ports, fix vulns, raise changes + alerts) ----------------
         # Only what this scan actually measured may close anything:
@@ -7264,10 +7220,6 @@ def command_preview(pol, s=None, profile=None):
         add("verify", "nmap", _nmap_detail_cmd(host, [22, 80, 443], "standard", s),
             f"nmap mode {s.get('nmap_mode') or 'standard'}, on the ports discovery found (example: 22, 80, 443); "
             "one nmap per live host, several hosts at once (verify_workers)")
-        if (s.get("nmap_mode") or "standard") != "fast" and s.get("nmap_identify_unknown", "1") == "1":
-            add("verify", "nmap", _nmap_ident_cmd(host, [5060, 7000], s),
-                "second look, only at ports the first pass could not identify (example: 5060, 7000): every version "
-                "probe + the port's own banner; a port nothing identifies stays 'unknown', never named from its number")
     if pol.get("udp"):
         add("udp", "nmap", _nmap_udp_cmd(host, s)[0],
             "every UDP port; one host at a time" if s.get("udp_all_ports") == "1" else "common UDP services")
@@ -7296,9 +7248,9 @@ def command_preview(pol, s=None, profile=None):
         if t in web:
             add("web", t, web[t],
                 {"httpx": "each host's web URLs on stdin, one run (curl + whatweb when httpx is missing)",
-                 "tlsx": "each TLS port (openssl s_client when tlsx is missing)", "nikto": "first two web ports of each host that answered HTTP, with the scheme that answered",
+                 "tlsx": "each TLS port (openssl s_client when tlsx is missing)", "nikto": "first four web ports of each host that answered HTTP, with the scheme that answered",
                  "testssl": f"first TLS port per host, {s.get('testssl_timeout') or 90} s; a run cut short keeps the checks it finished",
-                 "zap": f"passive baseline (no active scan) on the first two web ports of each host that answered HTTP and do not "
+                 "zap": f"passive baseline (no active scan) on the first four web ports of each host that answered HTTP and do not "
                         f"only redirect elsewhere, {s.get('zap_timeout') or 180} s each"}.get(t, ""))
     if pol.get("screenshots", pol.get("mirror")):
         add("screenshots", "chromium", ["chromium", "--headless=new", "--disable-background-networking", "--disable-component-update",

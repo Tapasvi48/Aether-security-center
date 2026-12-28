@@ -80,13 +80,6 @@ class Stretch(unittest.TestCase):
         self.assertGreater(got[10], 180)
         self.assertEqual(got[250], 180)
 
-    def test_ident(self):
-        s = {"scan_rate_pps": "1000", "ident_host_timeout": "30"}
-        base = scanner._nmap_ident_cmd(IP, list(range(9000, 9008)), s)
-        got = {g: _host_to(_granted(base, g)) for g in RATES}
-        self.assertEqual(got, {g: _expected(1, 8, 1, g, 30) for g in RATES})
-        self.assertEqual(got, {10: 63, 50: 60, 100: 60, 250: 30, 1000: 30})
-
     def test_default_ceiling_changes_nothing(self):
         # the default 1,000 packets/s grants a lone probe run 250/s: every limit is today's
         s = {"scan_rate_pps": "1000", "verify_workers": "16"}
@@ -94,7 +87,7 @@ class Stretch(unittest.TestCase):
         self.assertEqual(g, 250)
         for cmd in (scanner._nmap_detail_cmd(IP, [80], "fast", s),
                     scanner._nmap_detail_cmd(" ".join(f"198.51.100.{i}" for i in range(1, 33)), set(), "standard", s),
-                    scanner._nmap_udp_cmd(IP, s)[0], scanner._nmap_ident_cmd(IP, [5060], s)):
+                    scanner._nmap_udp_cmd(IP, s)[0]):
             self.assertIsNone(ratebudget.stretch(ratebudget.apply(cmd, g), g))
 
 
@@ -125,12 +118,8 @@ class RunCancellable(unittest.TestCase):
         seen, job = self._run(10, cmd, 900)
         self.assertEqual(_host_to(seen["cmd"]), 95)
         self.assertEqual(seen["timeout"], 900)          # already above 95 + margin
-        ident = scanner._nmap_ident_cmd(IP, list(range(9000, 9008)), {"ident_host_timeout": "30"})
-        seen, job = self._run(10, ident, 90)
-        self.assertEqual(_host_to(seen["cmd"]), 63)
-        self.assertEqual(seen["timeout"], 63 + scanner._STRETCH_MARGIN)
-        self.assertEqual(job["rate_stretch"], {"runs": 1, "max_from": 30, "max_to": 63, "min_rate": 10})
-        self.assertIn("up to 63 s instead of 30 s", scanner.rate_stretch_note(job))
+        self.assertEqual(job["rate_stretch"], {"runs": 1, "max_from": 45, "max_to": 95, "min_rate": 10})
+        self.assertIn("up to 95 s instead of 45 s", scanner.rate_stretch_note(job))
 
     def test_default_rate_leaves_limits(self):
         cmd = scanner._nmap_detail_cmd(IP, [80], "fast", {"scan_rate_pps": "1000"})

@@ -5303,10 +5303,9 @@ app.include_router(opsapi.router)
 _NUM_SETTINGS.update(opsapi.NUM_SETTINGS)
 _NUM_SETTINGS.update(priority.NUM_SETTINGS)
 # Numbers the scan code reads with int() / float() and passes to a tool. Stored unchecked, "abc" ended every scan at
-# that step (ident_host_timeout, identity_wait), the nuclei template refresh (nuclei_template_days), and an intensity of
+# that step (identity_wait), the nuclei template refresh (nuclei_template_days), and an intensity of
 # 12 made nmap refuse to start (it takes 0-9).
 _NUM_SETTINGS.update({
-    "ident_host_timeout": (10, 7200), "ident_max_ports": (0, 1000), "ident_version_intensity": (0, 9),
     "identity_wait": (0, 3600), "nuclei_template_days": (1, 365), "outside_connect_timeout": (1, 120),
     "outside_backoff_seconds": (0, 86400), "assetfinder_timeout": (1, 3600), "curl_timeout": (1, 600),
     "dig_timeout": (1, 3600), "gau_timeout": (1, 3600), "nikto_timeout": (5, 3600), "openssl_timeout": (1, 600),

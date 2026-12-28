@@ -431,12 +431,8 @@ DEFAULT_SETTINGS = {
     "os_detect_enabled": "1",              # nmap -O OS / device fingerprint on the live-host set (needs raw sockets)
     "rate_limit": "1000",                  # nmap --min-rate floor, packets/sec (lowered to each nmap's share of scan_rate_pps)
     "host_timeout": "420",                  # nmap --host-timeout (sec): give up on a filtered host instead of hanging
-    "nmap_version_intensity": "",          # nmap -sV probes: light (fast/standard default), full (thorough default) or 0-9
+    "nmap_version_intensity": "",          # nmap -sV probes: empty = by nmap mode (fast light, standard 5, thorough full), or light / full / 0-9
     "nmap_script_timeout": "",             # nmap --script-timeout per script (s); empty = by nmap mode (fast 30, standard 45, thorough 90)
-    "nmap_identify_unknown": "1",          # a second nmap (version intensity 5 + banner) on ports the verify pass left unidentified (not in fast mode)
-    "ident_version_intensity": "5",        # that second pass's --version-intensity (0-9)
-    "ident_max_ports": "8",                # at most this many unidentified ports per host get the second pass
-    "ident_host_timeout": "120",           # its nmap --host-timeout (s)
     "nmap_full_sweep_without_masscan": "0",  # 1 = run an nmap -p- sweep when masscan is missing (many minutes per host)
     "outside_connect_timeout": "5",        # outside lookups (RDAP, InternetDB, CVEDB, KEV, EPSS, NVD, feeds): connect limit (s)
     "outside_backoff_seconds": "300",      # after a lookup service fails to connect / answer, skip it this long (doubling, max 30 min) for every scan

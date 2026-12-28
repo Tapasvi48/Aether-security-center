@@ -102,37 +102,15 @@ IDENT_XML = f"""<?xml version="1.0"?><nmaprun><host><status state="up"/><address
 </ports></host><runstats><finished/></runstats></nmaprun>"""
 
 
-class IdentifyPassTests(unittest.TestCase):
-    def rec(self):
-        return {"ports": [{"port": 5060, "proto": "tcp", "service": "unknown", "service_hint": "sip", "product": "", "version": "",
-                           "source": "nmap"},
-                          {"port": 7000, "proto": "tcp", "service": "unknown", "product": "", "version": "", "source": "nmap"},
-                          {"port": 22, "proto": "tcp", "service": "ssh", "product": "OpenSSH", "version": "9.6", "source": "nmap"},
-                          {"port": 2000, "proto": "tcp", "service": "tcpwrapped", "product": "", "source": "nmap"}],
-                "vulns": []}
-
-    def test_unidentified_ports_get_every_probe(self):
-        r = self.rec()
-        self.assertEqual(scanner.unidentified_ports(r), [5060, 7000])
-        cmd = scanner._nmap_ident_cmd(IP, [5060, 7000], {})
+class OneDetailRunTests(unittest.TestCase):
+    def test_the_detail_run_sends_the_rarer_probes_and_keeps_the_banner(self):
+        cmd = scanner._nmap_detail_cmd(IP, {5060, 7000}, "standard", {"verify_major_ports": "0"})
         self.assertEqual(cmd[cmd.index("--version-intensity") + 1], "5")
         self.assertIn("banner", cmd[cmd.index("--script") + 1].split(","))
         self.assertEqual(cmd[cmd.index("-p") + 1], "5060,7000")
-        with mock.patch.object(scanner, "_run_cancellable", return_value=_proc(IDENT_XML)) as run:
-            named = scanner._nmap_identify(IP, r, {})
-        self.assertEqual(run.call_count, 1)
-        self.assertEqual(named, [5060])
-        p = {x["port"]: x for x in r["ports"]}
-        self.assertEqual((p[5060]["service"], p[5060]["product"], p[5060]["version"]), ("sip", "Asterisk PBX", "16.2.1"))
-        self.assertNotIn("service_hint", p[5060])
-        self.assertEqual(p[7000]["service"], "unknown")                    # still unidentified ...
-        self.assertEqual(p[7000]["extrainfo"], "banner: HELLO custom-daemon v2")   # ... but its banner is kept
-        self.assertEqual(scanner.telco_classify(5060, "tcp", p[5060]["service"])["short"], "SIP")
-
-    def test_nothing_to_identify_runs_nothing(self):
-        with mock.patch.object(scanner, "_run_cancellable") as run:
-            self.assertEqual(scanner._nmap_identify(IP, {"ports": [{"port": 22, "service": "ssh"}]}, {}), [])
-        run.assert_not_called()
+        p = {x["port"]: x for x in scanner._parse_nmap(IDENT_XML)[IP]["ports"]}
+        self.assertEqual((p[5060]["service"], p[5060]["product"]), ("sip", "Asterisk PBX"))
+        self.assertEqual(p[7000]["extrainfo"], "banner: HELLO custom-daemon v2")
 
 
 class VersionOnlyCveTests(unittest.TestCase):
@@ -143,7 +121,6 @@ class VersionOnlyCveTests(unittest.TestCase):
         cmd = " ".join(scanner._nmap_detail_cmd(IP, [22], "standard", {}, 1))
         self.assertNotIn("vulners", cmd)
         self.assertIn("ssl-heartbleed", cmd)
-        self.assertNotIn("vulners", " ".join(scanner._nmap_ident_cmd(IP, [5060], {})))
         scr = ET.fromstring('<script id="vulners" output="x"><table key="cpe:/a:openbsd:openssh:7.4"><table>'
                             '<elem key="id">CVE-2016-10009</elem><elem key="type">cve</elem><elem key="cvss">7.8</elem>'
                             '</table></table></script>')

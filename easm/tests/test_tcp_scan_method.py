@@ -133,9 +133,6 @@ class Commands(Clean):
             self.assertIn("-sT", con)
             self.assertNotIn("-sS", con)
             self.assertNotIn("-O", con)                  # OS fingerprinting sends raw packets
-            ident = scanner._nmap_ident_cmd("192.0.2.1", [5060], {"tcp_scan_method": "connect"})
-            self.assertIn("-sT", ident)
-            self.assertNotIn("-sS", ident)
 
     def test_connect_check_command(self):
         cmd = scanner._connect_cmd(["192.0.2.1"], {443, 22}, {"scan_rate_pps": "300", "fast_rate": "300"})

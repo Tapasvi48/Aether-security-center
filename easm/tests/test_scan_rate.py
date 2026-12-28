@@ -90,8 +90,6 @@ class Commands(unittest.TestCase):
         for cmd in (scanner._nmap_detail_cmd("198.51.100.1", [80], "standard", s), scanner._nmap_udp_cmd("198.51.100.1", s)[0]):
             self.assertEqual(cmd[cmd.index("--max-rate") + 1], "50")
             self.assertEqual(cmd[cmd.index("--min-rate") + 1], "50")   # never above --max-rate (nmap refuses)
-        ident = scanner._nmap_ident_cmd("198.51.100.1", [5060], s)
-        self.assertEqual(ident[ident.index("--max-rate") + 1], "50")
         low = scanner._nmap_detail_cmd("198.51.100.1", [80], "standard", dict(s, rate_limit="20"))
         self.assertEqual(low[low.index("--min-rate") + 1], "20")
 

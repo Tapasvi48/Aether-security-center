@@ -39,8 +39,7 @@ class CommandTests(unittest.TestCase):
 
     def test_each_nmap_run_is_one_family(self):
         for cmd in (scanner._disc_cmd("nmap", V6, True, None, 100, method="connect"),
-                    scanner._nmap_detail_cmd(V6, {443}, "standard", self.S), scanner._nmap_udp_cmd(V6, self.S)[0],
-                    scanner._nmap_ident_cmd(V6, [443], self.S)):
+                    scanner._nmap_detail_cmd(V6, {443}, "standard", self.S), scanner._nmap_udp_cmd(V6, self.S)[0]):
             self.assertIn("-6", cmd)
             self.assertNotIn("-sS", cmd)
         for cmd in (scanner._disc_cmd("nmap", "192.0.2.1", True, None, 100), scanner._nmap_udp_cmd("192.0.2.1", self.S)[0],

@@ -35,7 +35,7 @@ import xml.etree.ElementTree as ET
 from .jobctx import JobPool as ThreadPoolExecutor   # tasks keep the scan job, so their commands are recorded
 from datetime import datetime, timezone
 
-from . import jobctx, procutil, sources
+from . import evidence, jobctx, procutil, sources
 from .cache import cached_call
 
 # Set by `enrich_host` to a fresh set before it runs a host's engines, read by `_run` when an engine dies. A
@@ -153,6 +153,37 @@ def web_targets(ports):
     return out
 
 
+def _unidentified(p):
+    """nmap named no service on this port. A name it only guessed from the port number is stored as "unknown" with a
+    `service_hint`; "ssl/unknown" is a TLS layer with nothing recognised inside."""
+    svc = (p.get("service") or "").lower().rstrip("?")
+    return (svc.split("/", 1)[1] if svc.startswith("ssl/") else svc) in ("", "unknown", "tcpwrapped", "ssl")
+
+
+def web_candidates(ports):
+    """[port number] of the open TCP ports nmap could not name, on any number: each may be a web service, and
+    web_check asks it. Pure (no request). A port only a third-party database reports is left out: a claim is not ours
+    to probe. Usual web ports first, then those with a TLS layer, "tcpwrapped" last: web_check stops at a cap."""
+    out = {}
+    for p in ports or []:
+        n, src = p.get("port"), p.get("source")
+        if not n or n in out or p.get("proto", "tcp") != "tcp" or not _unidentified(p):
+            continue
+        if src and evidence.classify(src) == "passive":
+            continue
+        svc = (p.get("service") or "").lower()
+        out[n] = (n not in WEB_PORTS, not svc.startswith("ssl"), "tcpwrapped" in svc, n)
+    return sorted(out, key=out.get)
+
+
+def name_web_ports(ports, er):
+    """`ports` with the services enrich_host found by asking (its record `er`) filled in where nmap had no name, so
+    the steps after it (nuclei) treat those ports as the web services they are."""
+    named = {p["port"]: p["service"] for p in (er or {}).get("ports") or [] if p.get("service") in ("http", "https")}
+    return [dict(p, service=named[p["port"]]) if p.get("port") in named and p.get("proto", "tcp") == "tcp" and _unidentified(p) else p
+            for p in ports or []]
+
+
 def tls_ports(ports, web):
     ws = {p for p, sch in web if sch == "https"}
     for p in ports:
@@ -268,7 +299,7 @@ _CDN_SERVERS = (("cloudflare", "Cloudflare", True), ("akamaighost", "Akamai", Tr
                 ("sucuri", "Sucuri", True), ("bigip", "F5 BIG-IP", True))
 
 
-_CURL_EXIT = {6: "could not resolve the name", 7: "connection refused", 28: "timed out",
+_CURL_EXIT = {1: "answered, but not with HTTP", 6: "could not resolve the name", 7: "connection refused", 28: "timed out",
               35: "TLS handshake failed (the port answered but spoke no TLS)",
               52: "empty reply", 56: "connection reset while reading"}
 
@@ -335,6 +366,74 @@ def silent_ports(ip):
         for p in got:
             _SILENT.pop((str(ip), p), None)
     return got
+
+
+DEEP_WEB_PORTS = 4      # answering web ports per host that nikto and ZAP check
+WEB_CHECK_MAX = 16      # unnamed ports asked per host: a firewall that "opens" every port must not cost an hour
+WEB_CHECK_TIMEOUT = 4   # seconds per request
+WEB_CHECK_WORKERS = 5
+WEB_RETRY_PAUSE = 4     # seconds before a silent site is asked a second time
+# what a TLS port says to a plain-HTTP request (nginx, Apache, Go): it is an HTTPS service
+_WANTS_TLS = re.compile(rb"plain HTTP request was sent to HTTPS|speaking plain HTTP to an SSL|HTTP request to an HTTPS server", re.I)
+
+
+def web_check(host, ports, tls_only=()):
+    """Ask ports of unknown service whether they speak HTTPS or HTTP: one short GET each way, a few ports at a time.
+    -> ({port: scheme}, {port: why it gave no web answer}). HTTPS goes first: many TLS servers answer a plain-HTTP
+    request with a 400, which would name the wrong scheme. Any HTTP status counts as an answer."""
+    def one(port):
+        why = ""
+        for scheme in (("https",) if port in tls_only else ("https", "http")):
+            url = f"{scheme}://{url_host(host)}:{port}/"
+            r = _curl_one(url, timeout=WEB_CHECK_TIMEOUT, follow=False, max_bytes=4096)
+            if r is not None:
+                return port, "https" if r[0] == 400 and _WANTS_TLS.search(r[2] or b"") else scheme, ""
+            why = _CURL_FAIL.pop(url, "") or "no answer"
+            if why == _CURL_EXIT[7]:
+                break   # refused: the second scheme would be refused too
+        return port, None, why
+    if not ports:
+        return {}, {}
+    with ThreadPoolExecutor(max_workers=min(WEB_CHECK_WORKERS, len(ports))) as ex:
+        res = list(ex.map(one, ports))
+    return {p: sch for p, sch, _w in res if sch}, {p: w for p, sch, w in res if not sch}
+
+
+# failures worth a second try; any other means the port answered with something that is not HTTP
+_WEB_TRANSIENT = ("timed out", "connection re", "empty reply", "no answer")
+
+
+def _web_pause():
+    """The wait before the second try. False when the scan was cancelled meanwhile."""
+    ev = jobctx.current_cancel()
+    if ev is not None:
+        return not ev.wait(WEB_RETRY_PAUSE)
+    time.sleep(WEB_RETRY_PAUSE)
+    return True
+
+
+def _known_web(ip, ports):
+    """{port: scheme} of those `ports` that answered as a web service in an earlier scan. They stay web targets while
+    silent: dropped, nikto's and ZAP's old findings there would read as fixed."""
+    if not ports:
+        return {}
+    try:
+        from . import db
+        return {r["port"]: r["scheme"] or "http" for r in db.rows("SELECT port, scheme FROM web WHERE ip=?", (str(ip),)) if r["port"] in ports}
+    except Exception:  # noqa: BLE001 - no history is not an error
+        return {}
+
+
+def _port_list(ports):
+    ports = sorted(ports)
+    return ("port " if len(ports) == 1 else "ports ") + ", ".join(map(str, ports[:6])) + (f" and {len(ports) - 6} more" if len(ports) > 6 else "")
+
+
+def _web_tools_on(s):
+    """The enabled tools that only run on a site that answered, as the scan notes name them."""
+    return [label for key, default, label in (("nikto_enabled", "1", "nikto"), ("zap_enabled", "0", "ZAP"),
+                                              ("whatweb_enabled", "1", "whatweb"), ("wafw00f_enabled", "1", "wafw00f"))
+            if s.get(key, default) == "1"]
 
 
 def _whatweb_tech(urls, timeout=None):
@@ -579,10 +678,11 @@ def _httpx_answers(ip, targets, s):
     return got
 
 
-def httpx_probe(ip, targets, hostname=None, s=None):
+def httpx_probe(ip, targets, hostname=None, s=None, why=None):
     """Probe each web port: ProjectDiscovery httpx first (one concurrent run: status, title, server, Wappalyzer
     technologies, CDN / WAF, headers, landing page), then curl (+ whatweb for the technologies) for any port httpx is
-    missing for or did not answer. Returns ([web rows], [findings])."""
+    missing for or did not answer. Returns ([web rows], [findings]); `why` (a dict) gets {port: reason} for the ports
+    that gave no web answer."""
     import html as _html
     if not targets:
         return [], []
@@ -604,9 +704,13 @@ def httpx_probe(ip, targets, hostname=None, s=None):
                 r = _curl_one(url + "/")
                 scheme = "https" if r is not None else scheme
             if r is None:
-                why = _CURL_FAIL.pop(url + "/", "")   # read once: the dict would otherwise keep every failed URL forever
-                if why.startswith("timed out") or why.startswith("TLS handshake failed") or why.startswith("empty reply"):
-                    _silent(ip, port, f"curl: {why.split(' (')[0]}")
+                # read once: the dict would otherwise keep every failed URL forever
+                fail = _CURL_FAIL.pop(url + "/", "")
+                _CURL_FAIL.pop(f"http://{url_host(ip)}:{port}/", None)
+                if why is not None:
+                    why[port] = fail or "no answer"
+                if fail.startswith("timed out") or fail.startswith("TLS handshake failed") or fail.startswith("empty reply"):
+                    _silent(ip, port, f"curl: {fail.split(' (')[0]}")
                 continue
             status, h, body, final = r
             m = re.search(rb"(?is)<title[^>]*>(.*?)</title>", body or b"")
@@ -1771,9 +1875,9 @@ def zap_probe(ip, port, scheme, timeout=None, include_info=None):
 
 
 def _zap_host(ip, web_t, include_info=False):
-    """ZAP on a host's first two web services, one after another (one JVM per host at a time)."""
+    """ZAP on a host's first DEEP_WEB_PORTS web services, one after another (one JVM per host at a time)."""
     out = []
-    for port, scheme, *_ in web_t[:2]:
+    for port, scheme, *_ in web_t[:DEEP_WEB_PORTS]:
         out += zap_probe(ip, port, scheme, include_info=include_info)
     return out
 
@@ -1824,11 +1928,67 @@ def enrich_host(ip, rec, s, profile, phase=lambda m: None, allow_shot=True):
     _note_sink.set(tool_notes)
     name = rec.get("hostname") or ""
     web_host = rec.get("scan_name") or ip   # a scan of a name asks for the site by that name (Host header and SNI)
-    probed = bool(web_t and s.get("httpx_enabled", "1") == "1")
+    probe_on = s.get("httpx_enabled", "1") == "1"
+    unnamed = web_candidates(ports) if probe_on else []
+    no_web = {}     # unnamed port -> why it gave no web answer
+    tls_seen = {p["port"] for p in ports if p.get("port") and (p.get("service") or "").lower().startswith("ssl")}
+
+    def _ask(which):
+        """web_check on unnamed ports; what answers becomes a web target like any port nmap named."""
+        found, silent = web_check(web_host, which, tls_seen)
+        for p_ in found:
+            no_web.pop(p_, None)
+            out["ports"].append({"port": p_, "proto": "tcp", "service": found[p_], "product": "", "version": "", "source": "curl"})
+        no_web.update(silent)
+        have = {p_ for p_, _s in web_t}
+        web_t[:] = [(p_, found.get(p_, sch)) for p_, sch in web_t] + [(p_, found[p_]) for p_ in which if p_ in found and p_ not in have]
+        return found
+
+    if unnamed:
+        phase(f"web check of {len(unnamed[:WEB_CHECK_MAX])} unnamed port(s) {ip}")
+        _ask(unnamed[:WEB_CHECK_MAX])
+        if len(unnamed) > WEB_CHECK_MAX:
+            tool_notes.append({"engine": "web-cap", "text": f"{len(unnamed)} ports of unknown service on {web_host}: only "
+                                                            f"{WEB_CHECK_MAX} were asked for a web page"})
+        old = _known_web(ip, set(unnamed) - {p_ for p_, _s in web_t})
+        web_t += [(p_, old[p_]) for p_ in unnamed if p_ in old]
+    probed = bool(web_t and probe_on)
+    why = {}        # web port -> why the last try got no answer
     if probed:
         phase(f"web probe ({'httpx' if sources.tool_exe('httpx') else 'curl + whatweb'}) {ip}")
-        out["web"], hv = httpx_probe(web_host, web_t, hostname=name, s=s)
+        out["web"], hv = httpx_probe(web_host, web_t, hostname=name, s=s, why=why)
         out["vulns"] += hv
+    # No answer once is often a dropped packet or a rate limit: ask again after a pause. Every port when the whole host
+    # was silent, else only the first three silent web ports (each may cost its full time limit).
+    again = [(p_, sch) for p_, sch in web_t if p_ in why]
+    ask = [] if out["web"] else [p_ for p_ in no_web if p_ not in why and no_web[p_].startswith(_WEB_TRANSIENT)]
+    if out["web"]:
+        again = again[:3]
+    twice = {p_ for p_, _s in again} | set(ask)
+    if twice and _web_pause():
+        phase(f"web probe, second try {ip}")
+        again += list(_ask(ask).items())
+        if again:
+            with _SILENT_LOCK:   # what the first try recorded is superseded
+                for p_, _s in again:
+                    _SILENT.pop((str(web_host), p_), None)
+            for p_, _s in again:
+                why.pop(p_, None)
+            rows, hv = httpx_probe(web_host, again, hostname=name, s=s, why=why)
+            order = [p_ for p_, _s in web_t]
+            out["web"] = sorted(out["web"] + rows, key=lambda w: order.index(w["port"]) if w["port"] in order else len(order))
+            out["vulns"] += hv
+            probed = True
+    # the scheme that answered replaces the guess, for the TLS tools too
+    got = {w["port"]: w.get("scheme") for w in out["web"] if w.get("port")}
+    web_t = [(p_, got.get(p_) or sch) for p_, sch in web_t]
+    # unnamed ports that are no web service are only worth a word when nothing else on the host is one
+    quiet = {**({} if out["web"] else no_web), **why}
+    if quiet:
+        tools = ", ".join(_web_tools_on(s)) or "web tools"
+        reason = max(sorted(set(quiet.values())), key=list(quiet.values()).count).split(" (")[0]
+        tool_notes.append({"engine": "web", "text": f"no web answer from {web_host} on {_port_list(quiet)} ({reason}"
+                                                    f"{', tried twice' if set(quiet) <= twice else ''}): {tools} not run there"})
     if web_t and out["web"] and allow_shot and s.get("screenshot_enabled", "1") == "1":
         phase(f"screenshot {ip}")
         # only the services that answered HTTP: a port curl got nothing from has no page to render
@@ -1845,6 +2005,8 @@ def enrich_host(ip, rec, s, profile, phase=lambda m: None, allow_shot=True):
     # together the host costs the slowest of them. Results are collected first and merged here, on one thread.
     from .jobctx import JobPool as ThreadPoolExecutor
     tl = tls_ports(ports, web_t)
+    # web ports that stayed silent go last: testssl looks at the first port only, and six get a TLS audit
+    tl.sort(key=lambda p_: p_ in why)
     tls_on = tl and (s.get("tlsx_enabled", "1") == "1" or s.get("sslscan_enabled", "1") == "1" or s.get("testssl_enabled", "1") == "1")
 
     # a name the scan was given for this host (a domain seed, nmap's "user" hostname) is checked against the
@@ -1885,9 +2047,11 @@ def enrich_host(ip, rec, s, profile, phase=lambda m: None, allow_shot=True):
             # a web port the probe got nothing from: nikto / ZAP were not run there, so they prove nothing about it
             bad.update(e for e, on in (("nikto", s.get("nikto_enabled", "1") == "1"),
                                        ("zap", s.get("zap_enabled", "0") == "1" and sources.tool_exe("zap"))) if on)
+        left = {}   # tool -> answering web ports beyond DEEP_WEB_PORTS
         if s.get("nikto_enabled", "1") == "1" and deep_t:
+            left["nikto"] = [p_ for p_, _s, _m in deep_t[DEEP_WEB_PORTS:]]
             phase(f"nikto {ip}")
-            jobs += [("nikto", _submit(ex, nikto_probe, web_host, port, scheme)) for port, scheme, _m in deep_t[:2]]
+            jobs += [("nikto", _submit(ex, nikto_probe, web_host, port, scheme)) for port, scheme, _m in deep_t[:DEEP_WEB_PORTS]]
         if s.get("zap_enabled", "0") == "1" and deep_t and sources.tool_exe("zap"):
             answered = {p_ for p_, _s, _m in deep_t}
             zap_t = []
@@ -1903,8 +2067,12 @@ def enrich_host(ip, rec, s, profile, phase=lambda m: None, allow_shot=True):
                     tool_notes.append({"engine": "zap", "text": f"ZAP skipped {scheme}://{url_host(ip)}:{port}: it only redirects to "
                                                                 f"{moved[:120]}, which the web probe did not reach on this host"})
             if zap_t:
+                left["ZAP"] = [p_ for p_, _s in zap_t[DEEP_WEB_PORTS:]]
                 phase(f"zap {ip}")
                 jobs.append(("zap", _submit(ex, _zap_host, web_host, zap_t, s.get("zap_include_info") == "1")))
+        over = " · ".join(f"{tool} skipped {_port_list(ps)}" for tool, ps in left.items() if ps)
+        if over:
+            tool_notes.append({"engine": "web-limit", "text": f"{DEEP_WEB_PORTS} web ports per host get the slow web tools: on {web_host} {over}"})
         if out["web"]:
             # works on the httpx rows in place (waf / tech fields only); the TLS merge below touches other fields
             jobs.append(("fp", _submit(ex, _augment_web_fingerprint, web_host, out["web"], s, phase)))
