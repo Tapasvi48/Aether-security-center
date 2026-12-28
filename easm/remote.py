@@ -642,6 +642,8 @@ def ingest(job, payload, cancelled=False):
         base = "Cancelled · " + summary
     elif state == "error":
         base = extra or "The scanner reported an error"
+    elif extra and not host_rows and any(f.get("engine") == "discovery" for f in payload.get("engine_failures") or []):
+        base = extra   # the seed's name had no address to scan: no "Baseline captured" for a scan of nothing
     else:
         # The worker builds its note from the same diff wording, so its leading summary is ours: say it once.
         if extra.startswith(summary + " ·"):
