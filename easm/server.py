@@ -854,7 +854,7 @@ def _target_rows(where="", params=(), request=None):
     vk = vulnview.kind(dict(request.query_params) if request is not None else {})
     rows = db.rows(f"""{_seed_spans_cte()}
                       SELECT t.*, (SELECT COUNT(DISTINCT h.ip) FROM hosts h WHERE h.up=1 AND {match}) hosts_up,
-                      (SELECT COUNT(DISTINCT h.ip) FROM hosts h WHERE {match}) assets,
+                      (SELECT COUNT(DISTINCT h.ip) FROM hosts h WHERE (h.up=1 OR h.port_scanned_at IS NOT NULL) AND {match}) assets,
                       (SELECT GROUP_CONCAT(DISTINCT h.asn) FROM hosts h WHERE h.asn IS NOT NULL AND h.asn!='' AND {match}) asns,
                       (SELECT COUNT(*) FROM ports p JOIN hosts h ON h.ip=p.ip WHERE p.state='open' AND {match}) open_ports,
                       (SELECT COUNT(*) FROM vulns v JOIN hosts h ON h.ip=v.ip WHERE {vulnview.sql(vk, 'v')} AND {match}) vulns_open,
