@@ -2081,11 +2081,11 @@ def resolve_seeds(names, s, v6_on=True, cancel_event=None):
 # Docker Desktop opens every container connection itself, at most 1,024 unanswered ones at a time, each held for about
 # 75 s (measured: the host's SYN_SENT count stops at 1,024). A sweep of an address that drops packets filled that in
 # about a second, and from then on every connection of the container failed: open ports on that address, on the next
-# one and in the service checks all read as closed. So here the sweeps count what they leave unanswered.
+# one and in the service checks all read as closed. The sweep runs at the normal rate all the same (the user's choice:
+# paced to fit, all ports of one such address took over two hours); the service check after it waits until the
+# connections it left are gone, so the likely, known and claimed ports are read right.
 DIAL_LIMIT = 800          # unanswered connections this scanner allows itself (the rest is room for the other tools)
-DIAL_HOLD = 80.0          # seconds one counts, when dial_hold() cannot measure it (macOS: net.inet.tcp.keepinit, 75 s)
-SWEEP_DIALS = 700         # of those, the ones the all-port sweep of quiet addresses may keep open
-QUIET_MAX_SECS = 4 * 3600   # a sweep of quiet addresses that needs longer checks only their likely and known ports
+DIAL_HOLD = 80.0          # seconds one counts (macOS: net.inet.tcp.keepinit, 75 s)
 UDP_FLOWS = 4000          # UDP ports the proxy may remember at once: each is an open file, and near 10,000 Docker Desktop stops
 UDP_FLOW_HOLD = 90.0      # seconds it remembers one (measured)
 UDP_PACED_HOSTS = 4       # a scan of more hosts than this checks only their common UDP ports there
@@ -2093,10 +2093,10 @@ UDP_PACED_HOSTS = 4       # a scan of more hosts than this checks only their com
 
 class _DialBudget:
     def __init__(self):
-        self.lock, self.items, self.hold = threading.Lock(), [], None
+        self.lock, self.items = threading.Lock(), []
 
     def _used(self, now):
-        self.items = [x for x in self.items if now - x[0] < (self.hold or DIAL_HOLD)]
+        self.items = [x for x in self.items if now - x[0] < DIAL_HOLD]
         return sum(x[1] for x in self.items)
 
     def take(self, n, cancel_event=None, waiting=None):
@@ -2124,29 +2124,6 @@ class _DialBudget:
 
 
 _DIALS = _DialBudget()
-_HOLD_AT = [0.0]
-
-
-def dial_hold():
-    """Seconds Docker Desktop keeps an unanswered connection: macOS gives up on one after net.inet.tcp.keepinit (75 s
-    unless changed), and only then is its place free. Measured on 192.0.2.1 (TEST-NET-1, nobody's address) for at most
-    20 s, once in ten minutes: a connection still open by then means the long default."""
-    if _DIALS.hold is None or time.monotonic() - _HOLD_AT[0] > 600:
-        t0, hold = time.monotonic(), DIAL_HOLD
-        try:
-            socket.create_connection(("192.0.2.1", 9), 20).close()
-        except ConnectionRefusedError:      # the proxy's answer when macOS gave up
-            took = time.monotonic() - t0
-            hold = took + 2 if took >= 2 else DIAL_HOLD
-        except OSError:
-            pass
-        _DIALS.hold, _HOLD_AT[0] = hold, time.monotonic()
-    return _DIALS.hold
-
-
-def quiet_rate():
-    """Ports a second a sweep may try on addresses that drop packets, so that open ports are not read as closed."""
-    return max(5, int(SWEEP_DIALS / dial_hold()))
 
 
 def _answers(addrs, cancel_event=None):
@@ -2166,14 +2143,14 @@ def _answers(addrs, cancel_event=None):
     yes = {}
     for i in range(0, len(addrs), 64):
         grp = addrs[i:i + 64]
-        item = _DIALS.take(len(grp) * len(ports), cancel_event)
         with ThreadPoolExecutor(max_workers=64) as ex:
             got = list(ex.map(one, [(a, p) for a in grp for p in ports]))
-        _DIALS.settle(item, sum(1 for _a, ok in got if not ok))
         for a, ok in got:
             yes[a] = yes.get(a, 0) + ok
     return [a for a in addrs if yes.get(a, 0) * 2 > len(ports)]
-_QUIET = set()            # addresses that dropped most probes in the last sweep
+
+
+_QUIET = set()            # addresses that drop packets, as of the last sweep
 
 
 def dial_capped(s=None):
@@ -2207,8 +2184,8 @@ def _port_states(xml_text):
 
 
 def _capped_discover(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes):
-    """The sweep behind Docker Desktop, one nmap run per address family: addresses that answer at the normal rate, those
-    that drop packets at quiet_rate(). None: not for this value (a large range)."""
+    """The sweep behind Docker Desktop at the normal rate, one nmap run per address family: names are resolved here, and
+    addresses that drop packets are remembered for the service check. None: not for this value (a large range)."""
     addrs, names = [], False
     for tok in value.split():
         kind = db.parse_scope(tok)[0]
@@ -2232,12 +2209,6 @@ def _capped_discover(value, profile, s, phase, cancel_event, ports, errors, excl
         return {}   # never a sweep of the name itself: nmap would look at nothing and call it done
     if not addrs or len(addrs) > 256 or not have("nmap") or s.get("nmap_enabled") != "1":
         return None
-    asked = None if ports is None else {int(p) for p in ports}
-    known = {}
-    for i in range(0, len(addrs), 400):
-        ch = addrs[i:i + 400]
-        for r in db.rows(f"SELECT DISTINCT ip, port FROM ports WHERE COALESCE(proto,'tcp')='tcp' AND ip IN ({','.join('?' * len(ch))})", ch):
-            known.setdefault(r["ip"], set()).add(int(r["port"]))
     found = {}
     live = set(_answers(addrs, cancel_event))
     quiet = [a for a in addrs if a not in live]
@@ -2249,58 +2220,17 @@ def _capped_discover(value, profile, s, phase, cancel_event, ports, errors, excl
         for ip, ps in got.items():
             for p, src in ps.items():
                 found.setdefault(ip, {}).setdefault(p, set()).update(src)
-    a4, a6 = split_family(" ".join(a for a in addrs if a in live))
+    a4, a6 = split_family(" ".join(addrs))
     if a4:
         add(_fast_discover_run(a4, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)[0])
     if a6:
         add(_discover_v6(a6, s, phase, cancel_event, ports, errors, exclude))
-    if not quiet:
-        return found
-    rate = min(quiet_rate(), max(1, ratebudget.discovery_rate(s)))
-    known_q = set().union(*(known.get(a, ()) for a in quiet))
-    want = None if asked is None else asked | known_q
-    if len(quiet) * (65535 if want is None else len(want)) / rate > QUIET_MAX_SECS:
-        short = set(tcp_major_ports(s)) | known_q
-        want = short if want is None else (want & short) | known_q
+    if quiet:
+        with _DIALS.lock:
+            _DIALS.items.append([time.monotonic(), DIAL_LIMIT])
         if notes is not None:
-            notes.append(f"{len(quiet)} address(es) drop packets: only the {len(want)} likely and known ports were checked there, every "
-                         f"port would take over {QUIET_MAX_SECS // 3600} hours through Docker Desktop on this Mac{KEEPINIT_TIP}")
-    count = len(quiet) * (65535 if want is None else len(want))
-    secs = int(count / rate)
-    if want is None and notes is not None:
-        notes.append(f"{len(quiet)} address(es) drop packets: all 65,535 ports checked at {rate} a second"
-                     + (KEEPINIT_TIP if dial_hold() > 30 else ""))
-    if status is not None:
-        status["disc_eta_end"] = max(status.get("disc_eta_end") or 0, time.time() + secs)
-    for fam in split_family(" ".join(quiet)):
-        grp = fam.split()
-        if not grp:
-            continue
-        n = len(grp) * (65535 if want is None else len(want))
-        label = f"fast ports · nmap · {'all 65,535' if want is None else len(want)} ports of {len(grp)} quiet address(es) · about {max(1, round(n / rate / 60))} min"
-        item = _DIALS.take(min(n, SWEEP_DIALS), cancel_event, lambda: phase(label + " · waiting for free connections"))
-        item[0] = float("inf")   # its connections stay in use until the run ends
-        phase(label)
-        cmd = ["nmap", *_six(grp[0]), "-sT", "-n", "-Pn", "-T4", "-oX", "-", "--max-rate", str(rate), "--max-retries", "0",
-               "--initial-rtt-timeout", "1500ms", "--max-rtt-timeout", "2s",
-               *(["-p-"] if want is None else ["-p", ",".join(map(str, sorted(want)))]), *grp]
-        try:
-            proc = _run_cancellable(cmd, int(n / rate * 4.5) + 300, cancel_event)   # the shared rate budget may grant a quarter
-        except (subprocess.TimeoutExpired, OSError, ValueError) as e:
-            if errors is not None:
-                errors.append(f"nmap: {str(e)[:80]}")
-            continue
-        finally:
-            _DIALS.settle(item, SWEEP_DIALS)
-        if not _nmap_xml_complete(proc.stdout) or _nmap_no_host(proc.stdout, fam, proc.stderr):
-            if errors is not None:
-                errors.append(f"nmap: rc={proc.returncode} {(proc.stderr or 'looked at no address')[-100:]}")
-        for ip, (opened, _y, _n) in _port_states(proc.stdout).items():
-            add({ip: {p: {"nmap"} for p in opened}})
+            notes.append(f"{len(quiet)} address(es) drop packets: at this speed Docker Desktop on a Mac can miss an open port there")
     return found
-
-
-KEEPINIT_TIP = " (much faster after: sudo sysctl -w net.inet.tcp.keepinit=5000)"
 
 
 def split_family(value):
@@ -5754,7 +5684,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         udp_paced = s.get("udp_all_ports") == "1" and dial_capped(s)
         if udp_paced:
             udp_workers = 1   # they share the few UDP ports Docker Desktop can carry
-        if s.get("policy_sweep") == "full" and disc_on:
+        if s.get("policy_sweep") == "full" and disc_on and not dial_capped(s):   # there the sweep can miss an open port
             s = dict(s, verify_major_ports="0")   # every port is swept: nmap then looks only at what was found, claimed or known
         silent_batch = max(1, _int("silent_verify_batch", 64))
 

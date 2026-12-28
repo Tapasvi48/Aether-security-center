@@ -12,12 +12,6 @@ from easm import db, scanner
 ANSWERS, DROPS = "198.18.0.1", "198.18.0.2"
 
 
-def xml(ip, opened, closed, filtered):
-    ports = "".join(f'<port protocol="tcp" portid="{p}"><state state="open"/></port>' for p in opened)
-    return (f'<nmaprun><host><status state="up"/><address addr="{ip}" addrtype="ipv4"/><ports>'
-            f'<extraports state="closed" count="{closed}"/><extraports state="filtered" count="{filtered}"/>{ports}</ports></host></nmaprun>')
-
-
 class BudgetTests(unittest.TestCase):
     def test_waits_until_old_connections_have_expired(self):
         b, clock = scanner._DialBudget(), [100.0]
@@ -51,71 +45,24 @@ class BudgetTests(unittest.TestCase):
 
 
 class SweepTests(unittest.TestCase):
-    def sweep(self, hold=80.0, addrs=(ANSWERS, DROPS), **extra):
+    def test_every_address_is_swept_at_the_normal_rate(self):
         db.init_db()
-        c = db.get_conn()
-        c.execute("INSERT OR REPLACE INTO ports(ip,port,proto,state,source) VALUES (?,55555,'tcp','claimed','internetdb')", (DROPS,))
-        c.commit()
-        cmds, full, notes, errs = [], [], [], []
+        full, budget = [], scanner._DialBudget()
 
-        def run(cmd, *_a, **_k):
-            cmds.append(cmd)
-            return mock.Mock(stdout=xml(DROPS, [443, 7064, 7066], 0, 65532).replace("</nmaprun>", '<runstats><finished exit="success"/></runstats></nmaprun>'),
-                             stderr="", returncode=0)
-
-        def rest(value, *_a, **_k):
-            full.append(value)
-            return {ANSWERS: {8765: {"nmap"}}}, "nmap"
+        def rest(value, _p, _s, _ph, _c, ports, *_a):
+            full.append((value, ports))
+            return {ANSWERS: {8765: {"nmap"}}, DROPS: {443: {"nmap"}}}, "nmap"
         s = dict(db.get_settings(), nmap_enabled="1")
-        with mock.patch.object(scanner, "_DIALS", scanner._DialBudget()), mock.patch.object(scanner, "dial_hold", return_value=hold), \
+        with mock.patch.object(scanner, "_DIALS", budget), mock.patch.object(scanner, "_QUIET", set()) as q, \
              mock.patch.object(scanner, "_answers", side_effect=lambda a, *_: [x for x in a if x == ANSWERS]), \
-             mock.patch.object(scanner, "have", return_value=True), mock.patch.object(scanner, "_run_cancellable", side_effect=run), \
+             mock.patch.object(scanner, "have", return_value=True), mock.patch.object(scanner, "_run_cancellable") as run, \
              mock.patch.object(scanner, "_fast_discover_run", side_effect=rest):
-            got = scanner._capped_discover(" ".join(addrs), "standard", s, lambda m: None, None, None, errs, None, None, notes)
-        self.assertEqual(errs, [])
-        return got, cmds, full, notes
-
-    def test_every_port_in_one_run_also_where_packets_are_dropped(self):
-        got, cmds, full, notes = self.sweep()
-        self.assertEqual({ip: sorted(p) for ip, p in got.items()}, {ANSWERS: [8765], DROPS: [443, 7064, 7066]})
-        self.assertEqual(full, [ANSWERS])
-        self.assertEqual(len(cmds), 1)
-        self.assertIn("-p-", cmds[0])
-        self.assertEqual(cmds[0][cmds[0].index("--max-rate") + 1], "8")      # 700 connections, 80 s each
-        self.assertIn("all 65,535", notes[0])
-        self.assertIn("keepinit", notes[0])
-
-    def test_faster_when_the_mac_gives_up_sooner(self):
-        _got, cmds, _full, notes = self.sweep(hold=7.0)
-        self.assertEqual(cmds[0][cmds[0].index("--max-rate") + 1], "100")
-        self.assertNotIn("keepinit", notes[0])
-
-    def test_many_quiet_addresses_get_the_likely_and_known_ports(self):
-        many = [f"198.18.0.{i}" for i in range(2, 12)]
-        _got, cmds, _full, notes = self.sweep(addrs=many)
-        self.assertEqual(len(cmds), 1)
-        ports = cmds[0][cmds[0].index("-p") + 1].split(",")
-        self.assertIn("55555", ports)                 # a port a database lists
-        self.assertLess(len(ports), 200)
-        self.assertIn("only the", notes[0])
-
-
-class HoldTests(unittest.TestCase):
-    def hold(self, took, err):
-        clock = [1000.0]
-
-        def dial(*_a):
-            clock[0] += took
-            raise err
-        with mock.patch.object(scanner, "_DIALS", scanner._DialBudget()), mock.patch.object(scanner, "_HOLD_AT", [0.0]), \
-             mock.patch.object(scanner.time, "monotonic", lambda: clock[0]), mock.patch.object(scanner.socket, "create_connection", dial):
-            return scanner.dial_hold()
-
-    def test_measured(self):
-        self.assertEqual(self.hold(5, ConnectionRefusedError()), 7)
-        self.assertEqual(self.hold(20, TimeoutError()), scanner.DIAL_HOLD)       # still waiting: the long default
-        self.assertEqual(self.hold(0.1, ConnectionRefusedError()), scanner.DIAL_HOLD)   # a firewall answered, not the Mac
-        self.assertEqual(self.hold(0, OSError()), scanner.DIAL_HOLD)
+            got = scanner._capped_discover(f"{ANSWERS} {DROPS}", "standard", s, lambda m: None, None, None, [], None, None, [])
+        self.assertEqual(full, [(f"{ANSWERS} {DROPS}", None)])      # one run, every port, no pace of its own
+        run.assert_not_called()
+        self.assertEqual({ip: sorted(p) for ip, p in got.items()}, {ANSWERS: [8765], DROPS: [443]})
+        self.assertEqual(q, {DROPS})
+        self.assertEqual(sum(n for _t, n in budget.items), scanner.DIAL_LIMIT)   # the service check waits for these
 
 
 class UdpTests(unittest.TestCase):
