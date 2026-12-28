@@ -258,6 +258,7 @@
     html.dark ::-webkit-scrollbar-thumb { background: #3a4656; border-color: rgb(var(--c-bg)); }
     html.dark ::-webkit-scrollbar-thumb:hover { background: #4a5668; }
     html.dark .card, html.dark .r7card { background: rgb(var(--c-surface)); border-color: rgb(var(--c-border)); box-shadow: var(--shadow-card); }
+    html.dark .card.ring-2 { border-color: rgb(var(--c-accent) / .6); box-shadow: 0 0 0 2px rgb(var(--c-accent) / .4); }   /* the selected tile */
     html.dark .card-hover:hover { border-color: rgb(var(--c-borderStrong)); box-shadow: 0 6px 16px -10px rgba(0,0,0,.7); }
     html.dark .fc-topbar, html.dark .fc-header { background: rgb(var(--c-surface)); border-color: rgb(var(--c-border)); }
     html.dark .fc-word, html.dark #page-title, html.dark .brandword, html.dark ::selection { color: rgb(var(--c-fg)); }
@@ -402,6 +403,7 @@
   <script src="/static/policies.js"></script>
   <script src="/static/scanlive.js"></script>
   <script src="/static/explorer.js"></script>
+  <script src="/static/events.js"></script>
   <script src="/static/overview.js"></script>
   <script src="/static/theme.js"></script>
   <script src="/static/dashboards.js"></script>

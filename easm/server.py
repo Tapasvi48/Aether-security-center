@@ -48,6 +48,7 @@ app.add_middleware(gzipbody.GzipRequestBody)
 # outside integrations (ticketing, SIEM export, scheduled export/report) and the attribution review queue
 app.include_router(integrations.router)
 app.include_router(attribution.router)
+from . import ui_events  # noqa: E402  the Events page: filters, counts, events per day
 from . import ui_exposure; app.include_router(ui_exposure.router)  # noqa: E402,E702  Exposure dashboard
 from . import ui_policies; app.include_router(ui_policies.router)   # noqa: E702 Scan Policies preview + Settings catalog (read-only)
 from . import ui_profiles; app.include_router(ui_profiles.router)   # noqa: E702 named scan profiles: list / create / edit / delete
@@ -5063,63 +5064,18 @@ def event_detail(eid: str):
 
 @app.get("/api/easm/events")
 def events(request: Request):
-    """Unified event stream: alerts (deviations that need triage) + baseline changes, with severity counts and a
-    weekly severity timeline for the stacked chart."""
-    p = request.query_params
-    sev_rank = {"critical": 5, "high": 4, "medium": 3, "low": 2, "info": 1, "unknown": 1, "": 0, None: 0}
-    rows = _event_rows(p.get("status") or "any")
-    if p.get("ip"):
-        rows = [r for r in rows if r["ip"] == p["ip"]]
-    q = (p.get("q") or "").lower()
-    if q:
-        rows = [r for r in rows if q in (str(r["title"]) + str(r["detail"]) + str(r["ip"]) + str(r["kind"])).lower()]
-    if p.get("severity"):
-        want = set(p["severity"].split("|"))
-        rows = [r for r in rows if r["severity"] in want]
-    evidence_counts = {k: sum(1 for r in rows if r["evidence"] == k) for k in ("active", "passive", "unverified")}
-    # a delta we measured and a delta a third-party database merely claims are different work items — filter them apart
-    ev_kind = str(p.get("evidence") or "").strip().lower()
-    if ev_kind in evidence_counts:
-        rows = [r for r in rows if r["evidence"] == ev_kind]
-    # which engine raised the record behind each event: lets a reader isolate one source (e.g. everything Tenable
-    # Nessus reported) without leaving the delta feed. Counted before the filter so the picker keeps every option.
-    sc = {}
-    for r in rows:
-        for t in (r.get("engines") or []):
-            key = str(t).split("-", 1)[0]
-            b = sc.setdefault(key, {"source": key, "total": 0})
-            b["total"] += 1
-    source_counts = sorted(sc.values(), key=lambda x: (-x["total"], x["source"]))
-    src_filter = {x.strip().lower() for x in str(p.get("source") or "").split("|") if x.strip()}
-    if src_filter:
-        rows = [r for r in rows if any(str(t) in src_filter or str(t).split("-", 1)[0] in src_filter
-                                       for t in (r.get("engines") or []))]
-    rows.sort(key=lambda r: (sev_rank.get(r["severity"], 0), r["updated_at"] or ""), reverse=True)
-    counts = {s: sum(1 for r in rows if r["severity"] == s) for s in ("critical", "high", "medium", "low", "info")}
-    # weekly stacked timeline (last 12 weeks)
-    weeks, wseries = [], {s: [] for s in ("critical", "high", "medium", "low", "info")}
-    for w in range(12):
-        start = db.now() - timedelta(weeks=11 - w)
-        lo, hi = start.strftime("%Y-%m-%dT"), (start + timedelta(weeks=1)).strftime("%Y-%m-%dT")
-        weeks.append(f"{int(start.strftime('%m'))}/{int(start.strftime('%d'))}")
-        for s in wseries:
-            wseries[s].append(sum(1 for r in rows if r["severity"] == s and lo <= (r["at"] or "") < hi))
-    page = max(1, int(p.get("page") or 1)); size = min(200, max(1, int(p.get("size") or 50)))
-    # per-event-type breakdown with severity split (for the "by event type" dashboard on the Events page)
-    tc = {}
-    for r in rows:
-        et = r["event_type"]
-        b = tc.setdefault(et, {"event_type": et, "total": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0})
-        b["total"] += 1
-        b[r["severity"] if r["severity"] in b else "info"] += 1
-    type_counts = sorted(tc.values(), key=lambda x: (x["critical"] + x["high"], x["total"]), reverse=True)
-    # the type tiles are the picker, so they keep every type and its count; the list below is what gets filtered
-    want_type = str(p.get("type") or "").strip()
-    if want_type:
-        rows = [r for r in rows if r["event_type"] == want_type]
-    return {"total": len(rows), "counts": counts, "evidence": evidence_counts, "type_counts": type_counts, "source_counts": source_counts,
-            "timeline": {"weeks": weeks, "series": wseries},
-            "rows": rows[(page - 1) * size: page * size], "page": page, "size": size}
+    """Unified event stream: alerts (deviations that need triage) + baseline changes, with the count of every filter
+    choice and the events per day (easm/ui_events.py)."""
+    out = ui_events.query(_event_rows(), request.query_params, db.now())
+    ips = sorted({r["ip"] for r in out["rows"] if r.get("ip")})
+    hosts = {h["ip"]: h for h in db.rows(f"""SELECT h.ip, h.hostname, h.asn_holder, h.first_seen, {firstscan.end_sql()} first_end
+                                             FROM hosts h WHERE h.ip IN ({",".join("?" * len(ips))})""", ips)} if ips else {}
+    for r in out["rows"]:
+        h = hosts.get(r.get("ip"))
+        r["hostname"] = h["hostname"] if h else None
+        # what a host's first scan found was there all along: the page says "found", not "opened" (easm/firstscan.py)
+        r["first_scan"] = 1 if h and not (h["first_end"] and (r["at"] or "") > max(h["first_seen"] or "", h["first_end"])) else 0
+    return out
 
 
 # ------------------------------------------------------------------ AI/ML autonomous assessment campaigns

@@ -41,6 +41,6 @@ def test_index_wires_theme_before_paint():
     head = html.split("</head>")[0]
     assert 'darkMode: "class"' in head
     assert "rgb(var(--c-surface) / <alpha-value>)" in head
-    assert head.index("aether.theme") < head.index("cdn.tailwindcss.com")   # class set before first paint
+    assert head.index("aether.theme") < head.index("/static/vendor/tailwind.js")   # class set before first paint
     assert "/static/theme-colors.css" in head and "html.dark {" in head
     assert '<script src="/static/theme.js"></script>' in html

@@ -239,7 +239,9 @@ function applyRoleGuard() {
   if (role !== "viewer") return;
   const rb = document.getElementById("rescan-btn"); if (rb) roDisable(rb, why);
   document.querySelectorAll("#view button, .easm-drawer button, .evdrawer button, .assetpage button, #qs-bulk button, .qs-menu-pop button, [role=dialog] button[type=submit]")
-    .forEach((b) => { if (b.closest("#um-pop") || b.closest('[role=dialog][aria-label="Change your password"]')) return; if (WRITE_VERB.test(label(b)) || b.matches("[data-seed-scan],[type=submit]")) roDisable(b, why); });
+    .forEach((b) => { if (b.closest("#um-pop") || b.closest('[role=dialog][aria-label="Change your password"]')) return;
+      if (b.closest(".tu-btn, .tu-f, .tu-pop")) return;   // table filters ("Add filter", "Reset"): they only change the view
+      if (WRITE_VERB.test(label(b)) || b.matches("[data-seed-scan],[data-ev-close],[type=submit]")) roDisable(b, why); });
 }
 function installRoleGuard() {
   if (!AUTH.user || (AUTH.user.role === "admin" && !AUTH.user.mirror)) return;

@@ -23,7 +23,7 @@ On the VM every change to scan data is refused (`403 mirror_read_only`): scans, 
 Sign-in, Users, password changes and the mirror token still work there. A banner on every page says
 **Mirror of &lt;laptop&gt; · last updated &lt;time&gt;**.
 
-Below, `v20` is the image version; use the one you run (`easm/IMAGE_VERSION`).
+Below, `v21` is the image version; use the one you run (`easm/IMAGE_VERSION`).
 
 ---
 
@@ -45,11 +45,11 @@ From the cloned repository (`git clone https://github.com/Tapasvi48/EDR-automate
 
 **Linux / macOS**
 ```
-easm/scripts/make-offline-bundle.sh --mirror v20
+easm/scripts/make-offline-bundle.sh --mirror v21
 ```
 **Windows PowerShell**
 ```
-powershell -ExecutionPolicy Bypass -File easm\scripts\make-offline-bundle.ps1 -Mirror -Version v20
+powershell -ExecutionPolicy Bypass -File easm\scripts\make-offline-bundle.ps1 -Mirror -Version v21
 ```
 
 It pulls the published image (no build) and writes the folder `aether-mirror-bundle` — **this folder is what you
@@ -57,7 +57,7 @@ publish to the VM**:
 
 | File | What it is |
 |---|---|
-| `aether-scan-v20.tar.gz` | the image (`docker pull tapasvi11qwe/aether-scan:v20`, `docker save … \| gzip`) |
+| `aether-scan-v21.tar.gz` | the image (`docker pull tapasvi11qwe/aether-scan:v21`, `docker save … \| gzip`) |
 | `caddy-2.tar.gz` | the HTTPS proxy, only if you want 443 (`EASM_NO_HTTPS=1` / `-NoHttps` leaves it out) |
 | `docker-compose.vm.yml` | the mirror's compose file (`EASM_ROLE=mirror`, `EASM_OFFLINE=1`, no `cap_add`, port 8770) |
 | `vm.env.example` | the VM's `.env` template, `EASM_IMAGE` already set to the bundled version |
@@ -66,8 +66,8 @@ publish to the VM**:
 
 The same by hand:
 ```
-docker pull --platform linux/amd64 tapasvi11qwe/aether-scan:v20
-docker save tapasvi11qwe/aether-scan:v20 | gzip > aether-scan-v20.tar.gz
+docker pull --platform linux/amd64 tapasvi11qwe/aether-scan:v21
+docker save tapasvi11qwe/aether-scan:v21 | gzip > aether-scan-v21.tar.gz
 ```
 plus `docker-compose.vm.yml` (repository root) and `easm/deploy/mirror/vm.env.example`.
 
@@ -77,7 +77,7 @@ Copy the folder to the VM: `scp -r aether-mirror-bundle <user>@<vm>:~/` (or a US
 
 ```
 cd ~/aether-mirror-bundle
-docker load -i aether-scan-v20.tar.gz
+docker load -i aether-scan-v21.tar.gz
 cp vm.env.example .env && chmod 600 .env
 nano .env            # EASM_MIRROR_TOKEN=<the token>, EASM_ADMIN_PASSWORD=<first admin password>
 docker compose -f docker-compose.vm.yml up -d
@@ -113,7 +113,7 @@ From the cloned repository (it holds `docker-compose.yml`, which runs `tapasvi11
 **Linux / macOS**
 ```
 cp easm/deploy/mirror/laptop.env.example .env
-nano .env       # EASM_IMAGE=tapasvi11qwe/aether-scan:v20, EASM_MIRROR_URL=http://<vm vpn ip>:8770, EASM_MIRROR_TOKEN=<the token>, EASM_ADMIN_PASSWORD=
+nano .env       # EASM_IMAGE=tapasvi11qwe/aether-scan:v21, EASM_MIRROR_URL=http://<vm vpn ip>:8770, EASM_MIRROR_TOKEN=<the token>, EASM_ADMIN_PASSWORD=
 docker compose pull
 docker compose up -d
 docker compose logs aether-easm | grep -A1 "One-time password"     # only when EASM_ADMIN_PASSWORD is empty
