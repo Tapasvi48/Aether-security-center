@@ -519,7 +519,7 @@ def _record_artifact(cmd, started, exit_code=None, out="", err="", timed_out=Fal
                "exit_code": exit_code, "duration_ms": int((time.time() - started) * 1000),
                "bytes_out": nbytes, "truncated": truncated, "timed_out": int(bool(timed_out)),
                "cancelled": int(bool(cancelled)), "output": text, "created_at": db.iso(),
-               "phase": (job or {}).get("phase") or "", "ip": _artifact_ip(cmd) or _artifact_ip_text(stdin)}
+               "phase": _artifact_phase(_artifact_tool(cmd), (job or {}).get("phase") or ""), "ip": _artifact_ip(cmd) or _artifact_ip_text(stdin)}
         if job is not None:
             live = job.setdefault("artifacts", [])
             live.append({**row, "at": row["created_at"]})
@@ -3687,11 +3687,29 @@ def _resume_done(ip, fp, interrupted_sid):
     return row.get("pass_scan_id") == interrupted_sid and (row.get("pass_fp") or "") == fp
 
 
+# tools of the passive recon, which runs beside the port sweep and the active phase
+_RECON_LABEL = {"bbot": "BBOT", **dict.fromkeys(("subfinder", "assetfinder", "findomain", "dnsx", "dig", "gau"), "sub-domains + DNS")}
+
+
+def _artifact_phase(tool, phase):
+    """The phase a recorded command belongs to. The job has one phase text, so what the passive recon ran beside the
+    port sweep was filed under "fast ports · nmap": a BBOT run looked as if it had never happened."""
+    label = _RECON_LABEL.get(str(tool or "").lower())
+    if label and str(phase or "").lower().startswith(("fast port", "active", "udp", "cdn", "passive · waiting")):
+        return f"passive recon · {label}"
+    return phase
+
+
 class _PhaseJob(dict):
     """A scan's status dict that also keeps a timeline of its phases (start/end per phase), so the UI and the
-    status API show where the time went. Every STATUS.update(phase=...) goes through here."""
+    status API show where the time went. Every STATUS.update(phase=...) goes through here.
+    `beside` names the passive work running next to the phase (BBOT, sub-domains + DNS): it is added to the phase
+    text, or a scan would look as if it never ran them."""
     def update(self, *a, **kw):
         ph = kw.get("phase")
+        side = [x for x in (self.get("beside") or {}).values() if ph and x.split(" ", 1)[0].lower() not in ph.lower()]
+        if side and kw.get("running") is not False and ph.lower().startswith(("fast port", "active", "udp", "cdn")):
+            ph = kw["phase"] = f"{ph} · also running: {', '.join(side)}"
         if ph and ph != self.get("phase"):
             now = time.time()
             log = self.setdefault("phase_log", [])
@@ -4469,11 +4487,21 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         # BBOT has a switch of its own: a full scan whose profile runs no other passive source still runs it
         bbot_wanted = ("passive" in phases or mode == "full") and s.get("bbot_enabled", "0") == "1" and not asset_ips
         side = {"ex": None, "futs": []}
+
+        def _beside(key, label, fut):
+            """Name `fut` in the live phase text for as long as it runs next to the main stages."""
+            STATUS["beside"] = {**(STATUS.get("beside") or {}), key: label}
+
+            def _over(_f):
+                STATUS["beside"] = {k: v for k, v in (STATUS.get("beside") or {}).items() if k != key}
+            fut.add_done_callback(_over)
+            return fut
+
         overlap = "passive" in phases and use_nmap and "fast" in phases and bool(active_by_target)
         if overlap:
             STATUS.update(phase="passive · internet databases (alongside the port sweep)")
             side["ex"] = ThreadPoolExecutor(max_workers=2, thread_name_prefix=f"easm-side-{sid}")
-            side["futs"].append(side["ex"].submit(_passive_pass, False))
+            side["futs"].append(_beside("passive", "internet databases", side["ex"].submit(_passive_pass, False)))
         elif "passive" in phases:
             _passive_pass()
 
@@ -4667,10 +4695,10 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
 
         if bbot_wanted:
             bbot["ex"] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"easm-bbot-{sid}")
-            bbot["fut"] = bbot["ex"].submit(_bbot_pass)
+            bbot["fut"] = _beside("bbot", "BBOT", bbot["ex"].submit(_bbot_pass))
         if overlap and recon_on:
             # sub-domain / DNS / takeover recon writes only its own tables: it runs beside the port sweep too
-            side["futs"].append(side["ex"].submit(_recon_pass, _quiet))
+            side["futs"].append(_beside("recon", "sub-domains + DNS", side["ex"].submit(_recon_pass, _quiet)))
         elif "passive" in phases and recon_on:
             _recon_pass(lambda m: STATUS.update(phase=m))
 

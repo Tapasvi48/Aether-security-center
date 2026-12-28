@@ -2206,26 +2206,37 @@ def dns_records(hosts, s, phase=lambda m: None, cap=2001):
     exe = _sh.which("dig")
     if not exe:
         return []
+    from .jobctx import JobPool
     phase(f"dig records · {len(hosts)} names")
     types = ("A", "AAAA", "CNAME", "MX", "NS", "TXT")
-    lines = [f"{h} {t} +noall +answer +time=3 +tries=2" for h in hosts for t in types]
-    batches = max(1, min(16, len(lines) // 200 + 1))
-    chunks = [lines[i::batches] for i in range(batches)]
 
     def _batch(chunk):
         tf = tempfile.NamedTemporaryFile("w", suffix=".dig", delete=False)
         try:
             tf.write("\n".join(chunk) + "\n")
             tf.close()
-            return _run([exe, "-f", tf.name], timeout=_tset("dig_timeout", 60) + len(chunk) // 4, engine="dig")
+            return _run([exe, "-f", tf.name], timeout=_tset("dig_timeout", 60) + len(chunk) // 2, engine="dig", partial=True) or ""
         finally:
             try:
                 os.unlink(tf.name)
             except OSError:
                 pass
-    from .jobctx import JobPool
-    with JobPool(max_workers=len(chunks)) as ex:
-        outs = list(ex.map(_batch, chunks))
+
+    def _ask(names, kinds):
+        """dig asks one question after the other, so the questions are dealt out over up to 16 runs side by side."""
+        lines = [f"{h} {k} +noall +answer +time=2 +tries=2" for h in names for k in kinds]
+        if not lines:
+            return []
+        n = max(1, min(16, len(lines) // 60 + 1))
+        with JobPool(max_workers=n) as ex:
+            return list(ex.map(_batch, [lines[i::n] for i in range(n)]))
+    # First the addresses (an A answer carries the CNAME chain, but a dangling CNAME needs its own question), then
+    # MX / NS / TXT for the domain itself and the names that answered: asking all six of a thousand names that mostly
+    # do not exist took longer than the time limit, and the answers of a cut run were lost.
+    outs = _ask(hosts, ("A", "AAAA", "CNAME"))
+    alive = {line.split(None, 1)[0].lower().rstrip(".") for text in outs for line in text.splitlines()
+             if line.strip() and not line.startswith(";")}
+    outs += _ask([h for i, h in enumerate(hosts) if i == 0 or h in alive], ("MX", "NS", "TXT"))
     want, seen, out = set(hosts), set(), []
     for text in outs:
         for line in text.splitlines():

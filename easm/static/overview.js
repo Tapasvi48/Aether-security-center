@@ -54,10 +54,13 @@
     const vuln = (key, one, many, none, ic, params, note) => {
       let any = false;
       sides.forEach((k) => { const n = n0((F[k] || {})[key]); if (!n) return; any = true;
+        if (both(k) && key === "critical") return;
         const rows = (A[k] || {})[key] || [], extra = note ? note(k, n) : "";
-        out.push({ icon: ic, n, text: n === 1 ? one : many, tag: k === "active" ? CONF_TAG : PASS_TAG, tone: "text-crit", detail: [extra, nameThem(rows, n)].filter(Boolean).join(" · "), go: vulns(k, params) }); });
+        out.push({ icon: ic, n, text: both(k) ? `critical ${n === 1 ? "vulnerability" : "vulnerabilities"}, known-exploited` : n === 1 ? one : many, tag: k === "active" ? CONF_TAG : PASS_TAG, tone: "text-crit", detail: [extra, nameThem(rows, n)].filter(Boolean).join(" · "), go: vulns(k, params) }); });
       if (!any) zero.push(none);
     };
+    // the same findings are often both: one row says so, instead of two rows that read like two problems
+    const both = (k) => { const n = n0((F[k] || {}).kev); return n > 0 && n === n0((F[k] || {}).critical) && n === n0((A[k] || {}).critical_kev); };
     vuln("kev", "known-exploited vulnerability", "known-exploited vulnerabilities", "known-exploited vulnerabilities", "shield-warning", { kev: 1 });
     vuln("critical", "critical vulnerability", "critical vulnerabilities", "critical vulnerabilities", "warning-octagon", { severity: "critical" },
       (k, n) => { const x = n0((A[k] || {}).critical_kev); return !x ? "" : n === 1 ? "also known-exploited" : x === n ? "all known-exploited" : `${fmt(x)} also known-exploited`; });
@@ -90,11 +93,14 @@
   function priorityBox(ov, ins, F, V, since) {
     const known = F || { active: { kev: n0(V.kev), critical: n0(V.critical) }, passive: {} };
     const { out, zero } = priorityItems(ov, ins, known, since);
-    const tight = out.length > 3, shown = out.slice(0, 4), rest = out.slice(4);
-    const line = (x) => `<a href="${x.go}" class="group flex items-center gap-3 px-4 ${shown.length > 2 ? "py-[5px]" : "py-2"} hover:bg-surface2/50 transition-colors min-w-0">
-        <span class="${x.tone} shrink-0">${ph(x.icon, "text-[18px]")}</span>
-        <span class="min-w-0 flex-1 ${tight ? "lg:flex items-center gap-2" : ""}"><span class="flex flex-wrap lg:flex-nowrap items-center gap-x-2 min-w-0 ${tight ? "lg:shrink-0" : ""}"><span class="truncate text-[13.5px] leading-5 font-semibold text-fg group-hover:text-accent"><span class="tnum">${fmt(x.n)}</span> ${x.text}</span>${x.tag || ""}</span>
-          ${x.detail ? `<span class="block truncate min-w-0 text-[12px] leading-4 text-fg2" title="${esc(x.detail)}">${esc(x.detail)}</span>` : ""}</span>
+    const shown = out.slice(0, 4), rest = out.slice(4);
+    const TINT = { "text-crit": "bg-crit/10", "text-serious": "bg-serious/10", "text-warn": "bg-warn/10" };
+    /* one action: icon, the number in a column of its own, what it is, then where it is on a second line */
+    const line = (x) => `<a href="${x.go}" class="group flex items-center gap-3 px-4 py-2 hover:bg-surface2/50 transition-colors min-w-0">
+        <span class="size-8 rounded-lg grid place-items-center shrink-0 ${TINT[x.tone] || "bg-surface2"} ${x.tone}">${ph(x.icon, "text-[17px]")}</span>
+        <span class="min-w-[38px] text-right shrink-0 text-[19px] leading-6 font-semibold tnum ${x.tone}">${fmt(x.n)}</span>
+        <span class="min-w-0 flex-1"><span class="flex flex-wrap sm:flex-nowrap items-center gap-x-2 min-w-0"><span class="truncate text-[13.5px] leading-5 font-semibold text-fg group-hover:text-accent">${x.text}</span>${x.tag || ""}</span>
+          ${x.detail ? `<span class="block truncate text-[12px] leading-4 text-fg2 mt-0.5" title="${esc(x.detail)}">${esc(x.detail)}</span>` : ""}</span>
         ${ph("caret-right", "text-[13px] text-muted group-hover:text-accent shrink-0")}</a>`;
     const calm = `<div class="px-4 py-5 flex items-center gap-2.5 text-[13px] text-fg">${ph("seal-check", "text-[20px] text-good")}Nothing needs action right now.</div>`;
     const foot = [rest.length ? `<span>Also: ${rest.map((x) => `<a href="${x.go}" class="font-medium text-fg hover:text-accent hover:underline"><span class="tnum">${fmt(x.n)}</span> ${x.text}</a>`).join(", ")}</span>` : "",

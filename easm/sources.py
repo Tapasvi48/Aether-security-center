@@ -94,8 +94,10 @@ def _is_ver(l):
                 or re.match(r"^[A-Za-z][\w.]{1,20}\s+v?\d+\.\d+(\.\d+)*\b", l))
 
 
-def _version_banner(path):
-    """The line of `<tool> -version` / `--version` that actually states a version (some tools print ASCII art or help first)."""
+def _version_banner(path, timeout=4, slow=None):
+    """The line of `<tool> -version` / `--version` that actually states a version (some tools print ASCII art or help first).
+    `slow` (a list) receives the flags whose run did not end within `timeout`: such a tool gave no answer, which is not
+    the same as answering something else."""
     token = ""
     for flag in ("-version", "--version", "-V", "-v", "-Version"):
         try:
@@ -104,9 +106,11 @@ def _version_banner(path):
             # which is what left Settings blank for minutes after a restart while a scan was running.
             # a ProjectDiscovery tool asks its update server at start-up unless -duc; never let a version probe do it
             argv = [path, flag] + (["-duc"] if os.path.basename(path).lower() in egress.PD_TOOLS else [])
-            p = subprocess.run(argv, capture_output=True, text=True, timeout=4, stdin=subprocess.DEVNULL,
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
                                env=egress.tool_env())
         except subprocess.TimeoutExpired:
+            if slow is not None:
+                slow.append(flag)
             continue
         except (OSError, subprocess.SubprocessError):
             return ""
@@ -170,9 +174,22 @@ def _resolve(t):
     for path in _candidates(t["bins"]):
         if t["key"] == "bbot" and egress.bbot_problems(egress.bbot_package(path)):
             continue   # an ordinary install still has its interactsh client
-        ver = {"zap_jar": _zap_jar_version, "package": _package_version}.get(t.get("version_from"), _version_banner)(path)
+        slow = []
+        reader = {"zap_jar": _zap_jar_version, "package": _package_version}.get(t.get("version_from"))
+        ver = reader(path) if reader else _version_banner(path, slow=slow)
         if t.get("must_match") and t["must_match"] not in ver.lower():
-            continue  # e.g. the Python httpx CLI, not ProjectDiscovery's
+            # A tool that is only slow to start (a busy machine, an amd64 image on an arm64 Mac) was taken for another
+            # program of the same name: httpx and dnsx counted as missing for an hour and every scan ran without them.
+            # Ask once more with time to answer; no answer at all keeps what an earlier check of this file said.
+            if slow:
+                again = []
+                ver = _version_banner(path, timeout=20, slow=again)
+                if again and not ver:
+                    old = ((_TOOL_CACHE["data"] or {}).get(t["key"]) or {})
+                    if old.get("path") == path:
+                        return path, old.get("version") or ""
+            if t["must_match"] not in ver.lower():
+                continue  # e.g. the Python httpx CLI, not ProjectDiscovery's
         return path, ver
     return "", ""
 
