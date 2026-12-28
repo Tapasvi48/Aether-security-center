@@ -44,3 +44,11 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+== Tailwind CSS 3.4.17 (browser build, tailwind.js) - MIT License, Copyright (c) Tailwind Labs, Inc.
+== Chart.js 4.4.1 (chart.umd.min.js) - MIT License, Copyright (c) 2014-2022 Chart.js Contributors
+== Phosphor Icons web 2.1.1 (phosphor/) - MIT License, Copyright (c) 2020-2023 Phosphor Icons
+   The MIT terms are the ones printed above.
+== Inter (fonts/Inter-*) - SIL Open Font License 1.1, Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+== JetBrains Mono (fonts/JetBrainsMono-*) - SIL Open Font License 1.1, Copyright 2020 The JetBrains Mono Project Authors
+   (https://github.com/JetBrains/JetBrainsMono). Licence text: https://openfontlicense.org

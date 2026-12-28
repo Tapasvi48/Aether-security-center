@@ -8,19 +8,19 @@
   <title>Aether — Continuous Attack Surface & AI Assessment</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2">
   <link rel="apple-touch-icon" href="/static/favicon.svg?v=2">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <!-- fonts, icons, styles and charts come from this server: the VM mirror has no internet -->
+  <link rel="stylesheet" href="/static/vendor/fonts/fonts.css">
+  <link rel="stylesheet" href="/static/vendor/phosphor/regular/style.css">
+  <link rel="stylesheet" href="/static/vendor/phosphor/bold/style.css">
+  <link rel="stylesheet" href="/static/vendor/phosphor/fill/style.css">
   <script>
     /* theme before first paint: saved choice (aether.theme = dark|light) or the OS setting; theme.js adds the toggle */
     (function () { try { var t = localStorage.getItem("aether.theme"), d = t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
       var r = document.documentElement; r.classList.toggle("dark", d); r.style.colorScheme = d ? "dark" : "light"; } catch (e) {} })();
   </script>
   <link rel="stylesheet" href="/static/theme-colors.css">
-  <script src="https://unpkg.com/@phosphor-icons/web@2.1.1"></script>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+  <script src="/static/vendor/tailwind.js"></script>
+  <script src="/static/vendor/chart.umd.min.js"></script>
   <script>
     tailwind.config = { darkMode: "class", theme: { extend: {
       fontFamily: { sans: ["Inter", "ui-sans-serif", "system-ui", "sans-serif"], display: ["Inter", "ui-sans-serif", "sans-serif"], mono: ["JetBrains Mono", "ui-monospace", "monospace"] },

@@ -19,6 +19,8 @@ services:
     ports:
       # 0.0.0.0 so the laptop reaches it over the VPN; allow TCP 8770 (or 443 with the proxy) from the VPN only
       - "${EASM_BIND:-0.0.0.0}:8770:8770"
+    networks: [mirror]
+    dns: ["127.0.0.1"]            # nothing answers there: no name can be looked up from this container
     volumes:
       - easm-mirror-data:/data    # the mirrored database + screenshots, the VM's own users and mirror token
     environment:
@@ -36,6 +38,11 @@ services:
       EASM_PUBLIC_URL: ${EASM_PUBLIC_URL:-}
       EASM_TRUST_PROXY: ${EASM_TRUST_PROXY:-0}
       EASM_SESSION_HOURS: ${EASM_SESSION_HOURS:-8}
+
+networks:
+  mirror:                         # the laptop and browsers get in on the published port; the container cannot get out
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
 
 volumes:
   easm-mirror-data:
