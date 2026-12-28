@@ -593,7 +593,7 @@ export interface ConnSource {
   last_test: ConnResult | null;
 }
 export interface ProxySummary { https_proxy: string | null; http_proxy: string | null; all_proxy: string | null; no_proxy: string | null; note: string }
-export interface ConnOverview { offline: boolean; proxy: ProxySummary; trust: TlsTrust; verify: boolean; sources: ConnSource[] }
+export interface ConnOverview { offline: boolean; /** OFFLINE_MODE: no outbound call at all (air-gapped install). */ offline_mode?: boolean; proxy: ProxySummary; trust: TlsTrust; verify: boolean; sources: ConnSource[] }
 export const connectivity = {
   overview: () => get<ConnOverview>("/api/system/connectivity"),
   /** Admin only. One source, or every source when `source` is omitted. */

@@ -1,5 +1,7 @@
 # Network: proxies, Zscaler and the connectivity test
 
+> No network at all? See [Run the console on an air-gapped VM](offline-vm.md) (`OFFLINE_MODE=1`).
+
 The backend calls public feeds (CISA KEV, FIRST EPSS, NVD, CIRCL, ExploitDB on gitlab.com,
 Metasploit / Nuclei / PoC-in-GitHub / trickest on raw.githubusercontent.com, CSAF advisories on
 www.cisco.com, Siemens and Red Hat, Microsoft MSRC, OSV, GitHub advisories) and the integrations

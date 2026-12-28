@@ -722,6 +722,11 @@ def tick(s=None):
         ("report", s.get("report_enabled") == "1" and int(s.get("report_hours") or 168) * 60, lambda: send_report(s)),
         ("auto_ticket", s.get("ticket_auto_enabled") == "1" and 1, lambda: auto_ticket_tick(s)),
     ]
+    from .scanner import offline_mode
+
+    if offline_mode():
+        # Console offline mode: SIEM pushes, emailed reports and tickets wait; the local file export still runs.
+        jobs = [j for j in jobs if j[0] == "export"]
     for job, minutes, fn in jobs:
         if not minutes or not _due(job, int(minutes)):
             continue

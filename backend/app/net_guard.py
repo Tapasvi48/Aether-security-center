@@ -112,10 +112,12 @@ def public_verify() -> bool:
 
 def offline() -> bool:
     """PUBLIC_INTEL_OFFLINE=1: never call the public intel feeds (demo, CI, air-gapped
-    installs). Scoring then runs on what is cached - the demo seed fills those caches."""
+    installs). Scoring then runs on what is cached - the demo seed fills those caches.
+    Full offline mode (OFFLINE_MODE, see offline_mode()) implies it."""
     import os
 
-    return os.environ.get("PUBLIC_INTEL_OFFLINE", "").strip().lower() in ("1", "true", "yes")
+    return (os.environ.get("PUBLIC_INTEL_OFFLINE", "").strip().lower() in ("1", "true", "yes")
+            or offline_mode())
 
 
 def public_exception(request: httpx.Request) -> bool:
@@ -161,6 +163,8 @@ def unknown_issuer(exc: BaseException) -> bool:
 
 def _guarded(self, request: httpx.Request) -> httpx.Response:
     host = request.url.host
+    if offline_mode() and not allowed_host(host):
+        raise httpx.ConnectError(offline_message(host), request=request)
     if not _public(host):
         return _original(self, request)
     if offline():
@@ -235,12 +239,24 @@ def mask_proxy(proxy: str | None) -> str | None:
     return proxy
 
 
+_original_async = httpx.AsyncHTTPTransport.handle_async_request
+
+
+async def _guarded_async(self, request: httpx.Request) -> httpx.Response:
+    if offline_mode() and not allowed_host(request.url.host):
+        raise httpx.ConnectError(offline_message(request.url.host), request=request)
+    return await _original_async(self, request)
+
+
 def install() -> None:
-    """Idempotent; called once at app start."""
+    """Idempotent; called once at app start. httpx's transports get the public-feed guard and the
+    offline-mode check; the socket layer gets the offline-mode guard (install_socket_guard)."""
     global _installed
     if not _installed:
         httpx.HTTPTransport.handle_request = _guarded
+        httpx.AsyncHTTPTransport.handle_async_request = _guarded_async
         _installed = True
+    install_socket_guard()
 
 
 # ---------------------------------------------------------------------------
@@ -595,3 +611,338 @@ def validate_outbound_url(url: str, *, label: str = "URL",
             + ", ".join(allowed_suffixes) + ")."
         )
     return text.rstrip("/") if not parts.query else text
+
+
+# ---------------------------------------------------------------------------
+# Offline mode (air-gapped VM): no outbound connection at all
+# ---------------------------------------------------------------------------
+# OFFLINE_MODE=1 (or the admin setting "offline_mode", System > Offline mode) turns this process
+# into one that never talks to anything outside the machine: public feeds, CrowdStrike, Tenable,
+# Jira, ServiceNow, Teams, SMTP, IMAP / Graph, LDAP, Ollama, External ASM's sources and webhooks.
+#
+# One choke point covers every client library: the socket module itself. socket.socket.connect /
+# connect_ex / sendto / sendmsg refuse any destination that is not loopback or an allowed host, and
+# getaddrinfo / gethostbyname / gethostbyaddr refuse to resolve names that are not allowed, so not
+# even a DNS query leaves the box. httpx, requests / urllib3, urllib, smtplib, imaplib and ldap3 all
+# open their connections through these functions; httpx is also checked before it starts, for a clear
+# message. PostgreSQL is reached by libpq (C) and is not affected; its host is allowed anyway.
+# Child processes (nmap, nuclei ... of External ASM) are not Python sockets: External ASM's scans and
+# schedulers are switched off in offline mode instead (app/offline.py, app/easm/embedded.py).
+#
+# Allowed: loopback (localhost, 127.0.0.0/8, ::1), Unix sockets, the database host of DATABASE_URL,
+# and names / addresses listed in OFFLINE_ALLOW_HOSTS (comma separated) - e.g. an Ollama on the VM.
+# Listening sockets (the API server itself) are never touched: bind / accept are not guarded.
+
+OFFLINE_MODE_KEY = "offline_mode"
+_offline_setting = False
+_TRUE = ("1", "true", "yes", "on")
+
+
+class OfflineModeError(ConnectionRefusedError):
+    """An outbound connection refused because offline mode is on. An OSError, so every client
+    library reports it as an ordinary connection failure."""
+
+
+def _env_offline() -> bool:
+    import os
+
+    return os.environ.get("OFFLINE_MODE", "").strip().lower() in _TRUE
+
+
+def offline_mode() -> bool:
+    """True when this installation must make no outbound call at all (OFFLINE_MODE env or the
+    admin setting)."""
+    return _offline_setting or _env_offline()
+
+
+def offline_source() -> str | None:
+    """Where offline mode comes from: "env" (OFFLINE_MODE, cannot be switched off in the UI),
+    "setting" (the admin switch) or None (off)."""
+    if _env_offline():
+        return "env"
+    return "setting" if _offline_setting else None
+
+
+def set_offline_setting(on: bool) -> None:
+    global _offline_setting
+    _offline_setting = bool(on)
+    _allowed_cache.clear()
+    if _offline_setting:
+        _drop_proxy_env()
+    elif not _env_offline():
+        _restore_proxy_env()
+    logger.warning("Offline mode setting %s (environment OFFLINE_MODE: %s)",
+                   "on" if _offline_setting else "off", "on" if _env_offline() else "off")
+
+
+def offline_message(host: str | None = None) -> str:
+    where = f"{host} " if host else ""
+    return (f"{where}not contacted: offline mode is on (OFFLINE_MODE) - this installation makes no "
+            "outbound calls. Data already in the database is used as it is.")
+
+
+_allowed_cache: dict[str, bool] = {}
+
+
+def _configured_allow() -> set[str]:
+    """Host names / addresses allowed in offline mode besides loopback: the DB host and
+    OFFLINE_ALLOW_HOSTS."""
+    import os
+    from urllib.parse import urlsplit
+
+    names: set[str] = set()
+    for raw in os.environ.get("OFFLINE_ALLOW_HOSTS", "").split(","):
+        if raw.strip():
+            names.add(raw.strip().lower().rstrip("."))
+    url = os.environ.get("DATABASE_URL", "")
+    if url:
+        try:
+            host = (urlsplit(url).hostname or "").lower()
+            if host:
+                names.add(host)
+        except ValueError:
+            pass
+    return names
+
+
+def _is_loopback(host: str) -> bool:
+    import ipaddress
+
+    if host in ("localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback") or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    if ip.is_loopback or ip.is_unspecified:
+        return True
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return bool(mapped and mapped.is_loopback)
+
+
+def allowed_host(host) -> bool:
+    """May this host / address be contacted while offline mode is on?"""
+    if host is None:
+        return True
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "ignore")
+    import os
+
+    host = str(host).strip().lower().rstrip(".").strip("[]")
+    if not host:
+        return True
+    key = f"{host}|{os.environ.get('OFFLINE_ALLOW_HOSTS', '')}|{os.environ.get('DATABASE_URL', '')}"
+    cached = _allowed_cache.get(key)
+    if cached is not None:
+        return cached
+    ok = _is_loopback(host)
+    if not ok:
+        allow = _configured_allow()
+        ok = host in allow
+        if not ok:
+            # An address an allowed name resolves to (the DB host's container IP, a listed VM host).
+            for name in allow:
+                try:
+                    infos = _orig_getaddrinfo(name, None)
+                except OSError:
+                    continue
+                if any(str(info[4][0]).split("%", 1)[0].lower() == host for info in infos):
+                    ok = True
+                    break
+    if len(_allowed_cache) > 4096:
+        _allowed_cache.clear()
+    _allowed_cache[key] = ok
+    return ok
+
+
+def _dest_host(address):
+    """The host part of a socket address, or None for a Unix socket / unknown form (allowed)."""
+    if isinstance(address, tuple) and address:
+        return address[0]
+    return None
+
+
+import socket as _socket  # noqa: E402
+
+_orig_getaddrinfo = _socket.getaddrinfo
+_orig_gethostbyname = _socket.gethostbyname
+_orig_gethostbyname_ex = _socket.gethostbyname_ex
+_orig_gethostbyaddr = _socket.gethostbyaddr
+_orig_connect = _socket.socket.connect
+_orig_connect_ex = _socket.socket.connect_ex
+_orig_sendto = _socket.socket.sendto
+_orig_sendmsg = getattr(_socket.socket, "sendmsg", None)
+_socket_guard_installed = False
+
+
+def _refuse(host) -> None:
+    logger.warning("Offline mode: refused an outbound connection to %s", host)
+    raise OfflineModeError(offline_message(str(host)))
+
+
+def _numeric(host) -> bool:
+    import ipaddress
+
+    try:
+        ipaddress.ip_address(str(host).split("%", 1)[0].strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+def _g_getaddrinfo(host, *args, **kwargs):
+    if offline_mode() and host is not None and not _numeric(host) and not allowed_host(host):
+        logger.warning("Offline mode: refused to resolve %s", host)
+        raise _socket.gaierror(_socket.EAI_NONAME, offline_message(str(host)))
+    return _orig_getaddrinfo(host, *args, **kwargs)
+
+
+def _g_gethostbyname(host):
+    if offline_mode() and not _numeric(host) and not allowed_host(host):
+        raise _socket.gaierror(_socket.EAI_NONAME, offline_message(str(host)))
+    return _orig_gethostbyname(host)
+
+
+def _g_gethostbyname_ex(host):
+    if offline_mode() and not _numeric(host) and not allowed_host(host):
+        raise _socket.gaierror(_socket.EAI_NONAME, offline_message(str(host)))
+    return _orig_gethostbyname_ex(host)
+
+
+def _g_gethostbyaddr(host):
+    # A reverse lookup of any address but loopback / an allowed host is a DNS query to the outside.
+    if offline_mode() and not allowed_host(host):
+        raise _socket.herror(1, offline_message(str(host)))
+    return _orig_gethostbyaddr(host)
+
+
+def _g_connect(self, address):
+    if offline_mode() and self.family != getattr(_socket, "AF_UNIX", -1) and not allowed_host(_dest_host(address)):
+        _refuse(_dest_host(address))
+    return _orig_connect(self, address)
+
+
+def _g_connect_ex(self, address):
+    if offline_mode() and self.family != getattr(_socket, "AF_UNIX", -1) and not allowed_host(_dest_host(address)):
+        _refuse(_dest_host(address))
+    return _orig_connect_ex(self, address)
+
+
+def _g_sendto(self, data, *args):
+    address = args[-1] if args else None
+    if offline_mode() and self.family != getattr(_socket, "AF_UNIX", -1) and not allowed_host(_dest_host(address)):
+        _refuse(_dest_host(address))
+    return _orig_sendto(self, data, *args)
+
+
+def _g_sendmsg(self, buffers, ancdata=(), flags=0, address=None):
+    if (offline_mode() and address is not None and self.family != getattr(_socket, "AF_UNIX", -1)
+            and not allowed_host(_dest_host(address))):
+        _refuse(_dest_host(address))
+    if address is None:
+        return _orig_sendmsg(self, buffers, ancdata, flags)
+    return _orig_sendmsg(self, buffers, ancdata, flags, address)
+
+
+def _url_host(url) -> str | None:
+    from urllib.parse import urlsplit
+
+    try:
+        return urlsplit(str(url)).hostname
+    except ValueError:
+        return None
+
+
+def _patch_url_clients() -> None:
+    """A proxy (HTTPS_PROXY) is reached on its own address, so the socket guard alone would let a
+    request through a proxy on loopback. requests and urllib are therefore also checked on the URL
+    they are asked for (httpx is checked in _guarded)."""
+    try:
+        import requests.adapters
+
+        orig_send = requests.adapters.HTTPAdapter.send
+
+        def send(self, request, *args, **kwargs):
+            host = _url_host(request.url)
+            if offline_mode() and not allowed_host(host):
+                raise requests.exceptions.ConnectionError(offline_message(host), request=request)
+            return orig_send(self, request, *args, **kwargs)
+
+        requests.adapters.HTTPAdapter.send = send
+    except ImportError:  # requests is optional
+        pass
+    import urllib.error
+    import urllib.request
+
+    orig_open = urllib.request.OpenerDirector.open
+
+    def open_(self, fullurl, *args, **kwargs):
+        url = fullurl.full_url if isinstance(fullurl, urllib.request.Request) else fullurl
+        host = _url_host(url)
+        if offline_mode() and str(url).lower().startswith(("http:", "https:", "ftp:")) and not allowed_host(host):
+            raise urllib.error.URLError(OfflineModeError(offline_message(host)))
+        return orig_open(self, fullurl, *args, **kwargs)
+
+    urllib.request.OpenerDirector.open = open_
+
+
+_PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+
+
+_dropped_proxy_env: dict[str, str] = {}
+
+
+def _drop_proxy_env() -> None:
+    """In offline mode no proxy is used: a proxy is a way out."""
+    import os
+
+    for var in _PROXY_VARS:
+        value = os.environ.pop(var, None)
+        if value:
+            _dropped_proxy_env[var] = value
+    if _dropped_proxy_env:
+        logger.warning("Offline mode: ignoring the proxy settings %s", ", ".join(sorted(_dropped_proxy_env)))
+
+
+def _restore_proxy_env() -> None:
+    import os
+
+    for var, value in _dropped_proxy_env.items():
+        os.environ.setdefault(var, value)
+    _dropped_proxy_env.clear()
+
+
+def install_socket_guard() -> None:
+    """Idempotent. The guards check offline_mode() on every call, so switching offline mode on or
+    off needs no restart; while it is off they only add one function call."""
+    global _socket_guard_installed
+    if _env_offline():
+        _drop_proxy_env()
+    if _socket_guard_installed:
+        return
+    _patch_url_clients()
+    _socket.getaddrinfo = _g_getaddrinfo
+    _socket.gethostbyname = _g_gethostbyname
+    _socket.gethostbyname_ex = _g_gethostbyname_ex
+    _socket.gethostbyaddr = _g_gethostbyaddr
+    _socket.socket.connect = _g_connect
+    _socket.socket.connect_ex = _g_connect_ex
+    _socket.socket.sendto = _g_sendto
+    if _orig_sendmsg is not None:
+        _socket.socket.sendmsg = _g_sendmsg
+    _socket_guard_installed = True
+
+
+def offline_status() -> dict:
+    """For the API and the UI."""
+    import os
+
+    return {
+        "offline_mode": offline_mode(),
+        "source": offline_source(),
+        "env": _env_offline(),
+        "setting": _offline_setting,
+        "public_intel_offline": offline(),
+        "allowed_hosts": sorted({"localhost", "127.0.0.1", "::1"} | _configured_allow()),
+        "extra_allowed": [h.strip() for h in os.environ.get("OFFLINE_ALLOW_HOSTS", "").split(",") if h.strip()],
+    }

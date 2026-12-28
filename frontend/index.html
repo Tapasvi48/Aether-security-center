@@ -16,15 +16,9 @@
       } catch (e) {}
     </script>
     <meta name="claude:search" content="Vulnerability management console: risk-prioritized vulnerabilities, remediation cases, Jira tickets, assets, compliance, AI attack surface, settings" />
-    <!-- Inter for UI copy, JetBrains Mono for technical data: the two families the
-         "Precision Enterprise Console" design system is built on. Both degrade to a local
-         stack if the CDN is blocked on the corporate network. -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
-    />
+    <!-- Inter for UI copy, JetBrains Mono for technical data: vendored under src/assets/fonts and
+         bundled by Vite (imported in src/main.tsx), so the console loads no font CDN and works on an
+         air-gapped VM (docs/offline-vm.md). -->
   </head>
   <body>
     <div id="root"></div>

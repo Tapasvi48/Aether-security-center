@@ -1,0 +1,10 @@
+# Keep local data and caches out of the images (the offline bundle carries data separately).
+data/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+graphify-out/
+.mypy_cache/
+.ruff_cache/

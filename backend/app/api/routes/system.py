@@ -347,6 +347,20 @@ def intel_sync(full: bool = False, db: Session = Depends(get_db)) -> dict:
     from app.models.vulnerability_group import VulnerabilityGroup
     from app.settings_store import get_crowdstrike_sync_state, get_secret
 
+    from app import net_guard
+
+    if net_guard.offline_mode():
+        # Air-gapped: no feed or CrowdStrike call; rescore with the intel already in the database.
+        def run_offline():
+            s = SessionLocal()
+            try:
+                score_unscored(s, session_factory=SessionLocal)
+            finally:
+                s.close()
+        threading.Thread(target=run_offline, name="intel-sync", daemon=True).start()
+        return {"started": True, "crowdstrike": False, "offline": True,
+                "detail": "Offline mode: no source is contacted - scoring uses the intel already stored."}
+
     configured = bool(get_secret(db, "crowdstrike_client_id") and get_secret(db, "crowdstrike_client_secret"))
     if configured:
         state = get_crowdstrike_sync_state(db) or {}
@@ -489,3 +503,31 @@ def connectivity_reset(db: Session = Depends(get_db)) -> dict:
     _admin_only("reset the connectivity state")
     conn.reset_all()
     return conn.overview(db)
+
+
+# ---------------------------------------------------------------------------
+# Offline mode (air-gapped install, docs/offline-vm.md)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/offline")
+def get_offline_mode() -> dict:
+    """Whether this installation makes outbound calls: offline_mode, where it is set (env | setting),
+    the hosts still allowed (loopback, the database, OFFLINE_ALLOW_HOSTS) and the features it switches off."""
+    from app import offline
+
+    return offline.status()
+
+
+@router.put("/offline")
+def set_offline_mode(payload: dict, db: Session = Depends(get_db)) -> dict:
+    """Admin: switch offline mode on or off at runtime ({"offline_mode": true}). With the OFFLINE_MODE
+    environment variable set it stays on whatever the setting says."""
+    from app import net_guard, offline
+    from app.settings_store import set_setting
+
+    _admin_only("change offline mode")
+    on = bool(payload.get("offline_mode", True))
+    set_setting(db, net_guard.OFFLINE_MODE_KEY, on)
+    net_guard.set_offline_setting(on)
+    return offline.status()

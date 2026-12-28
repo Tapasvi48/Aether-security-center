@@ -43,7 +43,13 @@ def _periodic(db) -> None:
     def score_missing(db) -> None:
         score_unscored(db, session_factory=SessionLocal)
 
-    for step in (sweep_deadlines, tsc_sync_if_due, cs_sync_if_due, score_missing, snow_sync_if_due):
+    from app import net_guard
+
+    steps = (sweep_deadlines, tsc_sync_if_due, cs_sync_if_due, score_missing, snow_sync_if_due)
+    if net_guard.offline_mode():
+        # Air-gapped: only the local steps (deadlines, scoring with the stored intel).
+        steps = (sweep_deadlines, score_missing)
+    for step in steps:
         try:
             step(db)
         except Exception:  # noqa: BLE001 - one failing step must not stop the others
@@ -68,6 +74,10 @@ def _integrations(db) -> None:
     from app.remediation.jira_sync import jira_sync_if_due
     from app.ingestion.importers.scheduler import importers_sync_if_due
     from app.prioritization.intel_refresh import enrich_new_cves_if_any
+    from app import net_guard
+
+    if net_guard.offline_mode():
+        return  # every step here talks to an outside system (Jira, ServiceNow, CrowdStrike, scanners, Teams)
 
     def new_cve_intel(db) -> None:
         # Intel for CVEs an import just brought (EPSS / NVD lookups for those CVEs only).
@@ -127,8 +137,11 @@ def _when_email_channel(work):
     email resumes them."""
 
     def run(db) -> None:
+        from app import net_guard
         from app.settings_store import get_remediation_channel
 
+        if net_guard.offline_mode():
+            return  # mailbox polling and reminder emails need a mail server
         if get_remediation_channel(db) == "email":
             work(db)
 

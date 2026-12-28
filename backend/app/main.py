@@ -297,6 +297,9 @@ async def lifespan(application: FastAPI):
     with _startup_session(application) as db:
         _fail_interrupted_jobs(db)
         _load_public_ssl_setting(db)
+        from app import offline as _offline
+
+        _offline.load_setting(db)
         _backfill_scan_history(db)
         _clear_ai_state(db)
     background = os.environ.get("DISABLE_BACKGROUND_JOBS", "").lower() not in ("1", "true", "yes")
@@ -319,7 +322,10 @@ from app import net_guard  # noqa: E402
 net_guard.install_trust()
 net_guard.install()
 
-app = FastAPI(title="Vulnerability Management Platform", version="0.1.0", lifespan=lifespan)
+# Offline (air-gapped) installs serve no Swagger / ReDoc pages: they load their scripts from a CDN.
+_docs_off = net_guard.offline_mode()
+app = FastAPI(title="Vulnerability Management Platform", version="0.1.0", lifespan=lifespan,
+              docs_url=None if _docs_off else "/docs", redoc_url=None if _docs_off else "/redoc")
 
 
 class _ApiReadTimeout:
@@ -462,6 +468,19 @@ async def _database_pool_timeout(request: Request, _exc: _DbPoolTimeout):
 
 
 @app.middleware("http")
+async def offline_actions(request: Request, call_next):
+    """Offline mode (app/offline.py): actions that only exist to reach the outside world - a sync,
+    a connection test, an email, a scan - answer 409 with code "offline_mode" at once. Runs after
+    the sign-in check (registered before it, so it is the inner middleware)."""
+    from app import offline
+
+    label = offline.blocked_action(request.method, request.url.path)
+    if label:
+        return JSONResponse(offline.refusal(label), status_code=409)
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def require_sign_in(request: Request, call_next):
     """Once the first user exists every /api call needs a session token. OEM / MSP accounts
     reach only their portal; viewers only read; user and AD management is admin-only."""
@@ -598,7 +617,7 @@ def health(db=Depends(get_db)):
 
     try:
         db.execute(text("SELECT 1"))
-        return {"status": "ok", "database": "ok", "version": app.version}
+        return {"status": "ok", "database": "ok", "version": app.version, "offline_mode": net_guard.offline_mode()}
     except Exception:  # noqa: BLE001
         return JSONResponse({"status": "degraded", "database": "unreachable", "version": app.version},
                             status_code=503)

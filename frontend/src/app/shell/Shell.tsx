@@ -20,6 +20,7 @@ import { ImportIndicator } from "../live/ImportIndicator";
 import { PrioritizeIndicator } from "../live/PrioritizeIndicator";
 import { JobsIndicator } from "../live/JobsUI";
 import { TopLoadingBar } from "./LoadingBar";
+import { OfflinePill, OfflineRouteNotice } from "../live/offline";
 
 import { RAIL, type RailItem } from "./rail";
 export { RAIL };
@@ -216,13 +217,14 @@ export function Shell({ areas, children }: { areas: Area[]; children: ReactNode 
           <ImportIndicator />
           <JobsIndicator />
           <PrioritizeIndicator />
+          <OfflinePill />
           <button className="btn sm pill topbar-search" onClick={() => setPalette(true)} title="Search (⌘K)" aria-label="Search" style={{ color: "var(--ink-3)" }}>
             <Icon name="search" size={14} /> <span className="lbl">Search</span> <span className="kbd">⌘K</span>
           </button>
           <button className="btn sm pill ask-ai" onClick={() => setAi(true)} data-tour="ask-ai"><Icon name="sparkle" size={14} /> Ask AI</button>
         </header>
         <TopbarProvider value={topbar}>
-          <div className="content" ref={contentRef}><LiveRouteBanner />{children}</div>
+          <div className="content" ref={contentRef}><LiveRouteBanner /><OfflineRouteNotice />{children}</div>
         </TopbarProvider>
       </div>
       <CommandPalette open={palette} onClose={() => setPalette(false)} />

@@ -1,0 +1,15 @@
+# Laptop only: builds the two images docker-compose.offline.yml runs (docs/offline-vm.md).
+#
+#   docker compose -f docker-compose.offline.yml -f docker-compose.offline.build.yml build
+#
+# python3 scripts/offline/vmctl.py bundle runs this, pulls postgres and saves everything to one tar.
+services:
+  backend:
+    pull_policy: build
+    build:
+      context: ./backend
+  frontend:
+    pull_policy: build
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
