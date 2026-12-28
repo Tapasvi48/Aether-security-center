@@ -171,6 +171,37 @@ maintained on every COPY and upsert.
 one `EXISTS` per scanner format instead of joining every instance to its finding and scan.
 That went from 413 ms to 13 ms for 100 groups after the rescan.
 
+## The console's asset load (2 lakh findings, about 2,500 unique vulnerabilities)
+
+The console keeps every asset that has a vulnerability in the browser (vulnerability views, LOB
+pages, dashboards). It used to page `GET /api/hosts` 500 rows at a time, 4 requests in parallel:
+30 requests at 15,000 hosts, 45 at 22,000. Each page loaded 500 whole ORM rows (inventory
+columns included, then dropped), validated them through the response model and re-ran four
+side queries, and no page was cached (the list only gets an ETag). While a job commits (an
+import, a rescore), every page after a commit also re-ran the whole-estate ranking.
+
+Now the console asks `GET /api/hosts/all` (same filters, same risk order, rows as
+`attributes=false`) once per set. Postgres writes each row's JSON, Python adds only the
+ranking's fields, and the gzip-compressed body is cached per data + settings version. An older
+backend answers 404/405/422 there and the console pages as before. A reload of data already
+shown is no longer announced as "Loading … from the backend".
+
+Measured over HTTP with 6 connections (a browser), `scripts/gen_scale_fixture.py --findings 200000
+--plugins 3000`, 25 inventory columns and 8 template fields per host:
+
+| | 15,000 hosts, 2,640 unique | 25,000 hosts (22,175 with findings), 2,473 unique |
+|---|---:|---:|
+| loadAssets, cold, before | 2,168 ms (31 requests) | 2,826 ms (45 requests) |
+| loadAssets, cold, after | 830 ms (3 requests) | 1,248 ms (2 requests) |
+| loadAssets, repeat, before / after | 1,875 / 201 ms | 2,774 / 255 ms |
+| loadAssets while a job commits every 0.5 s, before / after | | 5,683 / 1,335 ms |
+| vulnerabilities + assets + raw findings in parallel, cold, before / after | 4,551 / 2,655 ms | 3,886 / 2,330 ms |
+
+The vulnerability list pages are now the larger part of the first load: each row lists every
+distinct template-field value of its hosts (`custom_field_values`), so a field that is unique per
+host (a node name) makes a 500-row page about 4 MB. Building those values reads each host once
+per page instead of once per vulnerability (same output, 15–40% faster in four runs).
+
 ## Misses and why
 
 - **Grouping (about 65 s per 1M findings) is unchanged from the baseline.**
