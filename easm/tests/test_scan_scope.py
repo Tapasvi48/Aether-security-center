@@ -46,6 +46,8 @@ def fake_getaddrinfo(host, *a, **k):
 
 
 class ScopeBase(unittest.TestCase):
+    deep = True            # with a Nessus pass (which never skips the slow engines)
+
     def setUp(self):
         _close()
         db.DB_PATH = os.path.join(_TMP, f"{time.time_ns()}.db")
@@ -143,7 +145,7 @@ class ScopeBase(unittest.TestCase):
                 job["scope_target_ids"] = target_ids
             if asset_names:
                 job["asset_names"] = asset_names
-            scanner._worker(job, tid, None, "manual", mode, asset_ips, True)
+            scanner._worker(job, tid, None, "manual", mode, asset_ips, self.deep)
         finally:
             for p in reversed(patches):
                 p.stop()

@@ -3887,6 +3887,50 @@ def deep_fingerprint(ports):
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16] if parts else ""
 
 
+NET_WAIT = 45.0          # seconds a scan waits for the network of a laptop that has just woken up
+NET_PROBES = ("internetdb.shodan.io", "crt.sh", "github.com")   # services this console asks anyway
+
+
+def _online():
+    """One of the public services this console uses accepts a connection."""
+    for host in NET_PROBES:
+        try:
+            socket.create_connection((host, 443), 4).close()
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def wait_for_network(values, cancel_event=None, waiting=None):
+    """False when this is Docker Desktop (a laptop: asleep a minute ago, Wi-Fi not back yet) and nothing on the internet
+    answers for NET_WAIT seconds. Its proxy then refuses every connection, so a scan would read every port as closed.
+    True everywhere else, for a scan of private addresses only, and on an offline install."""
+    if offline() or not docker_desktop_reason():
+        return True
+    kinds = [db.parse_scope(v) for v in values]
+    if not any(k == "host" or intel.is_public(str(v).split("/")[0].split("-")[0].strip()) for v, (k, *_r) in zip(values, kinds)):
+        return True
+    end = time.monotonic() + NET_WAIT
+    while not _online():
+        if time.monotonic() >= end:
+            return False
+        if waiting:
+            waiting()
+        if cancel_event is not None and cancel_event.wait(3):
+            raise ScanCancelled("Cancelled by user while waiting for the network")
+        if cancel_event is None:
+            time.sleep(3)
+    return True
+
+
+def _web_never_answered(ip):
+    """The last deep pass of this host stored no web answer: its site was silent then (a block after a burst of requests,
+    a network that was down), so that pass checked no page and is nothing to skip the next one on."""
+    return db.one("""SELECT 1 FROM web w JOIN hosts h ON h.ip=w.ip
+                     WHERE w.ip=? AND COALESCE(w.last_scan_id,0)>=COALESCE(h.pass_scan_id,0)""", (ip,)) is None
+
+
 def _slow_pass_due(ip, fp, s):
     """(run the slow engines?, why-not). A host is skipped only when its service fingerprint is identical to the
     one the last deep pass was run against AND that pass is younger than deep_recheck_hours.
@@ -4721,6 +4765,12 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         # seeds that are names: looked up side by side, once, before anything is scanned (resolve_seeds)
         seed_names = {} if asset_ips else {str(t["value"]).strip().lower(): t["id"] for t in targets
                                            if db.parse_scope(t["value"])[0] == "host"}
+        no_network = False
+        if targets and mode in ("full", "fast"):
+            no_network = not wait_for_network([str(x["value"]) for x in targets], job.get("cancel_event"),
+                                              lambda: STATUS.update(phase="waiting for the internet connection"))
+            if no_network:
+                degraded.append("this computer had no internet connection: open ports may be missing, scan again")
         looked = {}
         if seed_names:
             STATUS.update(phase=f"looking up {len(seed_names)} name(s)")
@@ -5874,6 +5924,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                 return False
             if recheck_on and not unverified:
                 due, _why = _slow_pass_due(ip, fp, s)
+                due = due or (enr_on and bool(enrich.web_targets(ports)) and _web_never_answered(ip))
                 if not due:
                     skip_deep.add(ip)
                     with _apply_lock:
@@ -6525,6 +6576,8 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         close_vulns = "active" in phases or bool(deep_ran)
         # Any failed discovery lane means part of the scope was never measured; a successful nmap pass on the hosts we
         # did see cannot prove that a port on a host reached only by the failed shard is closed.
+        if no_network and not active_seen:
+            disc_errors.append("no internet connection")   # nothing was measured: no port closes, no host goes offline
         ports_authoritative = net_ran and not disc_errors
         ran = set(deep_ran) | bbot_ran   # only a BBOT run that answered may close the findings it reported
         passive_ips = set()
