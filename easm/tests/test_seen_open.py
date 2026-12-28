@@ -51,3 +51,24 @@ class SeenOpenPorts(base.ScopeBase):
         self.assertEqual(len(self.asked), 1)
         self.assertEqual(self.enriched, [])
 
+
+
+class WebToolsBeforeNuclei(base.ScopeBase):
+    def test_nuclei_runs_last_and_the_site_is_asked_for_by_its_name(self):
+        order, real = [], mock.patch.object
+
+        def enrich(ip, rec, *a, **k):
+            order.append(("web", ip, rec.get("scan_name")))
+            return {"ports": [], "vulns": [], "web": [], "failed": set()}
+
+        def nuclei(ip, *a, **k):
+            order.append(("nuclei", ip, k.get("names")))
+            return []
+        swap = {"enrich_host": enrich, "_run_nuclei": nuclei}
+
+        def patched(obj, name, *a, **k):
+            return real(obj, name, side_effect=swap[name]) if name in swap else real(obj, name, *a, **k)
+        with mock.patch.object(base.mock.patch, "object", patched):
+            self.run_scan(self.dom)
+        self.assertEqual(order, [("web", APEX, "example.com"), ("nuclei", APEX, ["example.com"])])
+        self.assertEqual(db.one("SELECT hostname FROM hosts WHERE ip=?", (APEX,))["hostname"], "example.com")

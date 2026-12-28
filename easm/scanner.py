@@ -4713,6 +4713,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         bounds = []          # (tid, lo, hi) integer ranges for mapping a discovered IP back to its target
         small_ips, seen = [], set()
         v6_on = ipv6_ready(s)
+        named_ips = {}       # address -> [the host / domain seed that points at it now]
         v6_skipped, v6_names = [], {}   # seeds whose IPv6 address this scanner cannot reach; IPv6 address -> seed name
         by_target = {}       # tid -> (target, [ips] | None)   None = large/unexpanded
         scope_total = 0
@@ -4784,6 +4785,9 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                             notes[:0] = [f"DNS did not answer for {ip}: used the address an earlier scan stored "
                                          f"({', '.join(reals[:3])}, seen {got['stored'][:10]})"]
                         v6_names.update((a, ip) for a in (v6 if v6_on else []))
+                        if not got["stored"]:
+                            for a in reals:
+                                named_ips.setdefault(a, []).append(str(ip).strip().lower().rstrip("."))
                     for real in reals:
                         if (t["id"], real) not in seen:
                             seen.add((t["id"], real))
@@ -4914,6 +4918,11 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                 scan_names[ip_] = ok_
             elif ns_:
                 notes.append(f"{ns_[0]} does not point at {ip_} from this scanner: its web checks used the address")
+
+        if not asset_names:
+            # a name seed's site is asked for by its name: by the bare address many servers answer 404 or another site
+            for ip_, ns_ in named_ips.items():
+                scan_names.setdefault(ip_, list(dict.fromkeys(ns_)))
 
         def rec_for(ip):
             with _apply_lock:
@@ -5889,8 +5898,10 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             return True
 
         def _deep_run(plan):
-            """Deep worker: crawl, then nuclei (fed the crawled pages), then web & TLS, one after the other on
-            this host — both at once against the same host made nuclei judge it "unresponsive" and skip it.
+            """Deep worker: crawl, then web & TLS (httpx, the TLS audit, nikto, ZAP), then nuclei fed the crawled pages,
+            one after the other on this host — both at once made nuclei judge it "unresponsive" and skip it. nuclei is
+            last: its hundreds of connections in seconds can make a site stop answering, and the web engines then had
+            nothing to check.
             -> (ip, crawled urls | None, nuclei vulns | None, web/TLS record | None, web/TLS exception | None)"""
             ip = plan["ip"]
             names_ = (scan_names.get(ip) or [])[:10]   # names sharing one address: each is a full nuclei web pass
@@ -5904,6 +5915,13 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                     raise
                 except Exception:  # noqa: BLE001 - one crawl failing never aborts the scan
                     urls = None
+            if plan["enr"]:
+                try:
+                    er = enrich.enrich_host(ip, plan["rec"], s, profile, allow_shot=plan["shot"])
+                except ScanCancelled:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    err = e
             if plan["nuc"]:
                 try:
                     vulns = _run_nuclei(ip, plan["ports"], lambda m: None, STATUS.get("cancel_event"),
@@ -5913,13 +5931,6 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                 except Exception:  # noqa: BLE001 - one host failing never aborts the batch
                     vulns = []
                     nuc_status[ip]["status"] = "error"
-            if plan["enr"]:
-                try:
-                    er = enrich.enrich_host(ip, plan["rec"], s, profile, allow_shot=plan["shot"])
-                except ScanCancelled:
-                    raise
-                except Exception as e:  # noqa: BLE001
-                    err = e
             return ip, urls, vulns, er, err
 
         def _deep_done(ip, urls, vulns, er, err):

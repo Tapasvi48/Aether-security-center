@@ -240,11 +240,18 @@
       const tip = !l.length ? "Our scan found no open port here" : `${src} lists ${nums.join(", ")}. ${l.some((p) => p.state === "claimed") ? "Our scan has not confirmed them." : "Our scan did not find them open."}`;
       return `<span title="${esc(tip)}"><span class="inline-flex items-center gap-1 rounded-full bg-warn/12 text-warn px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap">${ph("plugs", "text-[12px]")}No active ports</span>${l.length ? `<span class="block text-[11.5px] text-muted mt-0.5 truncate">${esc(src)}: <span class="font-mono">${esc(nums.slice(0, 4).join(", "))}${nums.length > 4 ? ` +${nums.length - 4}` : ""}</span></span>` : ""}</span>`; };
 
+    /* the other addresses the same name points at (an IPv4 and an IPv6 one): in the asset's own row, each a link */
+    const sameName = (r, d) => { const g = r.same_name; if (!g) return "";
+      const rest = g.addresses.filter((a) => a.ip !== d.ip), nums = (l) => l.map((p) => p.port).join(", ");
+      const say = (a) => `${a.ip}: ${a.ports.length ? "open " + nums(a.ports) : a.scanned ? "no open port in our scan" : "not port-scanned yet"}${a.listed.length ? `; ${engNames(a.listed[0].source)} lists ${nums(a.listed)}` : ""}`;
+      const link = (a) => a.known ? `<a href="#host?ip=${encodeURIComponent(a.ip)}" class="font-mono text-fg2 hover:text-accent hover:underline">${esc(a.ip)}</a>` : `<span class="font-mono">${esc(a.ip)}</span>`;
+      return `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(`${g.name} also points at\n${rest.map(say).join("\n")}`)}">+ ${link(rest[0])}${rest.length > 1 ? ` and ${rest.length - 1} more` : ""}</div>`; };
+
     /* every column defined once: header classes, cell renderer, the server filter its funnel opens, show/hide */
     const COLDEFS = [
       { id: "ip", facet: "ips", label: "Asset", th: "pl-3 pr-2", td: "pl-3 pr-2 py-2.5", sort: "ip", hideable: false,
         val: (r, d) => `${d.ip} ${d.sub}`,
-        cell: (r, d) => `<div class="flex items-start gap-1.5"><button data-watch="${esc(d.ip)}" class="shrink-0 mt-0.5 ${r.watched ? "text-[#d29a00]" : "text-muted hover:text-[#d29a00]"} transition-colors" title="${r.watched ? "Remove from watchlist" : "Add to watchlist"}" aria-label="${r.watched ? "Remove from watchlist" : "Add to watchlist"}">${ph(r.watched ? "star-fill" : "star", "text-[15px]")}</button><div class="min-w-[170px]">${ipLink(d.ip)}${d.sub ? `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(d.sub)}">${esc(d.sub)}</div>` : ""}</div></div>` },
+        cell: (r, d) => `<div class="flex items-start gap-1.5"><button data-watch="${esc(d.ip)}" class="shrink-0 mt-0.5 ${r.watched ? "text-[#d29a00]" : "text-muted hover:text-[#d29a00]"} transition-colors" title="${r.watched ? "Remove from watchlist" : "Add to watchlist"}" aria-label="${r.watched ? "Remove from watchlist" : "Add to watchlist"}">${ph(r.watched ? "star-fill" : "star", "text-[15px]")}</button><div class="min-w-0" style="white-space:normal;overflow-wrap:anywhere">${ipLink(d.ip)}${d.sub ? `<div class="text-[11.5px] text-muted mt-0.5 truncate max-w-[220px]" title="${esc(d.sub)}">${esc(d.sub)}</div>` : ""}${sameName(r, d)}</div></div>` },
       { id: "type", extra: true, facet: "type", label: "Type", th: "px-2", td: "px-2 py-2.5 text-fg2",
         val: () => "IP address", cell: () => "IP address" },
       { id: "ipver", extra: true, facet: "ipver", label: "IP version", th: "px-2", td: "px-2 py-2.5 text-fg2",
@@ -291,7 +298,7 @@
       return `<tr data-host="${esc(d.ip)}" class="border-b border-border/50 last:border-0 hover:bg-surface2/40 cursor-pointer align-top"><td class="pl-5 pr-2 py-2.5"><input data-select-ip="${esc(d.ip)}" type="checkbox" ${S.selected.includes(d.ip) ? "checked" : ""} aria-label="Select ${esc(d.ip)}"/></td>${vdefs.map((c) => `<td class="${c.td}">${c.cell(r, d)}</td>`).join("")}</tr>`; };
 
     // shares of the table's width: the columns always add up to the page, longer text is cut with its full value on hover
-    const W = { ip: 17, asn: 9, owner: 15, os: 13, ports: 14, findings: 13, risk: 9, last: 12, ipver: 10, cloud: 13 };
+    const W = { ip: 23, asn: 9, owner: 15, os: 8, ports: 14, findings: 13, risk: 9, last: 12, ipver: 10, cloud: 13 };
     const wOf = (c) => W[c.id] || 12, shownW = () => COLDEFS.filter((c) => S.cols[c.id] !== false).reduce((a, c) => a + wOf(c), 0);
     const headTh = (def) => {
       const on = def.sort && S.sort === def.sort, active = !!(def.facet && (S.f[def.facet] || []).length);
