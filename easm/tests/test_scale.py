@@ -200,7 +200,7 @@ class DBTests(Base):
         plan = " | ".join(r[3] for r in self.c.execute("EXPLAIN QUERY PLAN " + scanner._KNOWN_TCP_SQL.format(ph="?,?"), (1, 2)))
         self.assertTrue(plan.startswith("SEARCH h USING INDEX ix_hosts_tgt"), plan)   # never every port of the DB
 
-    def test_known_tcp_many_by_seed_and_by_name(self):
+    def test_known_tcp_many_by_seed_and_by_address(self):
         a = self.add("45.33.32.0/30")
         d = self.add("example.com")
         for ip, tid, hn in (("45.33.32.1", a, ""), ("45.33.32.2", a, "www.example.com"), ("9.9.9.9", 99, "")):
@@ -211,7 +211,9 @@ class DBTests(Base):
         rows = db.rows("SELECT * FROM targets ORDER BY id")
         got = scanner._known_tcp_many(rows)
         self.assertEqual(got[a], {"45.33.32.1": {443}, "45.33.32.2": {443}})
-        self.assertEqual(got[d], {"45.33.32.2": {443}})          # the domain seed matches its host by name
+        self.assertEqual(got[d], {})          # a sub-domain's host is not the domain seed's to verify
+        got = scanner._known_tcp_many(rows, scope={d: ["45.33.32.2"]})
+        self.assertEqual(got[d], {"45.33.32.2": {443}})          # its own address is, whichever seed the host is under
         excl = scanner.Exclusions({"scan_exclusions": "45.33.32.1"}, attributed=[])
         self.assertEqual(scanner._known_tcp_many(rows, excl, skip={"45.33.32.2"})[a], {})
 

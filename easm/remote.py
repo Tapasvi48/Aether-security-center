@@ -533,8 +533,12 @@ def ingest(job, payload, cancelled=False):
                 ip for ip, r in recs.items()
                 if any(evidence.classify(x.get("source")) != "passive" for x in (r.get("ports") or []) + (r.get("web") or []))}
             # a sub-domain's address the worker did not sweep (the domain's own scan covers the apex only)
-            not_swept = scanner.name_only_addresses(tid, seed_value, payload.get("scope_ips") or ())
-            if not payload.get("scope_ips"):
+            scope_ips = {str(x) for x in (payload.get("scope_ips") or [])}
+            not_swept = scanner.name_only_addresses(tid, seed_value, scope_ips)
+            if scope_ips and db.parse_scope(seed_value)[0] == "host":
+                # and any other host filed under the domain that the worker did not cover, as in a local scan
+                not_swept |= set(live) - scope_ips
+            if not scope_ips:
                 not_swept -= {str(r.get("value") or "") for r in (payload.get("dns_records") or [])
                               if str(r.get("host") or "").lower().rstrip(".") == str(seed_value or "").lower().rstrip(".")
                               and r.get("type") == "A"}
@@ -611,10 +615,8 @@ def ingest(job, payload, cancelled=False):
                    str(a.get("output") or "")[-OUTPUT_TAIL:], a.get("created_at") or _iso()))
     c.commit()
 
-    total_up = db.one("SELECT COUNT(*) n FROM hosts WHERE last_scan_id=? AND up=1", (sid,))["n"]
-    total_ports = db.one("SELECT COUNT(*) n FROM ports WHERE last_scan_id=? AND state='open'", (sid,))["n"]
-    from . import vulnview   # active findings of this scan (open, measured or confirmed / likely); all beside it
-    vt_scan = vulnview.totals("v.last_scan_id=?", (sid,))
+    # active findings of this scan (open, measured or confirmed / likely); all beside it
+    total_up, total_ports, vt_scan = scanner.scan_counts(sid, passive_only)
     total_vulns = vt_scan["active"]
     total_changes = db.one("SELECT COUNT(*) n FROM changes WHERE scan_id=?", (sid,))["n"]
     state = "cancelled" if cancelled else ("error" if scan_status == "error" else "ok")

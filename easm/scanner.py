@@ -3900,29 +3900,53 @@ _KNOWN_TCP_SQL = """SELECT h.target_id, p.ip, p.port FROM hosts h CROSS JOIN por
                     WHERE h.target_id IN ({ph}) AND p.proto='tcp' AND p.state IN ('open','unverified')"""
 
 
-def _known_tcp_many(targets, excl=None, skip=()):
+def _known_tcp_many(targets, excl=None, skip=(), scope=None):
     """{target id: {ip: {tcp ports already open / unverified}}} for these seed rows, in a few indexed queries.
 
     One query per seed used to join every open port of the whole database (the planner walked the ports-by-state
-    index: ~30 ms per seed on 20,000 ports, ~1 s on 500,000) and matched host names with a LIKE on every host — two
-    calls per seed per scan, 4,000 for 2,000 seeds. Addresses are now looked up by the seed's own hosts
-    (hosts.target_id); only a domain seed also matches hosts by name, as before."""
+    index: ~30 ms per seed on 20,000 ports, ~1 s on 500,000). An IP / CIDR / range seed's addresses are looked up by
+    the seed's own hosts (hosts.target_id).
+
+    A seed that is a NAME is looked up by address instead: `scope` = {target id: [addresses this scan covers for the
+    seed]}. Its hosts used to be matched by host name (the name or anything under it) and by target_id, so a scan of
+    example.com re-verified, and then ran every active engine on, the addresses of its sub-domains. By address, the
+    main name's own address keeps its known high ports whichever seed the host is filed under. No scope, no ports."""
     out = {t["id"]: {} for t in targets}
-    tids = list(out)
+    names = {t["id"] for t in targets if db.parse_scope(t["value"])[0] == "host"}
+    tids = [tid for tid in out if tid not in names]
     conn = db.get_conn()
     for i in range(0, len(tids), 500):
         ch = tids[i:i + 500]
         for tid, ip, port in conn.execute(_KNOWN_TCP_SQL.format(ph=",".join("?" * len(ch))), ch):
             out[tid].setdefault(ip, set()).add(port)
+    tids_at = {}   # address -> the name seeds whose scope holds it
+    for tid in names:
+        for ip in (scope or {}).get(tid) or ():
+            tids_at.setdefault(ip, set()).add(tid)
+    addrs = list(tids_at)
+    for i in range(0, len(addrs), 500):
+        ch = addrs[i:i + 500]
+        for ip, port in conn.execute(f"""SELECT ip, port FROM ports WHERE ip IN ({','.join('?' * len(ch))})
+                                         AND proto='tcp' AND state IN ('open','unverified')""", ch):
+            for tid in tids_at[ip]:
+                out[tid].setdefault(ip, set()).add(port)
+    # An address inside an IP / CIDR / range seed that a scan of a name stored first is filed under the name seed,
+    # which no longer re-verifies it: the seed that covers the address does, or its known high ports would be counted
+    # as missed without having been looked at.
     for t in targets:
-        if db.parse_scope(t["value"])[0] != "host":
+        if t["id"] in names:
             continue
-        # a host belongs to one seed (the IP seed usually wins), so a domain seed that resolves to the same address
-        # matches it by name as well
-        for r in db.rows("""SELECT p.ip, p.port FROM hosts h JOIN ports p ON p.ip=h.ip
-                            WHERE (LOWER(h.hostname)=LOWER(?) OR LOWER(h.hostname) LIKE '%.'||LOWER(?))
-                              AND p.proto='tcp' AND p.state IN ('open','unverified')""", (t["value"], t["value"])):
-            out[t["id"]].setdefault(r["ip"], set()).add(r["port"])
+        span = db.seed_span(t["value"])
+        if span:
+            where, prm = "h.ip_num BETWEEN ? AND ?", span
+        elif db.parse_scope(t["value"])[0] == "ip":
+            where, prm = "h.ip=?", (str(_ipa.ip_address(t["value"])),)
+        else:
+            continue
+        for ip, port in conn.execute(f"""SELECT p.ip, p.port FROM hosts h CROSS JOIN ports p ON p.ip=h.ip WHERE {where}
+                                         AND (SELECT kind FROM targets WHERE id=h.target_id) IN ('host','domain')
+                                         AND p.proto='tcp' AND p.state IN ('open','unverified')""", prm):
+            out[t["id"]].setdefault(ip, set()).add(port)
     if (excl is not None and excl) or skip:
         for tid in out:
             out[tid] = {ip: ps for ip, ps in out[tid].items()
@@ -4721,8 +4745,9 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             if own_tx and conn.in_transaction:
                 conn.execute("COMMIT")
             with _apply_lock:
-                STATUS.update(found_ports=sum(len(x["ports"]) for x in merged.values()),
-                              found_vulns=sum(len(x["vulns"]) for x in merged.values()))
+                own = [x for a, x in merged.items() if a not in name_ip_tid]   # not the passive-only addresses
+                STATUS.update(found_ports=sum(len(x["ports"]) for x in own),
+                              found_vulns=sum(len(x["vulns"]) for x in own))
             db.get_conn().commit()
 
         # ---------------- phase 1: passive — internet databases (no packets to the target) ----------------
@@ -5044,9 +5069,10 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
 
             A host belongs to exactly one target_id (the IP seed usually wins), so a domain seed that resolves to the
             same address had an empty known-port set: its warm sweep omitted the high ports and its active pass could
-            then count them as misses. `_known_tcp_many` matches a domain seed's hosts by name as well."""
-            t = by_target[tid][0]
-            return _known_tcp_many([t], excl, cdn_ips).get(tid, {})
+            then count them as misses. `_known_tcp_many` looks a domain seed's ports up by its own addresses, and
+            only those: never the address of a sub-domain."""
+            t, ips = active_by_target[tid]
+            return _known_tcp_many([t], excl, cdn_ips, scope={tid: ips}).get(tid, {})
 
         def _int(key, default):
             try:
@@ -5082,7 +5108,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                 full_by_tid[tid] = full_due
             # the warm sweep always includes the ports already known open on these seeds: a top-1000 sweep that
             # skipped a known high port would otherwise read as "that port closed" in a fast-mode scan
-            known = _known_tcp_many([m[1] for m in members], excl, cdn_ips)
+            known = _known_tcp_many([m[1] for m in members], excl, cdn_ips, scope={m[0]: m[2] for m in members})
             top = sorted(set(top_tcp_ports(int(s.get("warm_top_ports") or 1000))) | set(tcp_major_ports(s))
                          | {p for kn in known.values() for ps in kn.values() for p in ps})
             found = {}
@@ -6361,22 +6387,24 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
                 and not job.get("cancel_requested")):
             ph = ",".join("?" * len(down_tids))
             need = _miss_threshold(s)
-            cand = c.execute(f"SELECT ip, COALESCE(miss_count,0) mc FROM hosts WHERE up=1 AND target_id IN ({ph})", down_tids).fetchall()
+            cand = c.execute(f"SELECT ip, COALESCE(miss_count,0) mc, target_id FROM hosts WHERE up=1 AND target_id IN ({ph})", down_tids).fetchall()
+            # a domain seed's scan measures the addresses its own name points at now and nothing else: any other host
+            # filed under the seed (a sub-domain's address stored by a scan of that name, an address the name has
+            # left) was not swept, so its silence is no miss
+            name_tids = {x for x in down_tids if db.parse_scope(by_target[x][0].get("value"))[0] == "host"}
+            not_swept = {r["ip"] for r in cand if r["target_id"] in name_tids}
             # and the live hosts inside each seed's range that another seed found first (hosts.target_id): this scan
             # swept their addresses too, so their silence is a miss like any other
             cand = list({r["ip"]: r for r in list(cand) + seed_range_live_hosts(
                 c, [by_target[x][0].get("value") for x in down_tids])}.values())
-            # a domain seed's full scan sweeps the apex's addresses only: a sub-domain's address (stored under the
-            # seed by a scan of that name on the Domains page) was not swept, so its silence is no miss
-            not_swept = set()
-            for x in down_tids:
-                not_swept |= name_only_addresses(x, by_target[x][0].get("value"), small_map)
             for row in cand:
                 ip, mc = row["ip"], row["mc"] + 1
                 if ip in active_seen or ip in unreliable_ips or excl.excluded(ip):
                     continue
                 if (ip in not_swept and tgt_of(ip) is None) or (":" in ip and not v6_on):
                     continue
+                if tgt_of(ip) in unreliable_tids:
+                    continue   # filed under one seed, inside another whose active pass failed
                 if mc < need:
                     c.execute("UPDATE hosts SET miss_count=? WHERE ip=?", (mc, ip))
                     continue
@@ -6419,12 +6447,9 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
         for tid in by_target:
             c.execute("UPDATE targets SET last_scan_at=?, last_scan_id=? WHERE id=?", (db.iso(), sid, tid))
         total_ips = scope_total
-        total_up = db.one("SELECT COUNT(*) n FROM hosts WHERE last_scan_id=? AND up=1", (sid,))["n"]
-        total_ports = db.one("SELECT COUNT(*) n FROM ports WHERE last_scan_id=? AND state='open'", (sid,))["n"]
         # the scan summary counts the ACTIVE findings of this scan (easm/vulnview.py: open, measured by our engines or
         # confirmed / likely), the definition every page uses; vulns_found_all keeps every open finding it stored
-        from . import vulnview
-        vt_scan = vulnview.totals("v.last_scan_id=?", (sid,))
+        total_up, total_ports, vt_scan = scan_counts(sid, [ip for ip in name_ip_tid if tgt_of(ip) is None])
         total_vulns = vt_scan["active"]
         total_changes = db.one("SELECT COUNT(*) n FROM changes WHERE scan_id=?", (sid,))["n"]
         msg = "Baseline captured" if first_baseline else f"{total_changes} change(s)"
@@ -6586,6 +6611,18 @@ def _store_identities(target_id, scan_id, emails):
         n += 1
     c.commit()
     return n
+
+
+def scan_counts(scan_id, passive_only=()):
+    """(live hosts, open ports, finding totals) of one scan's own addresses. `passive_only`: addresses of a domain's
+    names that only the internet databases were asked about. Their records carry this scan's id too, and one may be a
+    live host of another seed, but this scan did not measure it."""
+    from . import vulnview
+    skip = json.dumps(sorted(passive_only or ()))
+    mine = "ip NOT IN (SELECT value FROM json_each(?))"
+    up = db.one(f"SELECT COUNT(*) n FROM hosts WHERE last_scan_id=? AND up=1 AND {mine}", (scan_id, skip))["n"]
+    ports = db.one(f"SELECT COUNT(*) n FROM ports WHERE last_scan_id=? AND state='open' AND {mine}", (scan_id, skip))["n"]
+    return up, ports, vulnview.totals(f"v.last_scan_id=? AND v.{mine}", (scan_id, skip))
 
 
 def accept_baseline():
