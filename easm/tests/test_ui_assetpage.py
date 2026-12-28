@@ -79,6 +79,11 @@ class AssetPageApiTests(unittest.TestCase):
         db.init_db()
         self.c = db.get_conn()
 
+    def test_the_page_can_tell_a_scanned_address_from_a_never_scanned_one(self):
+        self.c.execute("INSERT INTO hosts(ip, up, port_scanned_at) VALUES ('198.18.0.1', 0, ?), ('198.18.0.2', 0, NULL)", (_iso(0),))
+        got = [self.client.get(f"/api/easm/host/198.18.0.{i}").json() for i in (1, 2)]
+        self.assertEqual([(h["up"], bool(h["port_scanned_at"])) for h in got], [(0, True), (0, False)])
+
     # ------------------------------------------------------------ helpers
     def target(self, tid, value, label=""):
         self.c.execute("INSERT INTO targets(id, label, kind, value) VALUES(?,?,?,?)", (tid, label, "cidr", value))

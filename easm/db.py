@@ -13,6 +13,7 @@ Tables
   baseline   the accepted "known good" state: a port/vuln that is baselined is expected; anything new is a change + alert.
 """
 import ipaddress
+import json
 import os
 import re
 import sqlite3
@@ -600,6 +601,107 @@ def _raise_bbot_limit(c):
     c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, '1')", (_BBOT_LIMIT_MARK,))
 
 
+_PORT_SCANNED_MARK = "migration_port_scanned_at"
+
+
+def finished_port_scans(limit=-1):
+    """What the finished port scans covered: (at_of, single). at_of(seed row) = when the last scan of the whole seed ended
+    (None: never), single = {address: (ended, seed id)} for the scans of chosen addresses. A scan whose port sweep failed
+    covered nothing for certain and is left out."""
+    whole, single, every = {}, {}, None
+
+    def ids(v):
+        try:
+            x = json.loads(v or "[]")
+        except (ValueError, TypeError):
+            return []
+        return x if isinstance(x, list) else []
+    for s in rows("""SELECT target_id, target_ids, asset_ips, finished_at FROM scans
+                     WHERE status='ok' AND kind IN ('full','fast') AND finished_at IS NOT NULL
+                     AND COALESCE(message,'') NOT LIKE '%discovery failed%' ORDER BY id DESC LIMIT ?""", (limit,)):
+        ips = ids(s["asset_ips"])
+        if ips:
+            for ip in ips:
+                single.setdefault(str(ip), (s["finished_at"], s["target_id"]))
+        elif ids(s["target_ids"]) or s["target_id"]:
+            for t in ids(s["target_ids"]) or [s["target_id"]]:
+                whole.setdefault(t, s["finished_at"])
+        else:
+            every = every or s["finished_at"]
+
+    def at_of(t):
+        got = [x for x in (whole.get(t["id"]), every if every and (t["created_at"] or "") < every else None) if x] if t else []
+        return max(got) if got else None
+    return at_of, single
+
+
+def mark_port_scanned(c, ips, at=None):
+    """These addresses were covered by a port scan (hosts.port_scanned_at). An address without a row is skipped."""
+    at = at or iso()
+    c.executemany("UPDATE hosts SET port_scanned_at=? WHERE ip=?", [(at, ip) for ip in ips])
+
+
+def _command_addresses(tool, command):
+    """The addresses a stored nmap / masscan / naabu command scanned TCP ports of (excluded ones left out)."""
+    toks = str(command or "").split()
+    if len(str(command or "")) >= 4000:
+        toks = toks[:-1]   # stored commands are cut at 4,000 characters: the last address may be half of one
+    if tool == "nmap" and {"-sn", "-sL", "-sO", "-sU", "-sY"} & set(toks):
+        return set()       # a ping, list, protocol, UDP or SCTP run
+    return {t for i, t in enumerate(toks) if i and toks[i - 1] not in ("--exclude", "-eh")}
+
+
+def _backfill_port_scanned(c):
+    """hosts.port_scanned_at for the scans that ran before the column existed, once, from what they left behind. An
+    address nothing proves stays NULL: a domain's sub-domain addresses were only looked up in internet databases."""
+    if c.execute("SELECT 1 FROM settings WHERE key=?", (_PORT_SCANNED_MARK,)).fetchone():
+        return
+    seen_at = "COALESCE(last_seen, first_seen, ?)"
+    # 1. live, or with a port one of our engines reported
+    c.execute(f"UPDATE hosts SET port_scanned_at={seen_at} WHERE port_scanned_at IS NULL AND up=1", (iso(),))
+    own, prm = evidence.source_clause("p.source", sorted(evidence.ACTIVE))
+    c.execute(f"""UPDATE hosts SET port_scanned_at={seen_at} WHERE port_scanned_at IS NULL
+                  AND EXISTS (SELECT 1 FROM ports p WHERE p.ip=hosts.ip AND {own})""", [iso()] + prm)
+    left = {r[0] for r in c.execute("SELECT ip FROM hosts WHERE port_scanned_at IS NULL")}
+    if left:
+        found = {}
+
+        def put(ip, at):
+            if ip in left and at and at > found.get(ip, ""):
+                found[ip] = at
+        # 2. scans of chosen addresses, and the seeds' own addresses and ranges. IPv6 needs the command itself (3):
+        # older versions finished a scan without sweeping IPv6 addresses.
+        from . import scanner   # lazy: scanner imports db
+        at_of, single = finished_port_scans()
+        for ip, (at, _tid) in single.items():
+            if ":" not in ip:
+                put(ip, at)
+        for t in rows("SELECT id, value, kind, created_at FROM targets"):
+            at = at_of(t)
+            if not at:
+                continue
+            span = seed_span(t["value"])
+            if span:
+                got = c.execute("SELECT ip FROM hosts WHERE port_scanned_at IS NULL AND ip_num BETWEEN ? AND ?", span)
+            elif t["kind"] in ("host", "domain"):
+                name = str(t["value"] or "").strip().rstrip(".")
+                got = c.execute("""SELECT value FROM dns_records WHERE target_id=? AND host IN (?,?) AND type='A'
+                                   AND COALESCE(first_seen,'')<=?""", (t["id"], name, name.lower(), at))
+            else:
+                continue
+            for r in got.fetchall():
+                put(r[0], at)
+        guard = scanner.Exclusions(get_settings()) if found else None
+        found = {ip: at for ip, at in found.items() if not guard.excluded(ip)}
+        # 3. the port-scan commands on record that name the address
+        for r in c.execute("""SELECT tool, command, created_at FROM scan_artifacts WHERE tool IN ('nmap','masscan','naabu')
+                              AND exit_code=0 AND COALESCE(timed_out,0)=0 AND COALESCE(cancelled,0)=0"""):
+            for ip in left & _command_addresses(r["tool"], r["command"]):
+                put(ip, r["created_at"])
+        c.executemany("UPDATE hosts SET port_scanned_at=? WHERE ip=?", [(at, ip) for ip, at in found.items()])
+    c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, '1')", (_PORT_SCANNED_MARK,))
+
+
 def init_db(recover=True):
     """Create / migrate the schema. `recover` marks scans left 'running' as interrupted (recover_interrupted): right
     for the process that runs the scans, at its start. A CLI run next to a live console on the same database
@@ -721,6 +823,9 @@ def init_db(recover=True):
             c.execute(f"ALTER TABLE hosts ADD COLUMN {col} {decl}")
     if "full_sweep_at" not in hcols:  # last all-port (1-65,535) sweep that covered this host; a newcomer gets one
         c.execute("ALTER TABLE hosts ADD COLUMN full_sweep_at TEXT")
+    if "port_scanned_at" not in hcols:  # last port sweep / nmap check that covered this address; NULL = never scanned
+        c.execute("ALTER TABLE hosts ADD COLUMN port_scanned_at TEXT")
+        c.execute("DELETE FROM settings WHERE key=?", (_PORT_SCANNED_MARK,))
     if "attribution" not in hcols:  # discovery attribution review: one of OWNERSHIP
         c.execute("ALTER TABLE hosts ADD COLUMN attribution TEXT DEFAULT 'unverified'")
     if "whois" not in hcols:  # full RDAP/whois + BGP record per host, stored as JSON at identity time
@@ -766,6 +871,7 @@ def init_db(recover=True):
     for h in junk:
         c.execute("DELETE FROM subdomains WHERE host=?", (h,))
     _raise_bbot_limit(c)
+    _backfill_port_scanned(c)
     for k, v in DEFAULT_SETTINGS.items():
         c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?,?)", (k, v))
     if recover:

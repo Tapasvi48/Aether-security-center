@@ -626,11 +626,14 @@ _HOST_SORTS = {"ip": "h.ip_num", "risk": "h.risk", "asn": "h.asn", "org": "COALE
                "findings": "(SELECT COUNT(*) FROM vulns v WHERE v.ip=h.ip AND {vk})"}
 
 
+# the Assets page (live=all): live, or port-scanned with nothing open. An address only looked up in internet databases is
+# not an asset yet; the Domains page shows it.
+ASSET = "(h.up=1 OR h.port_scanned_at IS NOT NULL)"
 HAS_OPEN = "EXISTS (SELECT 1 FROM ports po WHERE po.ip=h.ip AND po.state='open')"
 
 
 def host_where(p):
-    w = Where("1=1" if p.get("live") == "all" else "h.up=1")   # live=all: also the assets no scan found a port on
+    w = Where(ASSET if p.get("live") == "all" else "h.up=1")   # live=all: also the assets no scan found a port on
     active = _multi(p, "active")
     if len(active) == 1 and active[0] in ("1", "0"):
         w.add("active", HAS_OPEN if active[0] == "1" else f"NOT {HAS_OPEN}")
@@ -750,7 +753,7 @@ def explore_hosts(request: Request):
     page, size = _page(p)
     total = db.one(f"SELECT COUNT(*) n FROM hosts h WHERE {s}", prm)["n"]
     ips = [r["ip"] for r in db.rows(f"SELECT h.ip FROM hosts h WHERE {s} ORDER BY {order} LIMIT ? OFFSET ?", prm + [size, (page - 1) * size])]
-    out = {"total": total, "total_all": db.one(f"SELECT COUNT(*) n FROM hosts{'' if p.get('live') == 'all' else ' WHERE up=1'}")["n"], "page": page, "size": size,
+    out = {"total": total, "total_all": db.one(f"SELECT COUNT(*) n FROM hosts h WHERE {ASSET if p.get('live') == 'all' else 'h.up=1'}")["n"], "page": page, "size": size,
            "rows": _host_rows(ips, vk), "query": [{"kind": k, "value": str(v)} for k, v in parse_search(p.get("q"))],
            "evidence_kind": vk}
     want = _want(p, HOST_FACETS)

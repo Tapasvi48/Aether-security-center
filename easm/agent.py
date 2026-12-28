@@ -340,7 +340,7 @@ def _collect(tid, sid, with_media=True):
     """Everything a local scan stored, shaped for the console: the measured inventory, the passive intelligence (RDAP /
     routing profile, reputation, whois), sub-domains, DNS, takeovers, e-mail identities, web screenshots and page
     snapshots, page mirror rows, engine failures and the command artifacts."""
-    scan = db.one("SELECT status, message FROM scans WHERE id=?", (sid,)) or {}
+    scan = db.one("SELECT status, message, started_at FROM scans WHERE id=?", (sid,)) or {}
     artifacts = db.rows("""SELECT ip, phase, tool, command, exit_code, duration_ms, bytes_out, truncated, timed_out,
                                   cancelled, output, created_at FROM scan_artifacts WHERE scan_id=? ORDER BY id LIMIT 3000""", (sid,))
     hosts = db.rows("""SELECT ip, hostname, os_guess, os_source, asn, asn_holder, netname, country, org, whois, cdn
@@ -371,6 +371,8 @@ def _collect(tid, sid, with_media=True):
         # 'claimed' rides along too: the console derives a port's state from its source, and dropping the passive
         # claims here made a remote scan store fewer ports than the same scan run locally.
         "ports": ports,
+        # addresses the port scan covered, the silent ones included (hosts holds the live ones only)
+        "port_scanned": db.rows("SELECT ip FROM hosts WHERE port_scanned_at>=? LIMIT 20000", (scan.get("started_at") or "9",)),
         "vulns": vulns,
         "web": web,
         "subdomains": db.rows("SELECT host, ips, source FROM subdomains WHERE target_id=?", (tid,)),
