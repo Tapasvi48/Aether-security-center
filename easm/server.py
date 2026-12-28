@@ -938,6 +938,8 @@ def target_assets(tid: int, request: Request):
     w = [sql]
     if str(p.get("up") or "1") != "all":
         w.append("h.up=1")
+    else:
+        w.append("(h.up=1 OR h.port_scanned_at IS NOT NULL)")   # an address no scan covered is no asset (ui_explorer.ASSET)
     if p.get("q"):
         q = f"%{str(p['q'])[:120]}%"
         w.append("(h.ip LIKE ? OR h.hostname LIKE ? OR h.asn LIKE ? OR h.asn_holder LIKE ? OR h.org LIKE ? OR h.os_guess LIKE ?)")
@@ -966,7 +968,7 @@ def target_assets(tid: int, request: Request):
                             (SELECT COUNT(*) FROM ports pp JOIN hosts h ON h.ip=pp.ip WHERE pp.state='open' AND {sql}) open_ports,
                             (SELECT COUNT(*) FROM vulns v JOIN hosts h ON h.ip=v.ip WHERE {vo} AND {sql}) vulns_open,
                             (SELECT COUNT(*) FROM vulns v JOIN hosts h ON h.ip=v.ip WHERE {vulnview.sql('all', 'v')} AND {sql}) vulns_open_all
-                     FROM hosts h WHERE {sql}""", db.seed_match_sql([t], "h")[1] * 4) or {}
+                     FROM hosts h WHERE (h.up=1 OR h.port_scanned_at IS NOT NULL) AND {sql}""", db.seed_match_sql([t], "h")[1] * 4) or {}
     kind, _d, size = db.parse_scope(t["value"])
     out["seed"] = {**t, "scope_kind": kind, "scope_size": size,
                    "first": str(ipaddress.ip_address(span[0])) if span else None,
