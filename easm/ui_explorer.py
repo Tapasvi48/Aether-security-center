@@ -546,6 +546,11 @@ def _host_facets(w, want, kind="active"):
         for r in db.rows(f"SELECT h.ip FROM hosts h WHERE {s}", prm):
             cnt[st.get(r["ip"], "unknown")] = cnt.get(st.get(r["ip"], "unknown"), 0) + 1
         out["nessus"] = [{"value": k, "label": _NESSUS_LABEL.get(k, k.replace("_", " ").capitalize()), "n": n} for k, n in sorted(cnt.items(), key=lambda x: -x[1])]
+    if "active" in want:
+        s, prm = hw("active")
+        r = db.one(f"SELECT COUNT(*) total, SUM({HAS_OPEN}) yes FROM hosts h WHERE {s}", prm)
+        yes = r["yes"] or 0
+        out["active"] = [{"value": "1", "label": "With active ports", "n": yes}, {"value": "0", "label": "No active ports", "n": (r["total"] or 0) - yes}]
     if "type" in want:
         s, prm = w.sql()
         out["type"] = [{"value": "ip", "label": "IP address", "n": db.one(f"SELECT COUNT(*) n FROM hosts h WHERE {s}", prm)["n"]}]
@@ -621,8 +626,17 @@ _HOST_SORTS = {"ip": "h.ip_num", "risk": "h.risk", "asn": "h.asn", "org": "COALE
                "findings": "(SELECT COUNT(*) FROM vulns v WHERE v.ip=h.ip AND {vk})"}
 
 
+# the Assets page (live=all): live, or port-scanned with nothing open. An address only looked up in internet databases is
+# not an asset yet; the Domains page shows it.
+ASSET = "(h.up=1 OR h.port_scanned_at IS NOT NULL)"
+HAS_OPEN = "EXISTS (SELECT 1 FROM ports po WHERE po.ip=h.ip AND po.state='open')"
+
+
 def host_where(p):
-    w = Where("h.up=1")
+    w = Where(ASSET if p.get("live") == "all" else "h.up=1")   # live=all: also the assets no scan found a port on
+    active = _multi(p, "active")
+    if len(active) == 1 and active[0] in ("1", "0"):
+        w.add("active", HAS_OPEN if active[0] == "1" else f"NOT {HAS_OPEN}")
     add_search(w, p.get("q"), "host")
     _host_filters(w, p, "host")
     _hosts_compat(w, p)
@@ -653,6 +667,12 @@ def _host_rows(ips, kind="active"):
     for r in db.rows(f"""SELECT ip, port, proto, service, risk, first_seen FROM ports WHERE ip IN ({qs}) AND state='open'
                         ORDER BY ip, port""", ips):
         ports.setdefault(r["ip"], []).append(r)
+    listed = {}   # ports a public database lists and no scan of ours confirmed
+    for r in db.rows(f"""SELECT ip, port, source, state FROM ports WHERE ip IN ({qs}) AND state IN ('claimed','closed','unverified')
+                        AND COALESCE(source,'')<>'' ORDER BY ip, port""", ips):
+        src = [x for x in str(r["source"]).replace(",", "+").split("+") if evidence.classify(x) == "passive"]
+        if src:
+            listed.setdefault(r["ip"], []).append({"port": r["port"], "source": src[0], "state": r["state"]})
     chg = {r["ip"]: r["at"] for r in db.rows(f"SELECT ip, MAX(at) at FROM changes WHERE ip IN ({qs}) GROUP BY ip", ips)}
     web = {r["ip"]: r["n"] for r in db.rows(f"SELECT ip, COUNT(*) n FROM web WHERE ip IN ({qs}) GROUP BY ip", ips)}
     labels = _seed_labels()
@@ -674,7 +694,7 @@ def _host_rows(ips, kind="active"):
                  kev=c.get("kev") or 0, critical_ports=sum(1 for x in pl if (x["risk"] or 0) >= 80),
                  new_ports_7d=sum(1 for x in pl if base and (x["first_seen"] or "") >= week_ago and x["first_seen"] > base), last_change_at=chg.get(ip),
                  web_services=web.get(ip, 0), seed=labels.get(h.get("target_id")),
-                 ports=[{k: x[k] for k in ("port", "proto", "service", "risk")} for x in pl])
+                 ports=[{k: x[k] for k in ("port", "proto", "service", "risk")} for x in pl], listed_ports=listed.get(ip, []))
         h["asset"] = ctx.get(ip)
         vt = intel.get(ip, {}).get("virustotal")
         h["vt"] = {k: vt.get(k) for k in ("malicious", "suspicious", "harmless", "undetected", "reputation", "fetched_at", "link")} if vt else None
@@ -725,13 +745,15 @@ def explore_hosts(request: Request):
     col = _HOST_SORTS.get(str(p.get("sort") or ""), "h.risk").replace("{vk}", vulnview.sql(vk, "v"))
     d = "ASC" if str(p.get("dir") or "").lower() == "asc" else "DESC"
     order = f"{col} {d}, h.ip_num ASC"
+    if p.get("live") == "all" and not p.get("sort"):
+        order = f"{HAS_OPEN} DESC, h.up DESC, {order}"   # assets with active ports first
     if p.get("format") == "csv":
         ips = [r["ip"] for r in db.rows(f"SELECT h.ip FROM hosts h WHERE {s} ORDER BY {order} LIMIT {CSV_MAX}", prm)]
         return _csv("hosts", _HOST_CSV, _csv_host_rows(ips, vk))
     page, size = _page(p)
     total = db.one(f"SELECT COUNT(*) n FROM hosts h WHERE {s}", prm)["n"]
     ips = [r["ip"] for r in db.rows(f"SELECT h.ip FROM hosts h WHERE {s} ORDER BY {order} LIMIT ? OFFSET ?", prm + [size, (page - 1) * size])]
-    out = {"total": total, "total_all": db.one("SELECT COUNT(*) n FROM hosts WHERE up=1")["n"], "page": page, "size": size,
+    out = {"total": total, "total_all": db.one(f"SELECT COUNT(*) n FROM hosts h WHERE {ASSET if p.get('live') == 'all' else 'h.up=1'}")["n"], "page": page, "size": size,
            "rows": _host_rows(ips, vk), "query": [{"kind": k, "value": str(v)} for k, v in parse_search(p.get("q"))],
            "evidence_kind": vk}
     want = _want(p, HOST_FACETS)

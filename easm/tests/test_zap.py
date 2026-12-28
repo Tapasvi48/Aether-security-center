@@ -324,10 +324,10 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(len(notes), 1)
         self.assertIn("ZAP spider could not reach http://10.0.0.5:80: Connect to https://10.0.0.5:443", notes[0]["text"])
 
-    def test_host_runs_at_most_two_services(self):
+    def test_host_runs_at_most_four_services(self):
         with mock.patch.object(enrich, "zap_probe", return_value=[]) as zp:
-            enrich._zap_host("10.0.0.5", [(80, "http"), (443, "https"), (8080, "http")])
-        self.assertEqual([c.args[1] for c in zp.call_args_list], [80, 443])
+            enrich._zap_host("10.0.0.5", [(80, "http"), (443, "https"), (8080, "http"), (8443, "https"), (9443, "https")])
+        self.assertEqual([c.args[1] for c in zp.call_args_list], [80, 443, 8080, 8443])
 
 
 class TargetTests(unittest.TestCase):

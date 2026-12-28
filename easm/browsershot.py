@@ -59,7 +59,8 @@ def _host_flags(url, allow_external, pin_ip=None):
     if not host:
         return []
     is_ip = bool(re.fullmatch(r"[0-9.:a-fA-F]+", host))
-    pin = f"MAP {host} {pin_ip}" if (pin_ip and not is_ip and re.fullmatch(r"[0-9.:a-fA-F]+", str(pin_ip))) else ""
+    to = f"[{pin_ip}]" if ":" in str(pin_ip) else pin_ip
+    pin = f"MAP {host} {to}" if (pin_ip and not is_ip and re.fullmatch(r"[0-9.:a-fA-F]+", str(pin_ip))) else ""
     if allow_external:
         return [f"--host-resolver-rules={pin}"] if pin else []
     # names other than the target resolve to nothing; IP literals are caught by the dead proxy below

@@ -509,6 +509,18 @@ def ingest(job, payload, cancelled=False):
             applied += 1
         except Exception as exc:  # noqa: BLE001 - one bad host must not lose the rest of the run
             errors.append(f"{ip}: {exc}")
+    if close_ports and (job.get("mode") or "full") in ("full", "fast"):
+        # silent addresses of a name or a single address are kept as assets that are not live, as in a local scan
+        swept = {str(x.get("ip") or "") for x in payload.get("port_scanned") or [] if isinstance(x, dict)} - passive_only
+        # a laptop's list can hold addresses of its other seeds: only this scan's own ones may become assets of this seed
+        kind, name = db.parse_scope(seed_value)[0], str(seed_value or "").strip().lower().rstrip(".")
+        chosen = {str(x) for x in payload.get("asset_ips") or []}
+        own = chosen or ({name} if kind == "ip" else set() if kind != "host" else {str(x) for x in payload.get("scope_ips") or []} | {
+            str(r.get("value") or "") for r in payload.get("dns_records") or []
+            if r.get("type") in ("A", "AAAA") and str(r.get("host") or "").lower().rstrip(".") == name})
+        with _INGEST_LOCK:
+            scanner.keep_silent_host(db.get_conn(), [(ip, tid, name if kind == "host" and not chosen else "") for ip in sorted(swept & own)], sid)
+            db.mark_port_scanned(db.get_conn(), swept)
     if not partial and recs:
         try:   # why each measured host belongs to the organisation, as a local scan's tail does
             from . import attribution
@@ -533,8 +545,12 @@ def ingest(job, payload, cancelled=False):
                 ip for ip, r in recs.items()
                 if any(evidence.classify(x.get("source")) != "passive" for x in (r.get("ports") or []) + (r.get("web") or []))}
             # a sub-domain's address the worker did not sweep (the domain's own scan covers the apex only)
-            not_swept = scanner.name_only_addresses(tid, seed_value, payload.get("scope_ips") or ())
-            if not payload.get("scope_ips"):
+            scope_ips = {str(x) for x in (payload.get("scope_ips") or [])}
+            not_swept = scanner.name_only_addresses(tid, seed_value, scope_ips)
+            if scope_ips and db.parse_scope(seed_value)[0] == "host":
+                # and any other host filed under the domain that the worker did not cover, as in a local scan
+                not_swept |= set(live) - scope_ips
+            if not scope_ips:
                 not_swept -= {str(r.get("value") or "") for r in (payload.get("dns_records") or [])
                               if str(r.get("host") or "").lower().rstrip(".") == str(seed_value or "").lower().rstrip(".")
                               and r.get("type") == "A"}
@@ -611,10 +627,8 @@ def ingest(job, payload, cancelled=False):
                    str(a.get("output") or "")[-OUTPUT_TAIL:], a.get("created_at") or _iso()))
     c.commit()
 
-    total_up = db.one("SELECT COUNT(*) n FROM hosts WHERE last_scan_id=? AND up=1", (sid,))["n"]
-    total_ports = db.one("SELECT COUNT(*) n FROM ports WHERE last_scan_id=? AND state='open'", (sid,))["n"]
-    from . import vulnview   # active findings of this scan (open, measured or confirmed / likely); all beside it
-    vt_scan = vulnview.totals("v.last_scan_id=?", (sid,))
+    # active findings of this scan (open, measured or confirmed / likely); all beside it
+    total_up, total_ports, vt_scan = scanner.scan_counts(sid, passive_only)
     total_vulns = vt_scan["active"]
     total_changes = db.one("SELECT COUNT(*) n FROM changes WHERE scan_id=?", (sid,))["n"]
     state = "cancelled" if cancelled else ("error" if scan_status == "error" else "ok")
@@ -628,6 +642,8 @@ def ingest(job, payload, cancelled=False):
         base = "Cancelled · " + summary
     elif state == "error":
         base = extra or "The scanner reported an error"
+    elif extra and not host_rows and any(f.get("engine") == "discovery" for f in payload.get("engine_failures") or []):
+        base = extra   # the seed's name had no address to scan: no "Baseline captured" for a scan of nothing
     else:
         # The worker builds its note from the same diff wording, so its leading summary is ours: say it once.
         if extra.startswith(summary + " ·"):

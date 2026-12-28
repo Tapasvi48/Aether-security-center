@@ -51,6 +51,8 @@ def _in(names):
 STAGE_SQL = f"""CASE
   WHEN lower(tool)='nmap' AND instr(' '||COALESCE(command,'')||' ', ' -sn ')>0 THEN 'hosts'
   WHEN lower(tool)='nmap' AND instr(' '||COALESCE(command,'')||' ', ' -sU ')>0 THEN 'udp'
+  WHEN lower(tool)='nmap' AND instr(' '||COALESCE(command,'')||' ', ' -sV ')=0
+       AND instr(' '||COALESCE(command,'')||' ', ' -p- ')>0 THEN 'ports'
   WHEN lower(tool)='nmap' THEN 'verify'
   WHEN lower(tool) IN ('masscan','naabu') THEN 'ports'
   WHEN lower(tool) IN {_in(_SHOTS)} OR (lower(tool)='httpx' AND instr(' '||COALESCE(command,'')||' ', ' -ss ')>0) THEN 'shots'

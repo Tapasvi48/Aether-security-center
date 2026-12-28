@@ -35,7 +35,7 @@ FACET_MAX = 250
 NONE, PRIVATE = "none", "private"      # facet values of a cell without a value / of a private address
 OWNER_LABEL = {"owned": "Owned", "third-party": "Third-party", "customer": "Customer", "out-of-scope": "Out of scope",
                "unverified": "Unverified"}
-SCANNED = {"open": "Open ports found", "silent": "No open ports", "no": "Not scanned"}
+SCANNED = {"open": "Open ports found", "silent": "No open ports", "no": "Not port-scanned"}
 DAYS = (1, 7, 30, 90)
 FACETS = ("name", "type", "resolves", "ip", "asn", "netname", "org", "country", "tag", "ownership", "source", "target",
           "scanned", "first_days", "seen_days")
@@ -348,23 +348,9 @@ def silent_addresses():
     """Addresses a finished port scan covered without finding an open port: they are not live assets, so the Assets table
     leaves them out. [{ip, name, target_id, seed, at, claimed: [ports], sources, note}]"""
     from . import scanner   # late: scanner starts the owner look-ups of this module
-    whole, single = {}, {}   # seed id -> last finished whole-seed port scan; (seed, ip) -> last finished scan of the address
-    every = None
-    for s in db.rows("""SELECT target_id, target_ids, asset_ips, finished_at FROM scans
-                        WHERE status='ok' AND kind IN ('full','fast') AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 3000"""):
-        ips = _list(s["asset_ips"])
-        if ips:
-            for ip in ips:
-                single.setdefault(str(ip), (s["finished_at"], s["target_id"]))
-        elif _list(s["target_ids"]) or s["target_id"]:
-            for t in _list(s["target_ids"]) or [s["target_id"]]:
-                whole.setdefault(t, s["finished_at"])
-        else:
-            every = every or s["finished_at"]
-    if not whole and not single and not every:
-        return []
+    finished, single = db.finished_port_scans(3000)
     live, down = set(), {}
-    for h in db.rows("SELECT ip, up, target_id, hostname FROM hosts"):
+    for h in db.rows("SELECT ip, up, target_id, hostname, port_scanned_at FROM hosts"):
         if h["up"]:
             live.add(h["ip"])
         else:
@@ -373,11 +359,11 @@ def silent_addresses():
     out = {}
 
     def at_of(tid):
-        t = seeds.get(tid)
-        got = [x for x in (whole.get(tid), every if t and every and (t["created_at"] or "") < every else None) if x]
-        return max(got) if got else None
+        return finished(seeds.get(tid))
 
     def put(ip, tid, name, at):
+        if ip in down:   # a stored address says itself whether a port scan covered it
+            at = down[ip]["port_scanned_at"]
         if at and ip not in live and ip not in out and not guard.excluded(ip):
             t = seeds.get(tid) or {}
             out[ip] = {"ip": ip, "name": name or "", "target_id": tid, "seed": t.get("label") or t.get("value") or "", "at": at}
@@ -387,13 +373,16 @@ def silent_addresses():
     for tid, t in seeds.items():
         if t["kind"] in ("domain", "host"):
             for ip in dns.get((tid, _name(t["value"])), []):
-                if ":" not in ip:   # the scanner measures IPv4
+                # IPv6 counts only when a scan stored the address; an address the name got after the last scan was not covered
+                if ":" not in ip and (ip in down or not db.one(
+                        "SELECT 1 FROM dns_records WHERE target_id=? AND host=? AND value=? AND first_seen>?",
+                        (tid, _name(t["value"]), ip, at_of(tid) or ""))):
                     put(ip, tid, _name(t["value"]), at_of(tid))
         elif t["kind"] == "ip":
             put(str(t["value"]).strip(), tid, "", at_of(tid))
     for ip, h in down.items():
-        put(ip, h["target_id"], h["hostname"], (single.get(ip) or (None,))[0] or at_of(h["target_id"]))
-    left = [ip for ip in single if ip not in live and ip not in out]
+        put(ip, h["target_id"], h["hostname"], h["port_scanned_at"])
+    left = [ip for ip in single if ip not in live and ip not in out and ":" not in ip]
     named = {}
     if left:
         want = set(left)
@@ -421,17 +410,18 @@ def silent_addresses():
     return sorted(out.values(), key=lambda x: (not x["claimed"], x["name"] or "~", x["ip"]))
 
 
+def keep_silent():
+    """Addresses scanned before the scanner stored silent ones itself: give each a record, so Assets lists it."""
+    from . import scanner
+    have = {r["ip"] for r in db.rows("SELECT ip FROM hosts")}
+    c = db.get_conn()
+    return sum(scanner.keep_silent_host(c, [(x["ip"], x["target_id"], x["name"])], at=x["at"])
+               for x in silent_addresses() if x["ip"] not in have)
+
+
 def _source_label(s):
     s = str(s).strip().lower()
     return {"internetdb": "Shodan", "shodan": "Shodan", "censys": "Censys", "netlas": "Netlas", "fofa": "FOFA"}.get(s, s or "A public database")
-
-
-def _list(v):
-    try:
-        x = json.loads(v or "[]")
-    except (ValueError, TypeError):
-        return []
-    return x if isinstance(x, list) else []
 
 
 @router.get("/api/easm/domains/silent")

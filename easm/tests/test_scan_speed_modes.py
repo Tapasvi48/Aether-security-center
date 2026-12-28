@@ -20,9 +20,9 @@ class NmapModes(unittest.TestCase):
         # 20 s killed slow vulnerability scripts before they printed (owner: "nmap finds no vulnerabilities now")
         self.assertEqual(c[c.index("--script-timeout") + 1], "30s")
 
-    def test_standard_is_light_with_one_os_try(self):
+    def test_standard_has_medium_probes_and_one_os_try(self):
         c = self.cmd("standard")
-        self.assertIn("--version-light", c)
+        self.assertEqual(c[c.index("--version-intensity") + 1], "5")
         self.assertEqual(c[c.index("--max-os-tries") + 1], "1")
         self.assertEqual(c[c.index("--script-timeout") + 1], "45s")
 

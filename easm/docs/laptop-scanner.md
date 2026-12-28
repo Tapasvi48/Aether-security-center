@@ -208,7 +208,7 @@ the engine is recorded as "no answer" so it closes nothing, and the scan goes on
 | `nuclei_net_timeout` | 120 s per host | 480 s |
 | `nuclei_parallel` | 4 nuclei runs at once | one per deep worker (6-10) |
 | `nuclei_crawled_urls` | 0: base URL of each web service | base URL + up to 25 crawled pages |
-| `testssl_timeout` | 90 s, plus 5 s per connect / openssl call | 45 s with no per-call limit (hung on an intercepted port) |
+| `testssl_timeout` | 300 s, plus 5 s per connect / openssl call | 45 s with no per-call limit (hung on an intercepted port) |
 | `katana_timeout` | 90 s (katana stops itself and keeps its URLs) | 180 s (killed, URLs lost) |
 | `udp_host_timeout` | 180 s | 420 s |
 

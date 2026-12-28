@@ -128,6 +128,7 @@ def _startup():
         return
     db.init_db()
     threading.Thread(target=identities_mod.backfill, daemon=True, name="identity-backfill").start()
+    threading.Thread(target=ui_domains.keep_silent, daemon=True, name="silent-assets").start()
     policy.ensure_default_profile()   # first run: the one saved profile ("Custom") the profile builder starts from
     auth.bootstrap()     # first run: create the admin (EASM_ADMIN_USER / EASM_ADMIN_PASSWORD or a one-time password)
     auth.prune_audit()
@@ -853,7 +854,7 @@ def _target_rows(where="", params=(), request=None):
     vk = vulnview.kind(dict(request.query_params) if request is not None else {})
     rows = db.rows(f"""{_seed_spans_cte()}
                       SELECT t.*, (SELECT COUNT(DISTINCT h.ip) FROM hosts h WHERE h.up=1 AND {match}) hosts_up,
-                      (SELECT COUNT(DISTINCT h.ip) FROM hosts h WHERE {match}) assets,
+                      (SELECT COUNT(DISTINCT h.ip) FROM hosts h WHERE (h.up=1 OR h.port_scanned_at IS NOT NULL) AND {match}) assets,
                       (SELECT GROUP_CONCAT(DISTINCT h.asn) FROM hosts h WHERE h.asn IS NOT NULL AND h.asn!='' AND {match}) asns,
                       (SELECT COUNT(*) FROM ports p JOIN hosts h ON h.ip=p.ip WHERE p.state='open' AND {match}) open_ports,
                       (SELECT COUNT(*) FROM vulns v JOIN hosts h ON h.ip=v.ip WHERE {vulnview.sql(vk, 'v')} AND {match}) vulns_open,
@@ -937,6 +938,8 @@ def target_assets(tid: int, request: Request):
     w = [sql]
     if str(p.get("up") or "1") != "all":
         w.append("h.up=1")
+    else:
+        w.append("(h.up=1 OR h.port_scanned_at IS NOT NULL)")   # an address no scan covered is no asset (ui_explorer.ASSET)
     if p.get("q"):
         q = f"%{str(p['q'])[:120]}%"
         w.append("(h.ip LIKE ? OR h.hostname LIKE ? OR h.asn LIKE ? OR h.asn_holder LIKE ? OR h.org LIKE ? OR h.os_guess LIKE ?)")
@@ -965,7 +968,7 @@ def target_assets(tid: int, request: Request):
                             (SELECT COUNT(*) FROM ports pp JOIN hosts h ON h.ip=pp.ip WHERE pp.state='open' AND {sql}) open_ports,
                             (SELECT COUNT(*) FROM vulns v JOIN hosts h ON h.ip=v.ip WHERE {vo} AND {sql}) vulns_open,
                             (SELECT COUNT(*) FROM vulns v JOIN hosts h ON h.ip=v.ip WHERE {vulnview.sql('all', 'v')} AND {sql}) vulns_open_all
-                     FROM hosts h WHERE {sql}""", db.seed_match_sql([t], "h")[1] * 4) or {}
+                     FROM hosts h WHERE (h.up=1 OR h.port_scanned_at IS NOT NULL) AND {sql}""", db.seed_match_sql([t], "h")[1] * 4) or {}
     kind, _d, size = db.parse_scope(t["value"])
     out["seed"] = {**t, "scope_kind": kind, "scope_size": size,
                    "first": str(ipaddress.ip_address(span[0])) if span else None,
@@ -3928,7 +3931,7 @@ def page_shots(request: Request):
         home = pages.get((ip_, port_, "/"))
         if home is None:
             scheme = wr.get("scheme") or "http"
-            pages[(ip_, port_, "/")] = {"ip": ip_, "port": port_, "path": "/", "url": f"{scheme}://{ip_}:{port_}/", "scheme": scheme,
+            pages[(ip_, port_, "/")] = {"ip": ip_, "port": port_, "path": "/", "url": f"{scheme}://{enrich.url_host(ip_)}:{port_}/", "scheme": scheme,
                                         "host": ip_, "title": wr.get("title") or "", "status": wr.get("status"),
                                         "file": wr["screenshot"], "html_url": None, "size": None, "content_type": None,
                                         "first_seen": wr.get("first_seen"), "last_seen": wr.get("last_seen"),
@@ -5300,10 +5303,9 @@ app.include_router(opsapi.router)
 _NUM_SETTINGS.update(opsapi.NUM_SETTINGS)
 _NUM_SETTINGS.update(priority.NUM_SETTINGS)
 # Numbers the scan code reads with int() / float() and passes to a tool. Stored unchecked, "abc" ended every scan at
-# that step (ident_host_timeout, identity_wait), the nuclei template refresh (nuclei_template_days), and an intensity of
+# that step (identity_wait), the nuclei template refresh (nuclei_template_days), and an intensity of
 # 12 made nmap refuse to start (it takes 0-9).
 _NUM_SETTINGS.update({
-    "ident_host_timeout": (10, 7200), "ident_max_ports": (0, 1000), "ident_version_intensity": (0, 9),
     "identity_wait": (0, 3600), "nuclei_template_days": (1, 365), "outside_connect_timeout": (1, 120),
     "outside_backoff_seconds": (0, 86400), "assetfinder_timeout": (1, 3600), "curl_timeout": (1, 600),
     "dig_timeout": (1, 3600), "gau_timeout": (1, 3600), "nikto_timeout": (5, 3600), "openssl_timeout": (1, 600),

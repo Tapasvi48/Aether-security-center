@@ -90,8 +90,6 @@ class Commands(unittest.TestCase):
         for cmd in (scanner._nmap_detail_cmd("198.51.100.1", [80], "standard", s), scanner._nmap_udp_cmd("198.51.100.1", s)[0]):
             self.assertEqual(cmd[cmd.index("--max-rate") + 1], "50")
             self.assertEqual(cmd[cmd.index("--min-rate") + 1], "50")   # never above --max-rate (nmap refuses)
-        ident = scanner._nmap_ident_cmd("198.51.100.1", [5060], s)
-        self.assertEqual(ident[ident.index("--max-rate") + 1], "50")
         low = scanner._nmap_detail_cmd("198.51.100.1", [80], "standard", dict(s, rate_limit="20"))
         self.assertEqual(low[low.index("--min-rate") + 1], "20")
 
@@ -266,9 +264,10 @@ class SeedAssets(Base):
         self.dom = add("example.com", "host")
         for ip, tid, name, up in (("198.51.100.1", self.net, "", 1), ("198.51.100.7", self.other, "www.example.com", 1),
                                   ("198.51.100.63", self.other, "", 1), ("198.51.100.64", self.net, "", 1),
-                                  ("198.51.100.20", self.net, "", 0)):
-            self.c.execute("INSERT INTO hosts(ip, ip_num, target_id, up, hostname, first_seen, last_seen) VALUES (?,?,?,?,?,?,?)",
-                           (ip, db.ip_to_num(ip), tid, up, name, db.iso(), db.iso()))
+                                  ("198.51.100.20", self.net, "", 0), ("198.51.100.21", self.net, "", 0)):
+            # .20 was scanned and is offline; .21 was only looked up in a public database: no asset
+            self.c.execute("INSERT INTO hosts(ip, ip_num, target_id, up, hostname, first_seen, last_seen, port_scanned_at) VALUES (?,?,?,?,?,?,?,?)",
+                           (ip, db.ip_to_num(ip), tid, up, name, db.iso(), db.iso(), None if ip.endswith(".21") else db.iso()))
         self.c.execute("INSERT INTO ports(ip, port, proto, state, service, first_seen, last_seen) VALUES ('198.51.100.7',443,'tcp','open','https',?,?)",
                        (db.iso(), db.iso()))
         self.c.execute("INSERT INTO vulns(ip, port, vuln_id, name, severity, source, status, first_seen, last_seen) "
@@ -321,7 +320,7 @@ class SeedAssets(Base):
         ui_explorer._host_filters(w, {"target": str(self.net)}, "host")
         sql, prm = w.sql()
         n = self.c.execute(f"SELECT COUNT(*) FROM hosts h WHERE {sql}", prm).fetchone()[0]
-        self.assertEqual(n, 5)   # the explorer's seed filter (#qips?target=) counts down hosts too: its own up filter
+        self.assertEqual(n, 6)   # the seed filter alone (#qips?target=) counts every stored host: the up filter is separate
 
     def test_iter_scope_yields_every_address(self):
         self.assertEqual(len(list(db.iter_scope("198.51.100.0/26"))), 64)

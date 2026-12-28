@@ -696,6 +696,8 @@ function fmtDur(sec) {
   const h = Math.floor(m / 60); return `${h}h ${m % 60}m`;
 }
 const PHASES = [["passive", "Passive intel"], ["fast", "Port discovery"], ["active", "Service scan"], ["nuclei", "Vuln templates"], ["web & tls", "Web & TLS"], ["identity", "ASN / whois"], ["diffing", "Baseline diff"]];
+/* an IPv6 address goes in brackets inside a URL */
+function urlHost(ip) { const h = String(ip == null ? "" : ip); return h.includes(":") && h[0] !== "[" ? `[${h}]` : h; }
 function scanPhaseIndex(phase) { const p = (phase || "").toLowerCase(); let idx = 0; PHASES.forEach(([k], i) => { if (p.includes(k)) idx = i; }); return idx; }
 const portRow = (p) => `<a href="#" data-host="${esc(p.ip)}" class="flex items-center gap-2.5 px-3 py-1.5 hover:bg-surface2 rounded-lg transition-colors"><span class="shrink-0">${riskDot(p.risk)}</span><span class="font-mono text-[12px] text-fg2 w-28 truncate">${esc(p.ip)}</span><span class="font-semibold text-[12px] tnum w-16">${p.port}/${esc(p.proto)}</span><span class="text-[12px] text-muted truncate">${esc(p.service || "")} ${esc(p.product || "")}</span></a>`;
 const vulnLiveRow = (x) => `<a href="#" data-host="${esc(x.ip)}" class="flex items-center gap-2.5 px-3 py-1.5 hover:bg-surface2 rounded-lg transition-colors">${badge(x.severity)}${x.kev ? kev() : ""}<span class="text-[12px] truncate flex-1">${esc(x.name || x.vuln_id)}</span><span class="font-mono text-[11px] text-muted w-24 truncate">${esc(x.ip)}</span></a>`;
@@ -1068,7 +1070,7 @@ async function openHost(ip) {
       } else if (t === "web") {
         body.innerHTML = h.web.length ? `<div class="space-y-4 anim">${h.web.map((w) => { const tls = jparse(w.tls, null), mh = jparse(w.missing_headers, []) || []; return `<div class="card p-5"><div class="flex gap-4">
             ${w.screenshot ? shotThumb(ip, w) : `<div class="w-40 h-28 shrink-0 rounded-xl border border-border bg-surface2 grid place-items-center text-muted">${ph("image", "text-[22px]")}</div>`}
-            <div class="min-w-0 flex-1"><div class="flex items-center flex-wrap gap-2 text-[14px]"><a href="${esc(w.scheme)}://${esc(ip)}:${w.port}" target="_blank" rel="noopener" class="font-mono hover:text-accent">${esc(w.scheme)}://${esc(ip)}:${w.port}</a>
+            <div class="min-w-0 flex-1"><div class="flex items-center flex-wrap gap-2 text-[14px]"><a href="${esc(w.scheme)}://${esc(urlHost(ip))}:${w.port}" target="_blank" rel="noopener" class="font-mono hover:text-accent">${esc(w.scheme)}://${esc(urlHost(ip))}:${w.port}</a>
               <span class="${w.status < 400 ? "text-good" : "text-warn"} tnum">${w.status || ""}</span><span class="text-muted truncate">${esc(w.title || "")}</span></div>
               <div class="flex items-center flex-wrap gap-1.5 mt-2">${w.login_form ? `<span class="inline-flex items-center gap-1 rounded-full border border-warn/30 bg-warn/5 px-2 py-0.5 text-[11px] text-warn">${ph("lock-key", "text-[12px]")}Login form</span>` : ""}${w.favicon_hash != null ? `<span class="inline-flex items-center rounded-full border border-border px-2 py-0.5 text-[11px] font-mono text-fg2" title="Favicon hash (Shodan-compatible)">favicon ${esc(String(w.favicon_hash))}</span>` : ""}${w.snapshot_path ? `<a href="/api/easm/web/snapshot?ip=${encodeURIComponent(ip)}&port=${w.port}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-accent hover:underline">${ph("file-code", "text-[12px]")}View HTML snapshot</a>` : ""}${w.tls_grade ? gradePill(w.tls_grade) : ""}${w.waf ? chip(w.waf, "text-info") : ""}${w.cdn && w.cdn !== w.waf ? chip(w.cdn) : ""}${(jparse(w.tech, []) || []).map((x) => techChip(x)).join("")}</div>
               <div class="flex flex-wrap items-center gap-1.5 mt-2 text-[11.5px] text-muted">${srcCell(w, "max-w-[320px]")}</div>
@@ -1185,7 +1187,7 @@ function certHtml(t) {
 function shotThumb(ip, w, big) {
   if (!w.screenshot) return "";
   const u = "/shots/" + encodeURIComponent(w.screenshot);
-  return `<a href="${u}" target="_blank" rel="noopener" class="block rounded-lg overflow-hidden border border-border bg-black/30 ${big ? "" : "w-28 shrink-0"}" title="Open full screenshot"><img src="${u}" alt="Screenshot of ${esc(w.scheme)}://${esc(ip)}:${w.port}" loading="lazy" class="w-full ${big ? "max-h-[260px]" : "h-20"} object-cover object-top"/></a>`;
+  return `<a href="${u}" target="_blank" rel="noopener" class="block rounded-lg overflow-hidden border border-border bg-black/30 ${big ? "" : "w-28 shrink-0"}" title="Open full screenshot"><img src="${u}" alt="Screenshot of ${esc(w.scheme)}://${esc(urlHost(ip))}:${w.port}" loading="lazy" class="w-full ${big ? "max-h-[260px]" : "h-20"} object-cover object-top"/></a>`;
 }
 
 /* ---------- event detail drawer: the asset diff behind an event, plus closure remarks ---------- */
@@ -1329,7 +1331,7 @@ async function openEvent(eid, tab) {
       ${evProp("Remediation", evTxt(v.remediation))}</div></div>`);
     if (w) bits.push(`<div class="mt-4"><div class="text-[14px] font-semibold text-[#17181c] mb-1.5">Web service on this port</div><div class="r7card p-4 flex gap-4">
       ${w.screenshot ? shotThumb(as.ip, w) : ""}
-      <div class="min-w-0 flex-1"><a href="${esc(w.scheme)}://${esc(as.ip)}:${w.port}" target="_blank" rel="noopener" class="font-mono text-[13px] text-[#2f6bed] hover:underline">${esc(w.scheme)}://${esc(as.ip)}:${w.port}</a>
+      <div class="min-w-0 flex-1"><a href="${esc(w.scheme)}://${esc(urlHost(as.ip))}:${w.port}" target="_blank" rel="noopener" class="font-mono text-[13px] text-[#2f6bed] hover:underline">${esc(w.scheme)}://${esc(urlHost(as.ip))}:${w.port}</a>
         <div class="text-[12.5px] text-[#6b7280] mt-1 truncate">${esc(w.title || "")} ${w.server ? "· " + esc(w.server) : ""}</div>
         <div class="mt-1.5 flex flex-wrap gap-1">${(jparse(w.tech, []) || []).map((x) => techChip(x)).join("")}${w.waf ? chip("WAF " + w.waf) : ""}</div></div></div></div>`);
     if (df.tls && Object.keys(df.tls).length) bits.push(`<div class="mt-4">${certHtml(df.tls)}</div>`);
@@ -4532,6 +4534,7 @@ const VIEWS = {
       <div class="grid lg:grid-cols-2 gap-x-8 mt-4">
         <div>${toggleRow('os_detect_enabled', 'OS / device fingerprint', 'nmap -O on the live hosts during verification — identifies routers, firewalls and server OSes. Adds a little time per host.')}
           ${toggleRow('verify_major_ports', 'Always check the major ports', 'Verification also probes 22, 80, 443, 3389 and the other well-known service ports on every live host, so a missed packet in the sweep never hides them.')}
+          ${toggleRow('ipv6_scan_enabled', 'IPv6 addresses', 'Also scan the IPv6 addresses of domain seeds, and IPv6 seeds, with nmap. Needs a scanner with an IPv6 connection; the scan notes say when it has none.')}
           ${toggleRow('mapcidr_enabled', 'Split large ranges', 'Ranges bigger than the discovery shard size are swept as parallel shards.')}
           ${toggleRow('artifacts_enabled', 'Scan artifacts', 'Record every command a scan runs — the exact arguments, exit code, duration and output — for the Scan Artifacts page. Off: nothing is recorded (already stored commands stay until they age out or are deleted).')}</div>
         <div>${selRow('deep_scan_engine', 'Deep vulnerability engine', [['openvas', 'OpenVAS / Greenbone'], ['nessus', 'Nessus'], ['nessus,openvas', 'Both'], ['off', 'Off']], 'Used when a policy runs a deep scan. Credentials are on Connectors.')}

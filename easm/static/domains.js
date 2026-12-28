@@ -36,7 +36,7 @@
     { id: "ownership", label: "Ownership", facet: "ownership", sort: "ownership", w: 13.5, cell: (r) => r.is_seed ? ownPill("owned") : `<button type="button" data-own title="Change ownership">${ownPill(r.ownership)}</button>` },
     { id: "source", label: "Found by", facet: "source", sort: "source", w: 13, off: true, cell: (r) => cut(r.sources.map((s) => SRC[s] || s).join(", ") || "—") },
     { id: "seed", label: "Seed", facet: "target", sort: "target", w: 13, off: true, cell: (r) => cut(r.seed || "No seed") },
-    { id: "scanned", label: "Scan result", facet: "scanned", sort: "scanned", w: 14, off: true, cell: (r) => cut(r.scanned === "open" ? plural(r.open_ports, "open port") : r.scanned === "silent" ? "No open ports" : "Not scanned", r.note) },
+    { id: "scanned", label: "Scan result", facet: "scanned", sort: "scanned", w: 14, off: true, cell: (r) => cut(r.scanned === "open" ? plural(r.open_ports, "open port") : r.scanned === "silent" ? "No open ports" : "Not port-scanned", r.note) },
     { id: "first", label: "First seen", facet: "first_days", sort: "first_seen", w: 10, off: true, cell: (r) => `<span class="whitespace-nowrap tnum">${dshort(r.first_seen)}</span>` },
     { id: "last", label: "Last seen", facet: "seen_days", sort: "last_seen", w: 12, cell: (r) => `<span class="whitespace-nowrap tnum" title="${esc(dform(r.last_seen))}">${dshort(r.last_seen)}</span>` },
   ];
@@ -113,7 +113,7 @@
     let r; try { r = await api(`/domains/detail?${EX.qs({ name })}`); } catch (e) { d.panel.querySelector("[data-sbody]").innerHTML = `<div class="text-[13px] text-muted py-6">${esc(e.message)}</div>`; return; }
     if (!d.panel.isConnected) return;
     const line = (l, v) => v ? `<div class="flex gap-3 text-[13px] py-0.5"><span class="w-28 shrink-0 text-muted">${l}</span><span class="min-w-0 break-words">${v}</span></div>` : "";
-    const addr = (a) => `<div class="rounded-xl border border-border p-3" data-prop="${esc([a.ip, a.asn, a.holder, a.netname, a.org].join(" ").toLowerCase())}"><div class="flex items-center gap-2 mb-1">${a.live ? dipLink(a.ip) : `<span class="font-mono text-[13.5px]">${esc(a.ip)}</span>`}<span class="ml-auto text-[12px] text-muted">${a.live ? plural(a.open_ports, "open port") : a.note ? "No open ports" : "Not scanned"}</span></div>
+    const addr = (a) => `<div class="rounded-xl border border-border p-3" data-prop="${esc([a.ip, a.asn, a.holder, a.netname, a.org].join(" ").toLowerCase())}"><div class="flex items-center gap-2 mb-1">${a.live ? dipLink(a.ip) : `<span class="font-mono text-[13.5px]">${esc(a.ip)}</span>`}<span class="ml-auto text-[12px] text-muted">${a.live ? plural(a.open_ports, "open port") : a.note ? "No open ports" : "Not port-scanned"}</span></div>
       ${!a.public ? `<div class="text-[13px] text-muted">Private address. It has no public owner and is never looked up.</div>` : a.asn || a.org || a.netname ? line("ASN", esc([a.asn, a.holder].filter(Boolean).join(" · "))) + line("Network name", esc(a.netname)) + line("Range", `<span class="font-mono text-[12.5px]">${esc(a.range)}</span>`.replace(/<span[^>]*><\/span>/, "")) + line("Organisation", esc(a.org)) + line("Country", esc(a.country)) + line("Registry", esc(a.registry)) : `<div class="text-[13px] text-muted">${a.error ? "The owner look-up got no answer. It is tried again later." : "Owner not known yet. Use Look up owners on the Domains page."}</div>`}
       ${line("CDN", esc(a.cdn))}${a.note ? `<div class="mt-1.5 text-[12.5px] text-fg2">${esc(a.note)}</div>` : ""}</div>`;
     const h = (t) => `<div class="mt-5 mb-2 text-[14px] font-semibold text-fg">${t}</div>`;
@@ -230,26 +230,6 @@
       TU.columns(e.currentTarget, { items: COLS.map((c) => ({ id: c.id, label: c.label, on: S.cols[c.id], locked: c.lock })), onToggle: (id, on) => { S.cols[id] = on; redo(); }, onAll: () => { COLS.forEach((c) => { S.cols[c.id] = true; }); redo(); } }); };
     head(); own(); await load();
   }
-
-  /* ---------------------------------------------------------------- Assets page: scanned, but no open port */
-  window.silentLine = async (slot) => {
-    if (!slot) return;
-    let d; try { d = await api("/domains/silent"); } catch (_e) { return; }
-    if (!d.total || !slot.isConnected) return;
-    const who = d.rows.slice(0, 2).map((r) => r.name ? `${r.name} (${r.ip})` : r.ip).join(", ");
-    slot.className = "text-[13px] text-fg2";
-    slot.innerHTML = `${plural(d.total, "scanned address", "scanned addresses")} showed no open ports: ${esc(who)}${d.total > 2 ? ` and ${fmt(d.total - 2)} more` : ""}. <a href="#assets?status=no-open-ports" class="text-accent hover:underline">Show</a>`;
-  };
-  window.silentAssets = async (v) => {
-    v.innerHTML = `<div class="space-y-4 anim"><div class="flex flex-wrap items-center gap-3"><span class="tu-btn on">Status: No open ports<a href="#assets" class="rm" aria-label="Remove filter">${ph("x", "text-[11px]")}</a></span><span id="si-n" class="text-[13px] text-muted"></span></div>
-      <div class="text-[13px] text-fg2">These addresses were scanned and showed no open port, so they are not counted as live assets.</div>
-      <div class="card overflow-auto"><table class="text-[13px] w-full"><thead><tr class="text-left text-fg2 bg-surface2"><th class="pl-5 pr-2 py-2.5">Address</th><th class="px-2 py-2.5">Name</th><th class="px-2 py-2.5">Seed</th><th class="px-2 py-2.5">What the scan saw</th><th class="px-2 py-2.5">Scanned</th></tr></thead><tbody id="si-b"></tbody></table></div></div>`;
-    let d; try { d = await api("/domains/silent"); } catch (e) { $("#si-b", v).innerHTML = emptyRow(5, e.message); return; }
-    if (viewStale(v)) return;
-    $("#si-n", v).textContent = plural(d.total, "address", "addresses");
-    $("#si-b", v).innerHTML = d.rows.map((r) => `<tr class="border-t border-border/50 align-top"><td class="pl-5 pr-2 py-2.5 font-mono whitespace-nowrap">${esc(r.ip)}</td><td class="px-2 py-2.5">${r.name ? `<button type="button" data-name="${esc(r.name)}" class="text-left hover:text-accent">${esc(r.name)}</button>` : quiet("—")}</td><td class="px-2 py-2.5">${esc(r.seed || "—")}</td><td class="px-2 py-2.5">${esc(r.note)}</td><td class="px-2 py-2.5 whitespace-nowrap">${dshort(r.at)}</td></tr>`).join("") || emptyRow(5, "Every scanned address showed at least one open port.");
-    v.querySelectorAll("[data-name]").forEach((b) => b.onclick = () => openName(b.dataset.name));
-  };
 
   VIEWS.domains = domains;
   // a deep link painted before this file (and explorer.js, whose helpers it uses) had loaded: draw it again

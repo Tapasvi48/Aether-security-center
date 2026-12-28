@@ -353,7 +353,10 @@ def dnsmasq_conf(upstreams, s=None):
     """dnsmasq configuration: listen on 127.0.0.1, forward to the container's own upstream resolvers, and answer
     0.0.0.0 / :: for every blocked domain and all its sub-domains."""
     lines = ["# written by easm/egress.py - see that file", "no-resolv", "listen-address=127.0.0.1", "bind-interfaces",
-             "port=53", "cache-size=2000", "domain-needed"]
+             "port=53", "cache-size=10000", "domain-needed",
+             # a scan asks thousands of names while BBOT asks its own: beyond the default of 150 open questions dnsmasq
+             # drops the next ones, which dig / dnsx report as timeouts
+             "dns-forward-max=1000"]
     for u in upstreams:
         u = u.strip()
         if u and u not in ("127.0.0.1", "::1"):
