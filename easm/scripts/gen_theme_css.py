@@ -238,7 +238,7 @@ def class_rule(variants: str, util: str, value: str, alpha: str | None, importan
 
 def build() -> str:
     """Return the generated stylesheet text (no file is written)."""
-    files = sorted(p for p in STATIC.rglob("*") if p.suffix in (".js", ".html") and p.is_file())
+    files = sorted(p for p in STATIC.rglob("*") if p.suffix in (".js", ".html") and p.is_file() and "vendor" not in p.parts)   # not the bundled libraries
     text = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in files)
 
     rules: dict[tuple[str, str, bool], list[tuple[int, str]]] = defaultdict(list)  # (prop, value, important) -> [(order, selector)]
