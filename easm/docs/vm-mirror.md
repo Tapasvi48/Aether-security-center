@@ -163,8 +163,12 @@ docker exec aether-easm python -m easm.mirror --status      # source, counts, la
 ```
 In the browser (from the laptop, over the VPN): `http://<vm vpn ip>:8770`, sign in with the VM's admin, the banner
 says **Mirror of &lt;laptop&gt; · last updated …**, and Assets / Findings show the laptop's numbers.
-The console's pages load their styles and icons from public CDNs **in the browser**, so open the VM console from the
-laptop's browser (which has internet), not from a browser on the VM.
+The pages load nothing from the internet: fonts, icons, styles and charts come from the VM itself, so any browser that
+reaches the VM will do.
+
+**What keeps the VM offline:** the mirror has no scheduler, starts no scan tool (not even to ask its version), refuses
+every change (`403 mirror_read_only`) and makes no outside lookup. `docker-compose.vm.yml` also gives the container no
+DNS server and, on Linux, no way out of its Docker network (Docker Desktop still lets direct addresses through); only the published port is reachable, from outside in.
 
 ## Notes
 

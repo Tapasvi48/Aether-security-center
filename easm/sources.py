@@ -234,8 +234,11 @@ def tool_status(force=False):
         if _TOOL_CACHE["data"] and time.time() - _TOOL_CACHE["at"] < (5 if force else 3600):
             return _TOOL_CACHE["data"]
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=12) as ex:
-            resolved = list(ex.map(_resolve, TOOLS))
+        if os.environ.get("EASM_ROLE", "").strip().lower() == "mirror":   # the VM mirror starts no tool, not even for its version
+            resolved = [(shutil.which(t["key"]), "") for t in TOOLS]
+        else:
+            with ThreadPoolExecutor(max_workers=12) as ex:
+                resolved = list(ex.map(_resolve, TOOLS))
         out = {}
         for t, (path, ver) in zip(TOOLS, resolved):
             out[t["key"]] = {"label": t["label"], "cat": t["cat"], "what": t["what"], "wired": t.get("wired", ""),

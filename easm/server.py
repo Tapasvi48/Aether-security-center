@@ -58,10 +58,10 @@ app.include_router(_explorer_router)
 # ------------------------------------------------------------------ security headers + optional API token
 _API_TOKEN = os.environ.get("EASM_API_TOKEN", "").strip()
 _CSP = ("default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdnjs.cloudflare.com https://unpkg.com; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com https://cdnjs.cloudflare.com; "
-        "font-src 'self' https://fonts.gstatic.com https://unpkg.com data:; "
-        "img-src 'self' data: blob: https:; connect-src 'self'; "
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "font-src 'self' data:; "
+        f"img-src 'self' data: blob:{'' if mirror.is_mirror() else ' https:'}; connect-src 'self'; "
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 
 
