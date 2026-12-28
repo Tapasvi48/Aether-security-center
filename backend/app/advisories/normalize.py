@@ -191,6 +191,29 @@ def states_exploitation(*texts) -> bool:
     return False
 
 
+def exploited_cves(cves, *texts) -> list[str]:
+    """The CVEs of `cves` that the texts say are exploited: the CVEs named in a sentence that
+    states exploitation; when such a sentence names none, the advisory's CVE if it has exactly
+    one. An advisory with several CVEs and an exploitation sentence naming none attributes it to
+    none of them - it cannot say which one is meant."""
+    listed = [c.upper() for c in (cves or []) if c]
+    named: list[str] = []
+    unnamed = False
+    for text in texts:
+        if not text:
+            continue
+        for sentence in re.split(r"(?<=[.;!?])\s+|\n+", str(text)):
+            if _EXPLOITED.search(sentence) and not _NOT_EXPLOITED.search(sentence):
+                found = [m.upper() for m in CVE_RE.findall(sentence)]
+                if found:
+                    named += [c for c in found if c in listed and c not in named]
+                else:
+                    unnamed = True
+    if named:
+        return named
+    return listed[:1] if unnamed and len(listed) == 1 else []
+
+
 # --- versions --------------------------------------------------------------------------------
 
 

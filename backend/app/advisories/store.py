@@ -46,6 +46,18 @@ class AdvisoryRecord:
     fix: str | None = None
     workaround: str | None = None
     exploited: bool = False
+    # The CVEs the advisory says are exploited. None: worked out in upsert (the one CVE of a
+    # single-CVE advisory, none of a multi-CVE one).
+    exploited_cves: list[str] | None = None
+
+
+def _exploited_cves(rec: "AdvisoryRecord", cves: list[str]) -> list[str]:
+    if not rec.exploited:
+        return []
+    if rec.exploited_cves is None:
+        return cves[:1] if len(cves) == 1 else []
+    wanted = {nz.valid_cve(c) for c in rec.exploited_cves}
+    return [c for c in cves if c in wanted]
 
 
 @dataclass
@@ -123,6 +135,7 @@ def upsert(db: Session, records: list[AdvisoryRecord]) -> UpsertResult:
             fix=nz.clean_text(rec.fix, 20000),
             workaround=nz.clean_text(rec.workaround, 20000),
             exploited=bool(rec.exploited),
+            exploited_cves=_exploited_cves(rec, cves),
             raw_hash=digest,
         )
         row = existing.get(key)
@@ -130,14 +143,18 @@ def upsert(db: Session, records: list[AdvisoryRecord]) -> UpsertResult:
             row = Advisory(id=uuid.uuid4(), source=key[0], source_id=key[1], fetched_at=now, **values)
             db.add(row)
             result.created.append(row.id)
-            if row.exploited:
-                result.newly_exploited_cves |= set(cves)
+            result.newly_exploited_cves |= set(row.exploited_cves or [])
             continue
+        # Before exploited_cves existed every CVE of an exploited advisory counted as exploited.
+        before = set((row.cves or []) if row.exploited_cves is None else row.exploited_cves) if row.exploited else set()
         if row.raw_hash == digest:
             result.unchanged += 1
+            if row.exploited_cves is None:  # a row from before the column: attribute it now
+                row.exploited_cves = values["exploited_cves"]
+                result.removed_exploited_cves.update(before - set(row.exploited_cves))
+                result.newly_exploited_cves.update(set(row.exploited_cves) - before)
             continue
-        before = set(row.cves or []) if row.exploited else set()
-        after = set(cves) if values["exploited"] else set()
+        after = set(values["exploited_cves"])
         result.newly_exploited_cves.update(after - before)
         result.removed_exploited_cves.update(before - after)
         for attr, value in values.items():

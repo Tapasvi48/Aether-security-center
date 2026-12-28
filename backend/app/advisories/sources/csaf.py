@@ -98,6 +98,7 @@ def parse_document(doc: dict, url: str | None = None, feed: str | None = None) -
     fixes: list[str] = []
     workarounds: list[str] = []
     exploited = False
+    exploited_list: list[str] = []
     per_product: dict[tuple, dict] = {}
 
     def bucket(pid: str) -> dict | None:
@@ -151,11 +152,17 @@ def parse_document(doc: dict, url: str | None = None, feed: str | None = None) -
             if isinstance(threat, dict) and threat.get("category") == "exploit_status" \
                     and nz.states_exploitation(threat.get("details")):
                 exploited = True
+                if cve and cve not in exploited_list:
+                    exploited_list.append(cve)
         if nz.states_exploitation(_note(vuln.get("notes"), "summary", "description", "general")):
             exploited = True
+            if cve and cve not in exploited_list:
+                exploited_list.append(cve)
     summary = _note(d.get("notes"), "summary", "description", "general")
     if nz.states_exploitation(summary):
         exploited = True
+        # The document's own summary: only the CVEs it names (or its one CVE) - see nz.exploited_cves.
+        exploited_list += [c for c in nz.exploited_cves(cves, summary) if c not in exploited_list]
     severity_text = (d.get("aggregate_severity") or {}).get("text") or nz.worst_severity(severities)
     link = url
     for ref in d.get("references") or []:
@@ -170,6 +177,7 @@ def parse_document(doc: dict, url: str | None = None, feed: str | None = None) -
         updated=nz.parse_dt(tracking.get("current_release_date")),
         url=link, cves=cves, products=list(per_product.values()),
         fix="\n".join(fixes[:20]) or None, workaround="\n".join(workarounds[:20]) or None, exploited=exploited,
+        exploited_cves=exploited_list,
     )
 
 

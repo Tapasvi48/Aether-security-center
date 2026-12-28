@@ -65,6 +65,7 @@ def parse_feed(content: bytes, feed: dict) -> list[AdvisoryRecord]:
                                 if w.lower() in f"{title} {body or ''}".lower()[:400]), None),
             published=when, updated=when, url=link, cves=nz.cves_in(title, body),
             exploited=nz.states_exploitation(title, body),
+            exploited_cves=nz.exploited_cves(nz.cves_in(title, body), title, body),
         ))
     return out
 

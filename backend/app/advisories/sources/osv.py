@@ -87,7 +87,7 @@ def parse_vuln(vuln: dict, product_map: list[dict] | None = None) -> AdvisoryRec
         cvss=_cvss_from(vuln), published=nz.parse_dt(vuln.get("published")), updated=nz.parse_dt(vuln.get("modified")),
         url=url, cves=cves, products=products, extra_keys=extra,
         fix="; ".join(f"{p['product']} {', '.join(p['fixed'])}" for p in products if p["fixed"]) or None,
-        exploited=nz.states_exploitation(text),
+        exploited=nz.states_exploitation(text), exploited_cves=nz.exploited_cves(cves, text),
     )
 
 

@@ -57,7 +57,7 @@ def parse_advisory(adv: dict, product_map: list[dict] | None = None) -> Advisory
         published=nz.parse_dt(adv.get("published_at")), updated=nz.parse_dt(adv.get("updated_at")),
         url=adv.get("html_url"), cves=cves, products=products, extra_keys=extra,
         fix="; ".join(f"{p['product']} {p['fixed'][0]}" for p in products if p["fixed"]) or None,
-        exploited=nz.states_exploitation(text),
+        exploited=nz.states_exploitation(text), exploited_cves=nz.exploited_cves(cves, text),
     )
 
 

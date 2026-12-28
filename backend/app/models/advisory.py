@@ -64,6 +64,10 @@ class Advisory(Base):
     # True only when the advisory itself states exploitation (CSAF threat exploit_status,
     # MSRC "Exploited:Yes", explicit wording in the text) - see matching.states_exploitation.
     exploited: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", index=True)
+    # The CVEs the advisory says are exploited (a subset of `cves`). Only these count as exploited
+    # in scoring: one exploited CVE in a 30-CVE bulletin does not make the other 29 exploited.
+    # NULL on rows not yet re-read since the column was added (then only a single-CVE advisory counts).
+    exploited_cves: Mapped[list[str] | None] = mapped_column(ARRAY(String), nullable=True)
     # sha256 of the source record: an unchanged record is never rewritten.
     raw_hash: Mapped[str] = mapped_column(String(64))
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

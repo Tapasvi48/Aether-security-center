@@ -126,6 +126,10 @@ class Signals:
     exploit_available: bool = False
     exploit_sources: list[str] | None = None
     active_exploitation: bool = False
+    # Live exploitation telemetry (GreyNoise) - the only evidence that floors at Critical on any
+    # node. A vendor advisory saying "exploited" sets active_exploitation but not this: it is the
+    # same kind of evidence as a KEV listing (High, Critical on a critical node).
+    live_exploitation: bool = False
     # NVD links an "Exploit"-tagged reference (weak evidence: a PoC write-up exists, but it is
     # not confirmed like an ExploitDB/Metasploit/nuclei entry). Feeds the nvd_poc tier; it must
     # not floor the bucket, so it deliberately stays out of has_feed_exploitation.
@@ -187,7 +191,7 @@ def _bucket_floor(signals: Signals) -> str | None:
     "an exploit exists" only makes a finding urgent when exploiting it achieves something.
     A proof of concept alone floors nothing.
     """
-    if signals.active_exploitation:
+    if signals.live_exploitation:
         return "critical"
     if _exploited_in_the_wild(signals):
         return "high"
@@ -1367,6 +1371,7 @@ def score_dedup_key(
         exploit_available=any(i.exploit_available for i in intel_used.values()),
         exploit_sources=exploit_sources if not cs_rated else [],
         active_exploitation=any(i.active_exploitation for i in intel_used.values()),
+        live_exploitation=any(getattr(i, "greynoise_active", False) for i in intel_used.values()),
         nvd_poc_available=any(i.nvd_poc for i in intel_used.values()),
         evidence_cve_count=evidence_cve_count,
         epss_score=epss_score if not cs_rated else None,

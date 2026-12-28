@@ -53,7 +53,8 @@ def build_records(rows) -> list[AdvisoryRecord]:
         g = groups.get(key)
         if g is None:
             g = groups[key] = {"title": title, "actions": [], "links": [], "cves": set(), "severity": 0,
-                               "cvss": None, "exploited": False, "published": [], "kev": False, "exprt": set()}
+                               "cvss": None, "exploited": False, "exploited_cves": set(), "published": [], "kev": False,
+                               "exprt": set()}
         return g
 
     def add(g: dict, r, action: str | None = None, links: tuple = ()) -> None:
@@ -66,7 +67,9 @@ def build_records(rows) -> list[AdvisoryRecord]:
         g["severity"] = max(g["severity"], _SEV_RANK.get((r.severity or "").upper(), 0))
         if r.base_score is not None and (g["cvss"] is None or r.base_score > g["cvss"]):
             g["cvss"] = r.base_score
-        g["exploited"] = g["exploited"] or bool(r.is_cisa_kev) or (r.exploit_status or 0) >= 90
+        if bool(r.is_cisa_kev) or (r.exploit_status or 0) >= 90:
+            g["exploited"] = True
+            g["exploited_cves"].add(r.cve_id)
         g["kev"] = g["kev"] or bool(r.is_cisa_kev)
         if r.exprt_rating:
             g["exprt"].add(r.exprt_rating)
@@ -106,7 +109,7 @@ def build_records(rows) -> list[AdvisoryRecord]:
             source=SOURCE, source_id=_ident(key), raw=raw, title=g["title"][:500], vendor=_vendor(g["title"]),
             summary=summary, severity_text=names.get(g["severity"]), cvss=g["cvss"],
             published=nz.parse_dt(published[0]) if published else None, url=url, cves=cves,
-            fix=text, exploited=g["exploited"],
+            fix=text, exploited=g["exploited"], exploited_cves=sorted(g["exploited_cves"]),
         ))
     return out
 
