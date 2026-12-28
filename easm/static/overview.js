@@ -175,7 +175,7 @@
     const passiveOnly = !n0(F.total) && n0(P.total);
     const right = `<span class="text-[12.5px] text-fg2" title="What a host's first scan finds is not counted as new">Last ${W.days} days</span>
       <a href="#scanrun?scan=${n0(ls.id)}" class="text-[12.5px] text-muted hover:text-accent truncate max-w-[320px]">Latest scan: ${ls.target_label ? esc(ls.target_label) + ", " : ""}${ls.finished_at ? rel(ls.finished_at) : "—"}</a>
-      <a href="${esc(W.all)}" class="ml-auto text-[12.5px] font-medium text-accent hover:underline">All changes</a>`;
+      <a href="#events" class="ml-auto text-[12.5px] font-medium text-accent hover:underline">All changes</a>`;
     return wrap(right, `<div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-px bg-border/60">${tiles.map(tile).join("")}</div>
       <div class="grid lg:grid-cols-2 border-t border-border/60">${col("New open ports", pr, `No new port opened ${days}`, n0((W.new_services || {}).n), (W.new_services || {}).href, "")}
         ${col("New vulnerabilities", vr, `No new vulnerability ${days}`, passiveOnly ? n0(P.total) : n0(F.total), passiveOnly ? P.href : F.href, "border-t lg:border-t-0 lg:border-l border-border/60")}</div>`);
