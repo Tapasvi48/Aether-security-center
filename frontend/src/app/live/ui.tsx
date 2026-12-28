@@ -46,7 +46,8 @@ export function LiveStatus({ resources, empty, retry }: { resources: Resource[];
   if (!isLive()) return null;
   const list = resources.map((r) => [r, st[r]] as [Resource, LoadState | undefined]);
   const failed = list.find(([, s]) => s?.state === "error");
-  const busy = list.filter(([, s]) => !s || s.state === "loading" || s.state === "idle");
+  // A reload of data already shown (after a write, an import or a rescore) is not announced again.
+  const busy = list.filter(([, s]) => !s || (s.state === "loading" && !s.refreshing) || s.state === "idle");
   if (failed) {
     return (
       <div className="lv-status error" role="alert">

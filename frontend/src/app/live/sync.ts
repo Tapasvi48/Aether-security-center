@@ -49,7 +49,11 @@ export function initMode(): boolean {
 export type Resource =
   | "lobs" | "vulns" | "details" | "assets" | "findings" | "tickets" | "exceptions" | "controls" | "policy" | "scoring" | "telecom"
   | "sop" | "jira" | "dashboard" | "scans" | "users" | "counts" | "cases";
-export interface LoadState { state: "idle" | "loading" | "ready" | "error"; error?: string; at?: string; total?: number; note?: string }
+export interface LoadState {
+  state: "idle" | "loading" | "ready" | "error"; error?: string; at?: string; total?: number; note?: string;
+  /** Loading again with the last data still shown (a reload after a write or an import): pages say nothing. */
+  refreshing?: boolean;
+}
 export const liveStatusSlice = createSlice<Partial<Record<Resource, LoadState>>>("live.status", () => ({}), { persist: false, live: "shared" });
 
 export interface LiveData {
@@ -85,7 +89,8 @@ function mark(r: Resource, s: LoadState) { liveStatusSlice.set((m) => ({ ...m, [
 
 /** Run one resource load, recording loading / ready / error (with the server's message). */
 export async function track<T>(r: Resource, fn: () => Promise<T>, total?: (x: T) => number | undefined): Promise<T | undefined> {
-  mark(r, { ...(liveStatusSlice.get()[r] ?? {}), state: "loading", error: undefined });
+  const prev = liveStatusSlice.get()[r];
+  mark(r, { ...(prev ?? {}), state: "loading", error: undefined, refreshing: prev?.state === "ready" || !!(prev?.refreshing && prev.state === "loading") });
   try {
     const out = await fn();
     mark(r, { state: "ready", at: now(), total: total?.(out) });
@@ -180,11 +185,13 @@ export async function loadAssets() {
       return total;
     }
     setLiveData({ hostCounts: counts });
-    const withVulns = await api.hosts.all({ has_vulns: "yes", attributes: "false" }, 200000);
+    // One request per set (GET /api/hosts/all, cached on the backend per data version), not one per
+    // 500 assets: at lakhs of findings the paged load took dozens of requests, each re-reading whole rows.
+    const withVulns = await api.hosts.bulk({ has_vulns: "yes" }, 200000);
     let items = withVulns.items;
     const total = counts?.total ?? withVulns.total;
     if (items.length < ASSET_BROWSER_CAP && total > items.length) {
-      const rest = await api.hosts.all({ has_vulns: "no", attributes: "false" }, ASSET_BROWSER_CAP - items.length);
+      const rest = await api.hosts.bulk({ has_vulns: "no" }, ASSET_BROWSER_CAP - items.length);
       items = [...items, ...rest.items];
     }
     assetsSlice.set(linkHypervisors(items.map(mapAsset)));

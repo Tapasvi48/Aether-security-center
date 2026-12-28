@@ -226,6 +226,64 @@ def test_hosts_list_pages_every_inventory_asset_and_counts_them(client, db, env)
     assert hits["total"] == 1 and hits["items"][0]["in_inventory"] is True and hits["items"][0]["scan_count"] >= 1
 
 
+def test_hosts_all_is_the_ranked_list_in_one_response(client, db, env):
+    """GET /api/hosts/all (the console's one-request asset load) returns the same rows, in the
+    same risk order, as paging GET /api/hosts?attributes=false - for each filter it takes."""
+    lob = env["lob"]
+    r = client.post(f"/api/lobs/{lob.id}/inventory/upload", files={"file": ("cmdb.csv", _inventory_csv(30))},
+                    data={"fields": json.dumps(INV_FIELDS)})
+    assert r.status_code == 200, r.text
+    scan = _tenable_csv([_tenable_row(**{"DNS Name": "ne0005.core.example", "NetBIOS Name": "ne0005",
+                                         "IP Address": "10.40.0.6", "Host ID": "", "Agent ID": ""}),
+                         _tenable_row(**{"DNS Name": "ext01.example", "NetBIOS Name": "EXT01",
+                                         "IP Address": "192.0.2.10", "Host ID": "", "Agent ID": ""})])
+    r = client.post("/api/scans/upload", data={"lob_id": str(lob.id)}, files={"file": ("t.csv", scan)})
+    assert r.status_code == 200, r.text
+
+    def paged(params):
+        out, offset = [], 0
+        while True:
+            page = client.get("/api/hosts", params={**params, "attributes": "false", "limit": 7, "offset": offset}).json()
+            out += page["items"]
+            offset += 7
+            if offset >= page["total"]:
+                return page["total"], out
+
+    for params in ({}, {"has_vulns": "yes"}, {"has_vulns": "no"}, {"in_inventory": "no"}, {"search": "ne000"},
+                   {"lob": lob.name, "scanned": "yes"}):
+        bulk = client.get("/api/hosts/all", params=params)
+        assert bulk.status_code == 200, bulk.text
+        body = bulk.json()
+        total, rows = paged(params)
+        assert body["total"] == total, params
+        assert [h["id"] for h in body["items"]] == [h["id"] for h in rows], params
+        for a, b in zip(body["items"], rows):
+            for key in ("host_ip", "host_fqdn", "netbios_name", "lob", "node_type", "owner", "custom_fields",
+                        "node_criticality", "node_criticality_source", "in_inventory", "end_of_life", "scan_count",
+                        "responsible_party", "inventory_source", "oem", "support_org", "edr_installed"):
+                assert a[key] == b[key], (params, key)
+            assert a["inventory_attributes"] == {}
+            assert {c["key"]: c["count"] for c in a["severity_counts"]} == {
+                c["key"]: c["count"] for c in b["severity_counts"] if c["key"] != "info" and c["count"]}
+            assert (a["last_scanned_at"] is None) == (b["last_scanned_at"] is None)
+
+    # cap keeps the first rows of the ranking; total stays the whole match.
+    capped = client.get("/api/hosts/all", params={"cap": 3}).json()
+    assert capped["total"] == 31 and len(capped["items"]) == 3
+    assert [h["id"] for h in capped["items"]] == [h["id"] for h in paged({})[1][:3]]
+    # Plain JSON for a client that does not take gzip, and a 304 on the same version.
+    plain = client.get("/api/hosts/all", params={"cap": 3}, headers={"Accept-Encoding": "identity"})
+    assert plain.headers.get("content-encoding") is None and plain.json() == capped
+    etag = plain.headers["etag"]
+    assert client.get("/api/hosts/all", params={"cap": 3}, headers={"If-None-Match": etag}).status_code == 304
+    # A write changes the answer (the cached body belongs to the data version).
+    host_id = capped["items"][0]["id"]
+    assert client.patch(f"/api/hosts/{host_id}", json={"owner": "noc-team"}).status_code == 200
+    after = client.get("/api/hosts/all").json()
+    assert next(h for h in after["items"] if h["id"] == host_id)["owner"] == "noc-team"
+    assert client.get("/api/hosts/all", params={"cap": 0}).status_code == 422
+
+
 # --- 4. a full Tenable.sc export maps every column -----------------------------------------------
 
 
@@ -304,6 +362,7 @@ def test_scored_vulnerability_carries_the_scanner_columns(client, db, env, monke
     assert detail["patch_age_days"] > 365 and detail["cross_references"] == ["MSKB #4013389"]
     host = client.get("/api/hosts", params={"has_vulns": "yes"}).json()["items"][0]
     assert host["end_of_life"] is True
+    assert client.get("/api/hosts/all", params={"has_vulns": "yes"}).json()["items"][0]["end_of_life"] is True
 
 
 # --- 6. Host ID / Agent ID match across scans; IP alone never unifies ----------------------------

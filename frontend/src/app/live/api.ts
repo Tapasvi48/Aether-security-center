@@ -149,6 +149,16 @@ export type HostPatchResult = LiveHost & { regroup_job_id?: string | null };
 export const hosts = {
   list: (f: Record<string, string> = {}, limit = 500, offset = 0) => get<{ total: number; items: AssetSummary[] }>("/api/hosts", { ...f, limit, offset }),
   all: (f: Record<string, string> = {}, cap = 20000) => allPages((l, o) => hosts.list(f, l, o), cap),
+  /** Every matching asset in ONE request, in risk order, as slim rows (no inventory_attributes): GET /api/hosts/all
+   *  (newer backends). An older backend answers 404 / 405 / 422 (it reads "all" as a host id): paged as before. */
+  bulk: async (f: Record<string, string> = {}, cap = 20000): Promise<{ total: number; items: AssetSummary[] }> => {
+    try {
+      return await call<{ total: number; items: AssetSummary[] }>("GET", "/api/hosts/all", { query: { ...f, cap }, timeoutSec: 300 });
+    } catch (e) {
+      if (!(e instanceof LiveError) || ![404, 405, 422].includes(e.status)) throw e;
+      return allPages((l, o) => hosts.list({ ...f, attributes: "false" }, l, o), cap);
+    }
+  },
   /** One page of the asset list, filtered and sorted by the backend (the whole estate, any size). */
   page: (q: HostQuery, limit = 50, offset = 0) => get<{ total: number; items: LiveHost[] }>("/api/hosts", { ...q, attributes: q.attributes === false ? false : undefined, limit, offset }),
   counts: (lob?: string) => get<HostCounts>("/api/hosts/counts", { lob }),

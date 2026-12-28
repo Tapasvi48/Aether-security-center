@@ -1,6 +1,9 @@
 import uuid
+from types import SimpleNamespace
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import Text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.cache import memo
@@ -261,6 +264,119 @@ def list_hosts(
         if not attributes:
             item.inventory_attributes = {}
     return HostListResponse(total=total, items=items)
+
+
+@router.get("/all")
+def all_hosts(
+    request: Request,
+    db: Session = Depends(get_db),
+    lob: str | None = None,
+    node_type: str | None = None,
+    owner: str | None = None,
+    criticality: str | None = None,
+    search: str | None = None,
+    scanned: str | None = None,
+    exposed: bool | None = None,
+    edr: bool | None = None,
+    cf: str | None = None,
+    has_vulns: str | None = None,
+    in_inventory: str | None = None,
+    cap: int = Query(default=200000, ge=1, le=500000),
+):
+    """Every matching asset in one response, in the risk order of GET /api/hosts, as slim rows:
+    the console's in-browser asset set (vulnerability views, LOB pages, dashboards).
+
+    Same filters as the list. Rows are the list's rows as GET /api/hosts?attributes=false returns
+    them (inventory_attributes empty; severity_counts critical..low only); the asset table itself
+    still pages GET /api/hosts. Postgres writes each row's JSON, Python adds only what the
+    ranking works out, and the compressed body is cached per data + settings version: the
+    console's first load costs one request instead of one per 500 assets (each re-reading whole
+    ORM rows and validating them), and a reload costs none."""
+    import gzip
+
+    from fastapi import Response
+
+    filters = {"lob": lob, "node_type": node_type, "owner": owner, "criticality": criticality, "search": search,
+               "scanned": scanned, "exposed": exposed, "edr": edr, "cf": cf, "has_vulns": has_vulns,
+               "in_inventory": in_inventory}
+    body = _all_hosts_gz(db, tuple(filters[k] for k in _FILTER_KEYS), cap)
+    if "gzip" in request.headers.get("accept-encoding", "").lower():
+        return Response(content=body, media_type="application/json",
+                        headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+    return Response(content=gzip.decompress(body), media_type="application/json")
+
+
+_SEVERITY_KEYS = ("critical", "high", "medium", "low")
+
+
+@memo(namespaces=("data", "settings"), ttl=600, scoped=True, copy_result=False)
+def _all_hosts_gz(db: Session, filters: tuple, cap: int) -> bytes:
+    """The gzip-compressed JSON body of GET /api/hosts/all (about a tenth of its size)."""
+    import gzip
+    import json
+
+    from sqlalchemy import func, literal
+
+    from app.remediation.ownership import party_for
+
+    ranked_ids, crit = _ranking(db, filters)
+    wanted = ranked_ids[:cap]
+    H = HostAsset
+    inv = filters[_FILTER_KEYS.index("in_inventory")]
+    # Postgres writes each row's own columns as JSON text (no JSONB decode / re-encode in Python).
+    row_json = func.json_build_object(
+        "id", H.id, "host_ip", H.host_ip, "host_fqdn", H.host_fqdn, "netbios_name", H.netbios_name,
+        "node_type", H.node_type, "owner", H.owner, "lob", H.lob, "criticality", H.criticality,
+        "custom_fields", H.custom_fields, "scanner_uuid", H.scanner_uuid, "mac_address", H.mac_address,
+        "operating_system", H.operating_system,
+        "last_scanned_at", func.to_char(func.timezone("UTC", H.last_scanned_at), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        "last_credentialed", H.last_credentialed, "scan_count", func.coalesce(H.scan_count, 0),
+        "internet_exposed", H.internet_exposed, "edr_installed", H.edr_installed, "edr_details", H.edr_details,
+        "oem", H.oem, "support_org", H.support_org, "software_version", H.software_version,
+        "in_inventory", _in_inventory() if inv is None else literal(inv == "yes"),
+        "inventory_attributes", literal("{}").cast(JSONB),
+    )
+    query = _apply_filters(
+        db.query(H.id, H.oem, H.support_org, H.node_type, H.lob, H.inventory_import_id,
+                 func.cast(row_json, Text)),
+        dict(zip(_FILTER_KEYS, filters)),
+    )
+    rows = {r[0]: r for r in query} if wanted else {}
+    rules = ownership_rules(db)
+    sources = _inventory_sources(db, {r[5] for r in rows.values()})
+    eol = _eol_all(db)
+    worst = _worst_counts(db)
+    dumps = json.JSONEncoder(separators=(",", ":"), default=str).encode
+    parts = []
+    for host_id in wanted:
+        r = rows.get(host_id)
+        if r is None:  # changed between the ranking and this read; the next load has it
+            continue
+        c = crit.get(host_id)
+        counts = worst.get(host_id)
+        extra = dumps({
+            "severity_counts": [{"key": k, "count": n} for k, n in zip(_SEVERITY_KEYS, counts) if n] if counts else [],
+            "node_criticality": c.value if c is not None else None,
+            "node_criticality_source": c.source if c is not None else None,
+            "node_criticality_reason": c.reason if c is not None else None,
+            "responsible_party": party_for(SimpleNamespace(oem=r[1], support_org=r[2], node_type=r[3], lob=r[4]), rules),
+            "inventory_source": sources.get(r[5]),
+            "end_of_life": host_id in eol,
+        })
+        parts.append(r[6][:-1] + "," + extra[1:])
+    body = '{"total":%d,"items":[%s]}' % (len(ranked_ids), ",".join(parts))
+    return gzip.compress(body.encode(), 4)
+
+
+@memo(namespaces=("data",), ttl=600, scoped=True, copy_result=False)
+def _eol_all(db: Session) -> frozenset:
+    """Every host carrying a vulnerability past its security end of life (see _eol_hosts)."""
+    return frozenset(
+        r[0] for r in db.query(VulnerabilityGroupInstance.host_asset_id)
+        .join(VulnerabilityGroup, VulnerabilityGroup.id == VulnerabilityGroupInstance.vulnerability_group_id)
+        .filter(VulnerabilityGroup.tags.any("end_of_life"))
+        .distinct()
+    )
 
 
 def _eol_hosts(db: Session, host_ids: list) -> set:
