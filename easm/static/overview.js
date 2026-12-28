@@ -1,6 +1,6 @@
-/* overview.js — the Overview (landing page), laid out like Rapid7 Surface Command's Attack Surface home:
-   the "Your Attack Surface" banner, Priority Actions cards, External Attack Surface cards, then the top observations
-   beside findings by severity and the seeds. Charts and deeper breakdowns live on Dashboards.
+/* overview.js — the Overview (landing page): five compact boxes on one screen, after Rapid7 Surface Command —
+   Your Attack Surface, Priority Actions, External Attack Surface, Top observations and By seed. Charts and deeper
+   breakdowns live on Dashboards.
    Two API calls: /overview (shared with the shell's status poll, cached on the server) and /overview/insights
    (easm/ui_overview.py). Every number is a link to the list page filtered to exactly the rows it counts. */
 (function () {
@@ -18,7 +18,7 @@
 
   /* ---------------------------------------------------------------- small pieces */
   const statLink = (n, label, short, go, cap) => `<a href="${go}" class="ov-stat text-center sm:text-right group shrink-0 min-w-0">
-      <div class="text-[26px] leading-none font-semibold tnum text-fg">${num(n)}</div>
+      <div class="text-[22px] leading-none font-semibold tnum text-fg">${num(n)}</div>
       <div class="text-[12.5px] text-fg2 mt-1.5 inline-flex items-center group-hover:text-accent transition-colors whitespace-nowrap"><span class="sm:hidden">${short}</span><span class="hidden sm:inline">${label}</span><span class="ml-1">›</span></div>
       ${cap ? `<div class="hidden sm:block text-[11.5px] text-muted mt-0.5">${cap}</div>` : ""}</a>`;
   /* the Vulnerabilities page filtered to the open findings of one kind (active = confirmed by our scan | passive) */
@@ -26,16 +26,12 @@
   const vulns = (evidence, o) => href("vulns", Object.assign({}, o, { evidence, status: OPEN }));
   const CONF_TIP = "Confirmed: our own scan measured it on the asset";
   const PASS_TIP = "Passive: databases such as Shodan InternetDB report it for the address; our scan has not confirmed it";
-  /* a section title on the page with its outlined button; the cards below it stand on their own */
-  const section = (id, title, go, label, body) => `<section id="${id}"><div class="flex items-center justify-between gap-3 mb-2.5">
-      <h2 class="text-[17px] leading-6 font-semibold text-fg">${title}</h2><a href="${go}" class="ov-btn">${label}</a></div>${body}</section>`;
-  /* one card: orange icon, the number with its name beside it, one plain sentence below */
-  const card = (c) => `<a href="${c.go}" class="r7card ov-card group">
-      <span class="ov-card-ic" ${c.n ? "" : 'data-zero="1"'}>${ph(c.icon, "text-[22px]")}</span>
-      <span class="min-w-0 flex-1"><span class="flex ${c.stack ? "flex-col" : "flex-wrap items-baseline"} gap-x-2 gap-y-0.5"><span class="text-[24px] leading-7 font-semibold tnum ${c.tone || "text-fg"}">${num(c.n)}</span>
-          <span class="text-[13px] leading-5 ${c.stack ? "font-medium text-fg" : "text-fg2"} group-hover:text-accent">${c.label}</span></span>
-        ${c.tag ? `<span class="flex mt-1.5">${c.tag}</span>` : ""}
-        <span class="ov-clamp mt-1 text-[13px] leading-[18px] ${c.stack ? "text-muted" : "text-fg"}" title="${esc(c.text)}">${esc(c.text)}</span></span></a>`;
+  /* one box holding a row of numbers: { icon, n, label, go } */
+  const strip = (title, link, cells, cols) => `<section class="r7card overflow-hidden">
+      <div class="px-4 h-11 flex items-center justify-between border-b border-border/70"><h2 class="text-[14px] font-semibold text-fg">${title}</h2>${link}</div>
+      <div class="grid grid-cols-2 ${cols} gap-px bg-border/60">${cells.map((c) => `<a href="${c.go}" class="block group bg-surface hover:bg-surface2/50 transition-colors px-4 py-3 min-w-0">
+        <span class="flex items-center gap-2">${c.n ? icon(c.icon, "text-[17px]") : `<span class="text-muted">${ph(c.icon, "text-[17px]")}</span>`}<span class="text-[21px] leading-none font-semibold tnum text-fg">${num(c.n)}</span></span>
+        <span class="block text-[12.5px] text-fg2 mt-1.5 truncate group-hover:text-accent" title="${esc(c.label)}">${c.label}</span></a>`).join("")}</div></section>`;
   const more = (go, label) => `<a href="${go}" class="text-[12.5px] font-medium text-accent hover:underline">${label}</a>`;
 
   /* ---------------------------------------------------------------- Priority Actions: what needs a look, confirmed or
@@ -86,56 +82,50 @@
     const row = (k, label, tip) => `<tr class="border-t border-border/60 hover:bg-transparent"><th scope="row" style="background:none;padding:5px 0"><a href="${vulns(k)}" class="text-[12.5px] font-medium text-fg hover:text-accent" title="${tip}">${label}</a></th>
         ${num(k, "total", vulns(k))}${Object.keys(SEV).map((s) => num(k, s, vulns(k, { severity: s }))).join("")}</tr>`;
     const head = (l, tone) => `<th scope="col" style="background:none;padding:0 0 5px;text-align:right"><span class="text-[11.5px] font-medium ${tone || "text-fg2"}">${l}</span></th>`;
-    return `<div class="r7card overflow-hidden" id="ov-severity">
-      <div class="px-4 min-h-11 py-2 border-b border-border/70 flex items-center gap-2">${icon("shield-warning", "text-[18px]")}<span class="text-[14px] font-semibold text-fg">Findings by severity</span>
-        <a href="${vulns("all")}" class="ml-auto text-[12.5px] text-accent font-medium hover:underline">View all</a></div>
-      <div class="px-4 py-2.5">
+    return `<div class="px-4 py-2.5 min-w-0 border-t lg:border-t-0 lg:border-l border-border/60">
       <table class="w-full" style="table-layout:fixed" data-tu-nobar data-native-filters="1"><colgroup><col style="width:18%"/></colgroup><thead><tr><th style="background:none;padding:0"><span class="sr-only">Kind</span></th>${head("All")}${Object.keys(SEV).map((s) => head(SEV[s][0], SEV[s][1])).join("")}</tr></thead>
         <tbody>${row("active", "Confirmed", CONF_TIP)}${row("passive", "Passive", PASS_TIP)}</tbody></table>
-      <p class="text-[11.5px] leading-4 text-fg2 mt-1.5">Passive: reported by databases, not checked by our scan yet.</p></div></div>`;
+      <p class="text-[11.5px] leading-4 text-fg2 mt-1.5">Passive: reported by databases, not checked by our scan yet.</p></div>`;
   }
-  /* three cards, worst first; what is left is named in one line below. Fewer than three: calm cards fill the row. */
-  const CALM = {
-    "known-exploited vulnerabilities": ["shield-check", "None found, confirmed or passive", vulns("all", { kev: 1 })],
-    "critical vulnerabilities": ["shield-check", "None found, confirmed or passive", vulns("all", { severity: "critical" })],
-    "high-risk services": ["plugs-connected", "No risky service is open to the internet", href("qservices", { risky: 1 })],
-  };
   function priorityBox(ov, ins, F, V, since) {
     const known = F || { active: { kev: n0(V.kev), critical: n0(V.critical) }, passive: {} };
     const { out, zero } = priorityItems(ov, ins, known, since);
-    const shown = out.slice(0, 3), rest = out.slice(3);
-    const calm = zero.filter((z) => CALM[z]).slice(0, 3 - shown.length);
-    const cards = shown.map((x) => card({ icon: x.icon, n: x.n, tone: x.tone, label: x.text, tag: x.tag, text: x.detail || "", go: x.go }))
-      .concat(ins ? calm.map((z) => card({ icon: CALM[z][0], n: 0, tone: "text-muted", label: z, text: CALM[z][1], go: CALM[z][2] })) : []);
-    const left = zero.filter((z) => !calm.includes(z));
-    const foot = [rest.length ? `<span>Also: ${rest.map((x) => `<a href="${x.go}" class="font-medium text-fg hover:text-accent hover:underline"><span class="tnum">${fmt(x.n)}</span> ${x.text}</a>${x.tag === PASS_TAG ? " (passive)" : ""}`).join(", ")}</span>` : "",
-      left.length ? `<span class="text-muted">${ins ? "Nothing found" : "Nothing confirmed"}: ${left.join(", ")}</span>` : "",
+    const tight = out.length > 3, shown = out.slice(0, 4), rest = out.slice(4);
+    const line = (x) => `<a href="${x.go}" class="group flex items-center gap-3 px-4 ${shown.length > 2 ? "py-[5px]" : "py-2"} hover:bg-surface2/50 transition-colors min-w-0">
+        <span class="${x.tone} shrink-0">${ph(x.icon, "text-[18px]")}</span>
+        <span class="min-w-0 flex-1 ${tight ? "lg:flex items-center gap-2" : ""}"><span class="flex flex-wrap lg:flex-nowrap items-center gap-x-2 min-w-0 ${tight ? "lg:shrink-0" : ""}"><span class="truncate text-[13.5px] leading-5 font-semibold text-fg group-hover:text-accent"><span class="tnum">${fmt(x.n)}</span> ${x.text}</span>${x.tag || ""}</span>
+          ${x.detail ? `<span class="block truncate min-w-0 text-[12px] leading-4 text-fg2" title="${esc(x.detail)}">${esc(x.detail)}</span>` : ""}</span>
+        ${ph("caret-right", "text-[13px] text-muted group-hover:text-accent shrink-0")}</a>`;
+    const calm = `<div class="px-4 py-5 flex items-center gap-2.5 text-[13px] text-fg">${ph("seal-check", "text-[20px] text-good")}Nothing needs action right now.</div>`;
+    const foot = [rest.length ? `<span>Also: ${rest.map((x) => `<a href="${x.go}" class="font-medium text-fg hover:text-accent hover:underline"><span class="tnum">${fmt(x.n)}</span> ${x.text}</a>`).join(", ")}</span>` : "",
+      zero.length ? `<span class="text-muted">${ins ? "Nothing found" : "Nothing confirmed"}: ${zero.join(", ")}</span>` : "",
       !ins ? `<span class="text-serious">Could not load passive findings, certificates and new services. Reload the page to try again.</span>` : ""].filter(Boolean);
-    return section("ov-priority", "Priority Actions", "#dashboards", "View Dashboards",
-      `<div class="grid md:grid-cols-3 gap-3.5">${cards.join("")}</div>
-      ${foot.length ? `<div class="mt-2 text-[12.5px] leading-5 text-fg2 flex flex-wrap gap-x-4 gap-y-1">${foot.join("")}</div>` : ""}`);
+    return `<section class="r7card overflow-hidden" id="ov-priority">
+      <div class="px-4 h-11 flex items-center justify-between border-b border-border/70"><h2 class="text-[14px] font-semibold text-fg">Priority Actions</h2>${more("#dashboards", "View dashboards")}</div>
+      <div class="grid ${F ? "lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]" : ""}"><div class="min-w-0 divide-y divide-border/50">${shown.length ? shown.map(line).join("") : ins ? calm : ""}</div>${F ? severityTable(F) : ""}</div>
+      ${foot.length ? `<div class="px-4 py-1.5 border-t border-border/60 text-[12px] leading-4 flex flex-wrap gap-x-4 gap-y-1">${foot.join("")}</div>` : ""}</section>`;
   }
 
   /* ---------------------------------------------------------------- sections */
   function hero(ov, inv, since) {
     const tot = Math.max(1, inv.hosts || 1);
-    const known = inv.on_prem != null && inv.cloud != null;       // a side with no hosts gets no slice; a small one stays visible
-    const pctOn = !known ? 50 : !n0(inv.cloud) ? 100 : !n0(inv.on_prem) ? 0 : Math.max(3, Math.min(97, Math.round((inv.on_prem / tot) * 100)));
-    return `<div class="r7card ov-banner relative overflow-hidden">
+    const pctOn = inv.hosts && inv.on_prem != null ? (inv.cloud === 0 ? 100 : Math.max(3, Math.min(97, Math.round((inv.on_prem / tot) * 100)))) : 50;
+    return `<div class="r7card relative overflow-hidden">
+      <div class="absolute inset-0 pointer-events-none" style="background:linear-gradient(105deg,#ffffff 0%,#fdf1ea 52%,rgba(245,198,165,.34) 100%)"></div>
       <div class="relative px-5 py-4 ov-hero">
         <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
-          <h2 class="flex items-center gap-2.5 text-[17px] font-semibold text-fg">${icon("graph", "text-[22px]")}Your Attack Surface</h2>
+          <h2 class="flex items-center gap-2.5 text-[16px] font-semibold text-fg">${icon("hexagon", "text-[19px]")}Your Attack Surface</h2>
           <div class="flex items-center gap-3.5 flex-wrap">
             <button id="ov-info" type="button" class="inline-flex items-center gap-1.5 text-[13px] text-fg2 hover:text-fg" aria-label="Understanding your data">${ph("info", "text-[14px]")}<span class="hidden sm:inline">Understanding your data</span></button>
-            <a href="#qips" class="ov-query">Query<span class="hidden sm:inline">&nbsp;your Attack Surface</span></a></div></div>
+            <a href="#qips" class="h-8 px-3 inline-flex items-center rounded text-[12px] text-white" style="background:#3d4451">Query<span class="hidden sm:inline">&nbsp;your Attack Surface</span></a></div></div>
         <div class="flex flex-wrap items-end justify-between gap-x-10 gap-y-4">
           <div class="min-w-0 w-full md:w-auto md:min-w-[300px] flex-1 max-w-[680px]">
-            <div class="flex items-end justify-between text-[26px] leading-8 font-semibold tnum text-fg">
+            <div class="flex items-end justify-between text-[22px] font-semibold tnum text-fg">
               <a href="#qips" class="inline-flex items-center gap-2 hover:text-accent" title="Live hosts outside the cloud providers' address space">${ph("building", "text-[18px] font-normal text-fg2")}${num(inv.on_prem)}</a>
               <span class="inline-flex items-center gap-2" title="Live hosts whose network owner is a cloud or hosting provider">${ph("cloud", "text-[18px] font-normal text-fg2")}${num(inv.cloud)}</span></div>
-            <div class="mt-2 h-[11px] rounded-full overflow-hidden flex gap-[2px]">
-              ${pctOn ? `<div class="h-full" style="width:${pctOn}%;background:#f04e23"></div>` : ""}
-              ${pctOn < 100 ? `<div class="h-full" style="width:${100 - pctOn}%;background:#8c3a1b"></div>` : ""}</div>
+            <div class="mt-2 h-[8px] rounded-full overflow-hidden flex gap-[2px]" style="background:#ece7e1">
+              <div class="h-full rounded-l-full" style="width:${pctOn}%;background:#f04e23"></div>
+              ${pctOn < 100 ? `<div class="h-full rounded-r-full" style="width:${100 - pctOn}%;background:#8c3a1b"></div>` : ""}</div>
             <div class="mt-1.5 flex justify-between text-[12.5px] text-fg2"><span>On-Premises Assets</span><span>Cloud Assets</span></div></div>
           <div class="ov-stats grid grid-cols-3 gap-x-3 sm:gap-x-8 gap-y-4 w-full sm:w-auto">
             ${statLink(inv.hosts, "Total Assets", "Assets", "#qips", "measured by scans")}
@@ -196,7 +186,7 @@
       <td class="px-1 py-2.5 text-right"><a href="${href("qservices", { target: s.id })}" class="tnum text-[12.5px] text-fg2 hover:text-accent">${fmt(s.services)}</a></td>
       <td class="pl-1 pr-4 py-2.5 text-right whitespace-nowrap"><div>${s.critical ? `<a href="${vulns("active", { target: s.id, severity: "critical" })}" class="mr-1 inline-flex rounded px-1 text-[10.5px] leading-4 font-semibold tnum bg-crit/10 text-crit hover:bg-crit/20" title="Critical, confirmed">${fmt(s.critical)} C</a>` : ""}${s.kev ? `<a href="${vulns("active", { target: s.id, kev: 1 })}" class="mr-1 inline-flex rounded px-1 text-[10.5px] leading-4 font-semibold tnum bg-serious/10 text-serious hover:bg-serious/20" title="Known-exploited (KEV), confirmed">${fmt(s.kev)} KEV</a>` : ""}<a href="${vulns("active", { target: s.id })}" class="tnum text-[12.5px] font-medium text-fg hover:text-accent" title="${CONF_TIP}">${fmt(s.findings)}</a></div>
         ${s.findings_passive ? `<div class="mt-0.5 text-[11.5px]">${s.kev_passive ? passChip(s.kev_passive, "KEV", "Known-exploited, passive: not confirmed yet", vulns("passive", { target: s.id, kev: 1 })) : s.critical_passive ? passChip(s.critical_passive, "C", "Critical, passive: not confirmed yet", vulns("passive", { target: s.id, severity: "critical" })) : ""}<a href="${vulns("passive", { target: s.id })}" class="tnum text-fg2 hover:text-accent hover:underline" title="${PASS_TIP}">${fmt(s.findings_passive)} passive</a></div>` : ""}</td></tr>`;
-    return `<div class="r7card overflow-hidden flex flex-col">
+    return `<div class="r7card overflow-hidden flex flex-col xl:col-span-2">
       <div class="px-4 min-h-11 py-2 border-b border-border/70 flex items-center gap-2">${icon("crosshair", "text-[18px]")}<span class="text-[14px] font-semibold text-fg">By seed</span>
         <a href="#attacksurface?tab=seeds" class="ml-auto text-[12px] text-accent font-medium hover:underline">Seeds</a></div>
       ${rows.length ? `<div class="overflow-x-auto"><table class="w-full text-[12.5px]" data-tu-nobar data-native-filters="1"><thead><tr class="text-left text-muted border-b border-border/70"><th class="pl-4 pr-1 py-2 font-medium">Seed</th><th class="px-1 py-2 font-medium text-right">Hosts</th><th class="px-1 py-2 font-medium text-right">Services</th><th class="pl-1 pr-4 py-2 font-medium text-right" title="${CONF_TIP}">Findings</th></tr></thead>
@@ -232,18 +222,18 @@
     // nothing measured anywhere → first-run empty state (independent of any queued/failed scan row)
     if (!n0(ov.hosts_up) && !n0(ov.open_ports) && !n0(V.total_all) && ins && !n0(inv.identities)) return overviewEmpty(v);
     const I = SF.internal || {}, internal = n0(I.targets) || n0(I.hosts);
-    v.innerHTML = `<div class="space-y-5 anim ov-page">
+    v.innerHTML = `<div class="space-y-3.5 anim ov-page">
       ${hero(ov, inv, X.since)}
       ${priorityBox(ov, ins, F, V, { known: !!(X.since && X.since.last_scan), n: newServices, go: newSvcHref })}
-      ${section("ov-external", "External Attack Surface", "#attacksurface", "View All", `<div class="grid sm:grid-cols-2 ${internal ? "lg:grid-cols-3 2xl:grid-cols-6" : "lg:grid-cols-5"} gap-3.5">${[
-        { icon: "globe-hemisphere-west", n: inv.domains == null ? null : n0(inv.domains) + n0(inv.subdomains), label: "Domains", text: "Domains and sub-domains found", go: "#domains" },
-        { icon: "wifi-high", n: n0(inv.hosts), label: "IP addresses", text: "Live hosts our scans reached", go: "#qips" },
-        { icon: "plugs-connected", n: n0(inv.services), label: "Services", text: "Open services on those hosts", go: "#qservices" },
-        { icon: "browsers", n: n0(inv.web), label: "Web apps", text: "Sites that answered a scan", go: "#webexposure" },
-        { icon: "certificate", n: n0(inv.certificates), label: "Certificates", text: "TLS certificates in use", go: "#certificates" },
-        ...(internal ? [{ icon: "buildings", n: n0(I.hosts), label: "Internal hosts", text: "Hosts on private networks", go: "#assets" }] : []),
-      ].map((c) => card(Object.assign({ stack: true }, c))).join("")}</div>`)}
-      <div class="grid xl:grid-cols-5 gap-3.5 items-start">${insightsPanel(X.insights)}<div class="xl:col-span-2 space-y-3.5 min-w-0">${F ? severityTable(F) : ""}${seedsPanel(X.seeds)}</div></div></div>`;
+      ${strip("External Attack Surface", more("#attacksurface", "View all"), [
+        { icon: "wifi-high", n: n0(inv.hosts), label: "IP addresses", go: "#qips" },
+        { icon: "globe-hemisphere-west", n: inv.domains == null ? null : n0(inv.domains) + n0(inv.subdomains), label: "Domains", go: "#domains" },
+        { icon: "plugs-connected", n: n0(inv.services), label: "Services", go: "#qservices" },
+        { icon: "browsers", n: n0(inv.web), label: "Web applications", go: "#webexposure" },
+        { icon: "certificate", n: n0(inv.certificates), label: "Certificates", go: "#certificates" },
+        ...(internal ? [{ icon: "buildings", n: n0(I.hosts), label: "Internal hosts", go: "#assets" }] : []),
+      ], `sm:grid-cols-3 ${internal ? "lg:grid-cols-6" : "lg:grid-cols-5"}`)}
+      <div class="grid xl:grid-cols-5 gap-3.5 items-start">${insightsPanel(X.insights)}${seedsPanel(X.seeds)}</div></div>`;
     const info = v.querySelector("#ov-info");
     if (info) info.onclick = () => toast("How these numbers are counted", false, "Total assets are hosts an active scan proved live. Identities are e-mail addresses found by reconnaissance or imported breach data — claimed, not verified. Confirmed vulnerabilities were measured by our own engines; passive ones are only reported by databases such as Shodan InternetDB and are never added to the confirmed number. What a host's first scan finds is not called new.");
   }
