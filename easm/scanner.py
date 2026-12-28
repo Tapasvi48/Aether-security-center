@@ -1872,6 +1872,10 @@ def _fast_discover(value, profile, s, phase, cancel_event=None, ports=None, erro
             job = _job_for_event(cancel_event)
             notes = job.setdefault("disc_notes", []) if job is not None else None
         v4, v6 = split_family(value)
+        if dial_capped(s):
+            got = _capped_discover(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)
+            if got is not None:
+                return got, "nmap"
         if not v6:
             return _fast_discover_run(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)
         found, src = _fast_discover_run(v4, profile, s, phase, cancel_event, ports, errors, exclude, status,
@@ -1931,6 +1935,178 @@ def seed_addresses(name):
                                                      or ad.is_multicast or ad.ipv4_mapped):
                 out[1].append(str(ad))
     return out
+
+
+# --------------------------------------------------------------- Docker Desktop's limit on unanswered connections
+# Docker Desktop opens every container connection itself, at most 1,024 unanswered ones at a time, each held for about
+# 75 s (measured: the host's SYN_SENT count stops at 1,024). A sweep of an address that drops packets filled that in
+# about a second, and from then on every connection of the container failed: open ports on that address, on the next
+# one and in the service checks all read as closed. So here the sweeps count what they leave unanswered.
+DIAL_LIMIT = 800          # unanswered connections this scanner allows itself (the rest is room for the other tools)
+DIAL_HOLD = 80.0          # seconds one counts
+QUIET_PORTS = 800         # most common ports checked on an address that drops packets
+QUIET_ADDRS = 10          # a sweep of more addresses than this checks only the likely ports of the quiet ones
+
+
+class _DialBudget:
+    def __init__(self):
+        self.lock, self.items = threading.Lock(), []
+
+    def _used(self, now):
+        self.items = [x for x in self.items if now - x[0] < DIAL_HOLD]
+        return sum(x[1] for x in self.items)
+
+    def take(self, n, cancel_event=None, waiting=None):
+        """Wait until `n` more unanswered connections fit; returns the entry to settle with the real count."""
+        n, told = min(int(n), DIAL_LIMIT), False
+        while True:
+            with self.lock:
+                now = time.monotonic()
+                if self._used(now) + n <= DIAL_LIMIT:
+                    item = [now, n]
+                    self.items.append(item)
+                    return item
+            if waiting and not told:
+                waiting()
+                told = True
+            if cancel_event is not None:
+                if cancel_event.wait(0.5):
+                    raise ScanCancelled("Cancelled by user while waiting for a free connection")
+            else:
+                time.sleep(0.5)
+
+    def settle(self, item, unanswered):
+        with self.lock:
+            item[0], item[1] = time.monotonic(), min(int(unanswered), DIAL_LIMIT)
+
+
+_DIALS = _DialBudget()
+_QUIET = set()            # addresses that dropped most probes in the last sweep
+
+
+def dial_capped(s=None):
+    """True where the container's connections go through Docker Desktop's proxy (seen on macOS; WSL2 is left alone)."""
+    why = docker_desktop_reason()
+    return bool(why) and "WSL2" not in why and tcp_scan_method(s)[0] == "connect"
+
+
+def _port_states(xml_text):
+    """{ip: ({open ports}, answered, unanswered)} of an nmap run without --open."""
+    out = {}
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return out
+    for h in root.findall("host"):
+        ip = next((a.get("addr") for a in h.findall("address") if a.get("addrtype") in ("ipv4", "ipv6")), None)
+        if not ip:
+            continue
+        opened, yes, no = set(), 0, 0
+        for x in h.findall("ports/extraports"):
+            n = int(x.get("count") or 0)
+            yes, no = (yes, no + n) if "filtered" in (x.get("state") or "") else (yes + n, no)
+        for p in h.findall("ports/port"):
+            st = (p.find("state").get("state") if p.find("state") is not None else "") or ""
+            if st == "open":
+                opened.add(int(p.get("portid")))
+            yes, no = (yes, no + 1) if "filtered" in st else (yes + 1, no)
+        out[ip] = (opened, yes, no)
+    return out
+
+
+def _capped_discover(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes):
+    """The sweep behind Docker Desktop: likely and known ports of every address first, then every port of the
+    addresses that answer, and the most common ports of those that do not. None: not for this value (a large range)."""
+    addrs = []
+    for tok in value.split():
+        kind = db.parse_scope(tok)[0]
+        if ":" in tok:
+            addrs.append(tok)
+        elif kind == "ip":
+            addrs.append(tok)
+        elif kind in ("cidr", "range"):
+            more = _expand_addrs(tok, 256)
+            if not more:
+                return None
+            addrs.extend(more)
+        else:
+            a4, a6 = seed_addresses(tok)
+            addrs.extend(a4 + (a6 if ipv6_ready(s) else []))
+    addrs = [a for a in dict.fromkeys(addrs) if not (exclude and exclude.excluded(a))]
+    if not addrs or len(addrs) > 256 or not have("nmap") or s.get("nmap_enabled") != "1":
+        return None
+    asked = None if ports is None else {int(p) for p in ports}
+    known = {}
+    for i in range(0, len(addrs), 400):
+        ch = addrs[i:i + 400]
+        for r in db.rows(f"SELECT DISTINCT ip, port FROM ports WHERE COALESCE(proto,'tcp')='tcp' AND ip IN ({','.join('?' * len(ch))})", ch):
+            known.setdefault(r["ip"], set()).add(int(r["port"]))
+    likely = set(tcp_major_ports(s))
+    found = {}
+    rate = str(max(1, ratebudget.discovery_rate(s)))
+
+    def run(group, ptxt, count, retries, label):
+        item = _DIALS.take(count * len(group) * (retries + 1), cancel_event,
+                           lambda: phase(f"fast ports · nmap · {label} · waiting for free connections (Docker Desktop allows few at once)"))
+        phase(f"fast ports · nmap · {label}")
+        cmd = ["nmap", *_six(group[0]), "-sT", "-n", "-Pn", "-T4", "-oX", "-", "--max-rate", rate, "--max-retries", str(retries),
+               "--max-rtt-timeout", "1s", *ptxt, *group]
+        try:
+            proc = _run_cancellable(cmd, 600, cancel_event)
+        except (subprocess.TimeoutExpired, OSError, ValueError) as e:
+            if errors is not None:
+                errors.append(f"nmap: {str(e)[:80]}")
+            return {}
+        if not _nmap_xml_complete(proc.stdout):
+            if errors is not None:
+                errors.append(f"nmap: rc={proc.returncode} {(proc.stderr or '')[-100:]}")
+            return {}
+        got = _port_states(proc.stdout)
+        _DIALS.settle(item, sum(no for _o, _y, no in got.values()) * (retries + 1))
+        for ip, (opened, _y, _n) in got.items():
+            for p in opened:
+                found.setdefault(ip, {}).setdefault(p, set()).add("nmap")
+        return got
+
+    answers, quiet = [], []
+    for fam in (4, 6):
+        mine = [a for a in addrs if (":" in a) == (fam == 6)]
+        again = 1 if len(addrs) <= QUIET_ADDRS else 0   # a second try per port, on short lists only
+        step = max(1, DIAL_LIMIT // ((1 + again) * max(1, len(likely))))
+        for i in range(0, len(mine), step):
+            grp = mine[i:i + step]
+            want = likely.union(*(known.get(a, ()) for a in grp))
+            if asked is not None:
+                want &= asked | set().union(*(known.get(a, ()) for a in grp))
+            if not want:
+                quiet.extend(grp)
+                continue
+            got = run(grp, ["-p", ",".join(map(str, sorted(want)))], len(want), again, f"likely ports of {len(grp)} address(es)")
+            for a in grp:
+                _o, yes, no = got.get(a, (set(), 0, 1))
+                (answers if yes > no else quiet).append(a)
+    with _DIALS.lock:
+        _QUIET.difference_update(answers)
+        _QUIET.update(quiet)
+    if answers:
+        a4, a6 = split_family(" ".join(answers))
+        if a4:
+            for ip, ps in _fast_discover_run(a4, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)[0].items():
+                for p, src in ps.items():
+                    found.setdefault(ip, {}).setdefault(p, set()).update(src)
+        if a6:
+            for ip, ps in _discover_v6(a6, s, phase, cancel_event, ports, errors, exclude).items():
+                for p, src in ps.items():
+                    found.setdefault(ip, {}).setdefault(p, set()).update(src)
+    rest = None if asked is None else sorted(asked - likely)[:QUIET_PORTS]
+    if quiet and len(addrs) <= QUIET_ADDRS and (rest is None or rest):
+        ptxt, count = (["--top-ports", str(QUIET_PORTS)], QUIET_PORTS) if rest is None else (["-p", ",".join(map(str, rest))], len(rest))
+        for i, a in enumerate(quiet, 1):
+            run([a], ptxt, count, 0, f"common ports of quiet address {i}/{len(quiet)}")
+    if quiet and notes is not None and asked is None:
+        notes.append(f"{len(quiet)} address(es) dropped most probes: checked the likely and known"
+                     + (f" and the {QUIET_PORTS} most common" if len(addrs) <= QUIET_ADDRS else "") + " ports there, not all 65,535 (Docker Desktop carries too few unanswered connections)")
+    return found
 
 
 def split_family(value):
@@ -2440,6 +2616,9 @@ def _nmap_detail(value, ports, profile, s, phase, cancel_event=None, retries=1, 
     if all(split_family(value)):
         return _by_family(lambda v: _nmap_detail(v, ports, profile, s, phase, cancel_event, retries, errors), value)
     cmd = _nmap_detail_cmd(value, ports, profile, s, retries)
+    if dial_capped(s):   # wait for room, so an open port is not read as closed; only quiet addresses use it up
+        quiet = sum(1 for a in value.split() if a in _QUIET)
+        _DIALS.take(max(1, quiet * len(detail_port_set(ports, s)) * (retries + 1)), cancel_event)
     phase(f"active scan · {value}")
     try:
         proc = _run_cancellable(cmd, 900, cancel_event)
