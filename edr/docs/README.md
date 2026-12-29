@@ -585,7 +585,7 @@ Asset 360 answers, for one IP / hostname / agent ID:
 | Splunk | management port (8089) reachable, token for a role with `search` on the host-log indexes and `index=notable` | log-source presence per host (live `tstats`), Enterprise Security notables as detections |
 | ServiceNow CMDB | planned: instance URL, `cmdb_read` user, CI class | inventory records |
 | Jaspersoft | planned: server URL, read-only user, report path (CSV) | inventory records |
-| Seceon NDR | webhook: Seceon POSTs alerts to `/api/seceon/webhook` with the `X-Webhook-Token` generated on the page; or an alert export upload (template "Seceon NDR alerts") | network detections per IP |
+| Seceon aiXDR / NEDR | REST API (URL + API key / bearer / basic / OAuth client credentials, tenant ID) pulled on a schedule; and / or webhook: Seceon POSTs alerts to `/api/seceon/webhook` with the `X-Webhook-Token`; or an alert export upload (template "Seceon NDR alerts") | network detections per IP, incidents, NEDR assets, indicators, top talkers, collector health ([seceon.md](seceon.md)) |
 
 **Patch & MBSS** (left menu): Satellite hosts with fixes waiting, errata across the fleet, and MBSS compliance by rule
 (which assets fail each point, with the fix) and by asset (each asset's failed points by control).
@@ -595,6 +595,14 @@ Asset 360 answers, for one IP / hostname / agent ID:
 - *Indirectly exposed*: CGNAT 100.64.0.0/10, plus the telecom ranges you add under *Indirect ranges*. Every asset inside them is listed.
 - *Shadow exposure*.
 - *Whitelisted*.
+
+### Asset 360: timeline, compare, Tenable and NEDR
+
+Details in [asset360.md](asset360.md). The header shows the explained **asset risk score** with its reasons, the last VA and
+Tenable scans, **Compare** (`/ip-search/?compare=a,b`) and **Open in…** quick actions. The **Timeline** tab adds inventory
+version changes and analyst activity, filters by range and kind, and exports to Excel / CSV (the evidence pack gets the same
+timeline sheet). **Related assets** has a graph view. Tenable findings and Seceon NEDR incidents / indicators appear when those
+connectors are set up and are hidden otherwise.
 
 ## Leadership & SOC
 
@@ -622,6 +630,61 @@ Asset 360 answers, for one IP / hostname / agent ID:
   - Splunk ES notables: by `owner`, from the `` `notable` `` macro; average time to close uses `review_time`.
 
   Names are merged case-insensitively. Excel export.
+
+## Tenable (`/tenable/`)
+
+Tenable Security Center (on-prem, default), Tenable Vulnerability Management (cloud) or Nessus Manager, over the API
+(Connectors → Tenable, or the Tenable page → Settings). Each pull (every 60 min by default, or Sync now) lists the scan
+results, imports every **new** completed result into **Vulnerabilities** like an uploaded scan (a VA job per LOB named
+`Tenable API · <scan>`, with new / fixed / reopened against the previous scan), pulls the Tenable assets and matches them to
+the LOB inventories. The page shows the last scan run, scans in the last 7 / 30 days, scan details with the VA jobs they
+became, Tenable assets not in any inventory, and inventory assets Tenable never scanned or has not scanned in N days.
+Asset 360 reads `/api/tenable/asset` for the last Tenable scan and findings of an asset. Details: [tenable.md](tenable.md).
+
+## Analyst attendance (`/attendance/`)
+
+Analysts mark their own status: Active, Busy (incident), On break, In meeting, Training, On leave or Off shift. A status
+can have an optional end time, after which it returns to Active on its own. Leave can be planned ahead by dates. The page
+has a live board with each analyst's load against capacity, counts, a timeline per day, a full history, and a daily
+summary (first and last active, working, break and meeting time), with Excel export. Only **Active** analysts are given
+detections by SOAR or console allocation; everyone else is skipped, with the reason. Portal viewers may set only their
+own status, once an admin links their sign-in to their roster entry. Details: [attendance.md](attendance.md).
+
+## Seceon NDR (`/ndr/`)
+
+Seceon aiXDR / OTM and its NEDR data are pulled over Seceon's REST API every 15 minutes (configurable). The page has these tabs:
+
+- **Overview**: alerts in the last 24 h and 7 days by severity, open incidents, collector health, top alerting assets,
+  alerts per LOB, top outbound talkers, and the NEDR coverage gaps with their trend.
+- **Alerts** and **Incidents** (MITRE tactic, owner, involved assets).
+- **Network assets**, with gap filters:
+  - *not in inventory*
+  - *no EDR agent* (no CrowdStrike agent)
+  - *risk ≥ 70*
+  - *inventory assets not seen for N days*
+- **Indicators**: the internal assets that touched each one.
+- **Traffic**: top talkers, inbound / outbound / internal.
+- **Settings**: connection, auth, tenant, TLS / CA, datasets with their endpoint paths, Test, Pull now, the pull log and the webhook token.
+
+Seceon's API is not public. The endpoint paths are defaults to check against your Seceon API guide, and field names are
+matched by alias. Alerts from the API, the webhook and uploads are stored once per Seceon alert ID. Asset 360 gets the
+asset's NEDR record, incidents and indicators. Details: [seceon.md](seceon.md).
+
+## ServiceNow CMDB, scorecards and the VM copy panel
+
+- **ServiceNow CMDB** (Inventory sources → ServiceNow CMDB): a scheduled, read-only Table API pull of CIs into each LOB as an
+  inventory type *ServiceNow CMDB* (versioned; a new version only when CIs changed; every record shows its source and
+  `sys_id`). Field map, LOB rules (by support group, business service or any field), Sync now, test, preview and a sync log.
+  CIs already in the LOB inventory are not added twice. Details: [servicenow.md](servicenow.md).
+- **Connector status** on Connectors: Splunk, ServiceNow and Satellite show *Connected* only after the last test or sync
+  succeeded ("Last sync 12m ago" or the error), not as soon as a URL is saved.
+- **Scorecards** (`/scorecards/`): every MSP graded A–E against the targets (EDR coverage, offline agents, scan coverage,
+  open critical, critical-risk assets), 30-day change, 90-day trend, a By-LOB roll-up, target editing and Excel export.
+- **LOB page → Overview:** IPs listed under more than one MSP of the LOB, grouped by MSP pair.
+- **EDR lookup:** near-miss hostnames (abc ~ abc1, ABC-01 ~ abc1) are listed for accept / reject review; Match Count,
+  Agents At This IP and Ambiguity columns flag several agents at one IP.
+- **VM copy (laptop):** Settings → VM copy shows the VM URL, last push (time, result, size), next scheduled push, Check VM
+  and Push to VM now (admins only); a "VM synced 5m ago" chip sits in the top bar.
 
 ## NIAM dump and integrations
 

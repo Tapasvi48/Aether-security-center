@@ -48,7 +48,8 @@ INTERNAL_SECRET = secrets.token_urlsafe(32)          # per process: only the in-
 # reached without a session: the signed ticket is the authentication
 TICKET_PATHS = {("GET", "/api/auth/portal"), ("POST", "/api/auth/portal/revoke"), ("GET", "/api/auth/config")}
 # a viewer may POST to these (they only read)
-VIEWER_POST_OK = {"/api/auth/logout", "/api/lookup", "/api/lookup/export"}
+VIEWER_POST_OK = {"/api/auth/logout", "/api/lookup", "/api/lookup/export",
+                  "/api/attendance/me"}   # an analyst's own status / leave only (app/attendance.py checks the roster link)
 # a viewer may not read these (a key that would let them write through a machine endpoint)
 ADMIN_ONLY_GET = {"/api/splunk/soar/key"}
 DEFAULT_PORTAL_PORT = 8700

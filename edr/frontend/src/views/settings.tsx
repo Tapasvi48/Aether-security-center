@@ -1,14 +1,15 @@
 "use client";
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, ChevronRight, KeyRound, Loader2, PlugZap, RefreshCw, Save, Trash2, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronRight, CloudUpload, KeyRound, Loader2, PlugZap, RefreshCw, Save, ServerCog, Trash2, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { fmtDt, parseTs } from "@/lib/format";
+import { fmtBytes, fmtDt, fmtN, fmtRel, parseTs } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Badge, Button, Callout, Card, CardHeader, Checkbox, Field, Input, Loading, PageHeader, Select, useConfirm } from "@/components/ui";
 import { SyncProgress, nextSyncLabel, useSyncStatus } from "@/components/sync-progress";
 import { FalconFeatures } from "@/components/falcon-features";
+import { useMirrorStatus } from "@/components/access";
 
 const CLOUD_LABEL: Record<string, string> = { "us-1": "US-1", "us-2": "US-2", "eu-1": "EU-1", "us-gov-1": "US-GOV-1", "us-gov-2": "US-GOV-2" };
 const INTERVALS: [string, string][] = [["15", "Every 15 minutes"], ["30", "Every 30 minutes"], ["60", "Every hour"], ["120", "Every 2 hours"], ["360", "Every 6 hours"], ["720", "Every 12 hours"], ["1440", "Once a day"], ["0", "Manual only"]];
@@ -47,6 +48,7 @@ export default function SettingsPage() {
           </div>
         </Card>
       </div>
+      <VmCopyCard />
       <SatelliteCard />
       <FalconFeatures />
       <History runs={st.runs} />
@@ -337,6 +339,69 @@ export function SatelliteCard() {
       <div className="border-t border-border px-4 py-2.5 text-[11.5px] text-muted">
         Read-only. The user needs Viewer permissions on hosts, content (Katello errata / packages) and compliance (OpenSCAP). Matching to assets is by IP and hostname.
       </div>
+    </Card>
+  );
+}
+
+/** Laptop -> VM copy (EDR_MIRROR_URL set on this console): where it pushes, how the last push went, when the next one is
+ *  due, and Check VM / Push now (admins). The VM itself shows its read-only banner instead. */
+function VmCopyCard() {
+  const qc = useQueryClient();
+  const { data } = useMirrorStatus();
+  const me = useQuery({ queryKey: ["auth-me"], queryFn: () => api<any>("/api/auth/me"), staleTime: 300_000, retry: false });
+  const [check, setCheck] = React.useState<any>(null);
+  const [busy, setBusy] = React.useState<"" | "check" | "push">("");
+  const [force, setForce] = React.useState(false);
+  const p = data?.role === "console" ? data.push : null;
+  if (!p?.url) return null;
+  const admin = (me.data?.role || "admin") === "admin";
+  const refresh = () => qc.invalidateQueries({ queryKey: ["mirror-status"] });
+  const doCheck = async () => {
+    setBusy("check"); setCheck(null);
+    try { const r = await api<any>("/api/mirror/check", { method: "POST" }); setCheck(r); r.ok ? toast.success(r.message) : toast.error(r.message); refresh(); }
+    catch (e: any) { toast.error(e.message); } finally { setBusy(""); }
+  };
+  const doPush = async () => {
+    setBusy("push");
+    try { await api("/api/mirror/push-now", { method: "POST", body: { force } }); toast.message("Push to the VM started"); setTimeout(refresh, 800); }
+    catch (e: any) { toast.error(e.message); } finally { setBusy(""); }
+  };
+  const failed = p.last_result === "failed";
+  const state = p.running ? <Badge tone="info"><RefreshCw className="size-3 animate-spin" /> Pushing…</Badge>
+    : failed ? <Badge tone="crit"><XCircle className="size-3" /> Last push failed</Badge>
+    : p.last_result ? <Badge tone="good"><CheckCircle2 className="size-3" /> In sync</Badge> : <Badge tone="warn">Not pushed yet</Badge>;
+  const counts = Object.entries(p.counts || {}).slice(0, 6) as [string, number][];
+  const chk = check || (p.last_check_at ? { ok: p.last_check_ok, message: p.last_check_message, at: p.last_check_at } : null);
+  return (
+    <Card className="mt-4" id="vm-copy">
+      <CardHeader title={<span className="flex items-center gap-2"><ServerCog className="size-4" /> VM copy (laptop → VM)</span>}
+        hint="this console pushes a read-only copy of its data to the VM; credentials and sign-in data never travel"
+        right={state} />
+      <div className="grid gap-3 px-4 pb-3 sm:grid-cols-2 xl:grid-cols-4">
+        <Stat label="VM URL" value={<span className="font-mono text-[12.5px]" title={p.url}>{p.url}</span>} />
+        <Stat label="Last push" value={p.last_push_at ? <span title={fmtDt(p.last_push_at)}>{fmtRel(p.last_push_at)} · {p.last_size ? fmtBytes(p.last_size) : "–"}</span> : "Never"} />
+        <Stat label="Last check for changes" value={p.last_checked_at ? <span title={fmtDt(p.last_checked_at)}>{fmtRel(p.last_checked_at)} · {p.last_result === "unchanged" ? "VM already up to date" : p.last_result || "–"}</span> : "–"} />
+        <Stat label="Next scheduled push" value={p.next_push_at ? <span title={`every ${Math.round(p.interval_s / 60)} min when the data changed`}>{fmtDt(p.next_push_at)}{p.pending_changes ? " · changes waiting" : ""}</span> : p.scheduler ? "–" : "Background push not running"} />
+      </div>
+      {failed && <div className="mx-4 mb-3"><Callout tone="crit">The last push failed{p.last_failed_at ? ` (${fmtRel(p.last_failed_at)})` : ""}: {p.last_error}. It is retried on the next round.</Callout></div>}
+      {chk && <div className="mx-4 mb-3"><Callout tone={chk.ok ? "good" : "crit"}>Check VM{chk.at ? ` (${fmtRel(chk.at)})` : ""}: {chk.message}</Callout></div>}
+      <div className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-3">
+        {admin ? <>
+          <Button size="sm" onClick={doCheck} loading={busy === "check"} disabled={!!busy}><PlugZap /> Check VM</Button>
+          <Button size="sm" variant="primary" onClick={doPush} loading={busy === "push"} disabled={!!busy || p.running}><CloudUpload /> Push to VM now</Button>
+          <Checkbox checked={force} onChange={setForce} label="even if nothing changed" />
+        </> : <span className="text-[12.5px] text-muted">Your role is viewer: only an admin can check or push the VM copy.</span>}
+        <span className="ml-auto text-[12px] text-muted">
+          {p.pushes ? `${fmtN(p.pushes)} pushes` : ""}{p.last_duration_s ? ` · last took ${p.last_duration_s}s` : ""}{p.last_db_size ? ` · database ${fmtBytes(p.last_db_size)}` : ""}
+          {p.insecure ? " · TLS not verified (EDR_MIRROR_INSECURE)" : ""}
+        </span>
+      </div>
+      {counts.length > 0 && (
+        <div className="flex flex-wrap gap-2 border-t border-border px-4 py-2.5 text-[12px] text-fg-2">
+          <span className="text-muted">On the VM after the last push:</span>
+          {counts.map(([k, n]) => <span key={k}><b className="tabular">{fmtN(n)}</b> {k.replace(/_/g, " ")}</span>)}
+        </div>
+      )}
     </Card>
   );
 }

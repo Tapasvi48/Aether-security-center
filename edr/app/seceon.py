@@ -22,16 +22,18 @@ FIELDS = [("alert_id", "Alert ID", False), ("created_at", "Time", True), ("sever
           ("host", "Host", False), ("description", "Description", False), ("status", "Status", False)]
 KEYS = [k for k, _, _ in FIELDS]
 ALIASES = {
-    "alert_id": ["alertid", "id", "incidentid", "alertno", "ticketid", "eventid"],
-    "created_at": ["time", "timestamp", "createdat", "created", "detectedtime", "detectiontime", "eventtime", "date", "firstseen"],
-    "severity": ["severity", "priority", "risk", "risklevel", "threatlevel"],
-    "name": ["alertname", "name", "alert", "threat", "threatname", "title", "rule", "detection", "signature"],
-    "category": ["category", "tactic", "type", "threattype", "alerttype", "killchain"],
-    "src_ip": ["sourceip", "srcip", "src", "source", "attackerip", "clientip"],
-    "dst_ip": ["destinationip", "dstip", "dst", "destination", "victimip", "targetip", "serverip"],
-    "host": ["host", "hostname", "asset", "assetname", "device", "entity"],
-    "description": ["description", "details", "message", "summary", "info"],
-    "status": ["status", "state", "disposition"],
+    "alert_id": ["alertid", "alertuuid", "alertguid", "id", "uuid", "incidentid", "alertno", "ticketid", "eventid", "detectionid"],
+    "created_at": ["time", "timestamp", "createdat", "created", "createdtime", "detectedat", "detectedtime", "detectiontime", "eventtime",
+                   "alerttime", "starttime", "date", "firstseen", "ts"],
+    "severity": ["severity", "severityname", "severitylabel", "priority", "risk", "risklevel", "riskscore", "threatlevel", "threatscore"],
+    "name": ["alertname", "name", "alert", "alerttitle", "threat", "threatname", "title", "rule", "rulename", "detection", "detectionname",
+             "signature", "usecase"],
+    "category": ["category", "tactic", "mitretactic", "type", "threattype", "threatcategory", "alerttype", "killchain", "killchainphase"],
+    "src_ip": ["sourceip", "srcip", "src", "sourceaddress", "srcaddr", "source", "attackerip", "clientip", "originip"],
+    "dst_ip": ["destinationip", "dstip", "dst", "destinationaddress", "dstaddr", "destination", "victimip", "targetip", "serverip"],
+    "host": ["host", "hostname", "asset", "assetname", "device", "devicename", "entity", "entityname"],
+    "description": ["description", "details", "message", "summary", "info", "narrative"],
+    "status": ["status", "state", "disposition", "workflowstatus", "alertstatus"],
 }
 WEBHOOK_KEYS = {k: v for k, v in ALIASES.items()}
 SEV = {"critical": "Critical", "high": "High", "medium": "Medium", "moderate": "Medium", "low": "Low", "info": "Informational",
@@ -67,7 +69,15 @@ COLS = "id, created_at, severity, name, category, src_ip, dst_ip, host, descript
 
 
 def _store(c, rows):
-    c.executemany(f"INSERT OR REPLACE INTO ndr_alerts({COLS}) VALUES ({','.join('?' * 13)})", rows)
+    """Insert, or update an alert already stored under the same id (webhook, API pull and upload are de-duplicated by Seceon's
+    alert id): the alert's fields follow the newest copy, `source` and `received_at` stay those of the first arrival."""
+    c.executemany(f"""INSERT INTO ndr_alerts({COLS}) VALUES ({','.join('?' * 13)})
+                      ON CONFLICT(id) DO UPDATE SET created_at=excluded.created_at, severity=excluded.severity,
+                        name=COALESCE(NULLIF(excluded.name,''), ndr_alerts.name), category=COALESCE(NULLIF(excluded.category,''), ndr_alerts.category),
+                        src_ip=COALESCE(NULLIF(excluded.src_ip,''), ndr_alerts.src_ip), dst_ip=COALESCE(NULLIF(excluded.dst_ip,''), ndr_alerts.dst_ip),
+                        host=COALESCE(NULLIF(excluded.host,''), ndr_alerts.host),
+                        description=COALESCE(NULLIF(excluded.description,''), ndr_alerts.description),
+                        status=COALESCE(NULLIF(excluded.status,''), ndr_alerts.status), raw=excluded.raw""", rows)
 
 
 # ------------------------------------------------------------------ upload (Excel / CSV export)
@@ -154,13 +164,14 @@ def ndr_commit(data: dict = Body(...)):
 def _pick(obj, keys):
     flat = {}
 
-    def walk(o, depth=0):
+    def walk(o, depth=0):  # a record's own fields win over same-named fields of nested objects ({"id": .., "mitre": {"id": ..}})
         if isinstance(o, dict) and depth < 3:
             for k, v in o.items():
-                if isinstance(v, (dict, list)):
-                    walk(v, depth + 1)
-                else:
+                if not isinstance(v, (dict, list)):
                     flat.setdefault(_norm(k), v)
+            for k, v in o.items():
+                if isinstance(v, dict):
+                    walk(v, depth + 1)
     walk(obj)
     return next((flat[a] for a in keys if a in flat and flat[a] not in (None, "")), "")
 
@@ -186,6 +197,9 @@ async def seceon_webhook(request: Request, token: str = Query("")):
             rows.append(_row(d, now, "webhook"))
     with db.get_conn() as c:
         _store(c, rows)
+    if rows:
+        from .seceon_api import remember
+        remember({"webhook_at": now, "webhook_n": len(rows)})
     return {"ok": True, "received": len(rows)}
 
 
@@ -193,8 +207,9 @@ async def seceon_webhook(request: Request, token: str = Query("")):
 def seceon_config():
     with db.get_conn() as c:
         n = db.one(c, "SELECT COUNT(*) n, MAX(received_at) last, SUM(source='webhook') via_webhook FROM ndr_alerts")
+    from .seceon_api import public_config
     return {"token_set": bool(db.get_settings().get("seceon_webhook_token")), "alerts": n["n"] or 0, "last": n["last"],
-            "via_webhook": n["via_webhook"] or 0, "path": "/api/seceon/webhook", "demo": config.DEMO}
+            "via_webhook": n["via_webhook"] or 0, "path": "/api/seceon/webhook", "demo": config.DEMO, "api": public_config()}
 
 
 @router.post("/api/seceon/token")
@@ -208,12 +223,19 @@ def seceon_new_token():
 # ------------------------------------------------------------------ per asset
 @router.get("/api/asset/ndr")
 def asset_ndr(ips: str = "", hosts: str = "", date_from: str = Query("", alias="from"), date_to: str = Query("", alias="to")):
+    """Seceon on Asset 360: the NDR alerts of the asset (as source or destination, or by host name) in the date range, plus the
+    NEDR record of the asset (last seen, risk), the incidents that involve it and the threat indicators it touched."""
     from datetime import datetime, timedelta, timezone
     ip_l = [db.canon_ip(i) for i in ips.split(",") if i]
     hn_l = [db.norm_hostname(h) for h in hosts.split(",") if h]
     now = datetime.now(timezone.utc)
-    d_from = date_from or (now - timedelta(days=7)).strftime("%Y-%m-%d")
-    d_to = date_to or now.strftime("%Y-%m-%d")
+    d_from = (date_from or (now - timedelta(days=7)).strftime("%Y-%m-%d"))[:10]
+    d_to = (date_to or now.strftime("%Y-%m-%d"))[:10]
+    try:  # a plain range on the stored ISO text (uses the created_at index): d_from 00:00 up to, not including, the day after d_to
+        upto = (datetime.strptime(d_to, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+        datetime.strptime(d_from, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(400, "from / to must be dates (YYYY-MM-DD)")
     w, params = [], []
     if ip_l:
         ph = ",".join("?" * len(ip_l))
@@ -223,14 +245,16 @@ def asset_ndr(ips: str = "", hosts: str = "", date_from: str = Query("", alias="
         w.append(f"LOWER(host) IN ({','.join('?' * len(hn_l))})")
         params += hn_l
     if not w:
-        return {"rows": [], "counts": {}}
+        return {"rows": [], "counts": {}, "incidents": [], "nedr": [], "indicators": [], "peers": []}
+    from . import seceon_api
     with db.get_conn() as c:
         rows = db.rows(c, f"""SELECT id, created_at, severity, name, category, src_ip, dst_ip, host, description, status, source
-                              FROM ndr_alerts WHERE ({' OR '.join(w)}) AND substr(created_at,1,10) BETWEEN ? AND ?
-                              ORDER BY created_at DESC LIMIT 1000""", params + [d_from, d_to])
+                              FROM ndr_alerts WHERE ({' OR '.join(w)}) AND created_at >= ? AND created_at < ?
+                              ORDER BY created_at DESC LIMIT 1000""", params + [d_from, upto])
         any_data = c.execute("SELECT 1 FROM ndr_alerts LIMIT 1").fetchone() is not None
+        extra = seceon_api.asset_context(c, ip_l, hn_l, d_from, upto)
     counts = {}
     for r in rows:
         counts[r["severity"]] = counts.get(r["severity"], 0) + 1
         r["direction"] = "attacker" if r["src_ip"] in ip_l else "target" if r["dst_ip"] in ip_l else ""
-    return {"rows": rows, "counts": counts, "from": d_from, "to": d_to, "configured": any_data or config.DEMO}
+    return {"rows": rows, "counts": counts, "from": d_from, "to": d_to, "configured": any_data or config.DEMO, **extra}

@@ -79,11 +79,11 @@ export default function SplunkView() {
           {tab === "usecases" && <UseCases state={state} set={set} replaceAll={replaceAll} />}
           {tab === "coverage" && <Coverage state={state} set={set} replaceAll={replaceAll} lobs={s.by_lob} />}
           {tab === "hosts" && <Hosts state={state} set={set} replaceAll={replaceAll} />}
-          {tab === "sources" && <Sources />}
+          {tab === "sources" && <Sources state={state} set={set} replaceAll={replaceAll} />}
           {tab === "eps" && <Eps />}
           {tab === "notables" && <Notables state={state} set={set} replaceAll={replaceAll} />}
-          {tab === "indexes" && <Indexes />}
-          {tab === "forwarders" && <Forwarders />}
+          {tab === "indexes" && <Indexes state={state} set={set} replaceAll={replaceAll} />}
+          {tab === "forwarders" && <Forwarders state={state} set={set} replaceAll={replaceAll} />}
           {tab === "sync" && <SyncTab st={st} sync={sync} configured={!!s.configured} demo={!!s.demo} />}
         </>
       )}
@@ -154,7 +154,11 @@ function Workload({ rows }: { rows: any[] }) {
       <CardHeader title="Analyst workload" hint="open detections by owner in the window — the queue SOAR balances against" />
       <SimpleTable rows={rows} maxHeight="40vh" empty="No owned detections" columns={[
         { key: "owner", label: "Owner", render: (r: any) => <span className="font-medium">{r.owner}</span> },
-        { key: "status", label: "Status", render: (r: any) => r.status ? <Badge tone={STATUS_TONE[r.status]}>{r.status}</Badge> : <span className="text-muted">not on roster</span> },
+        { key: "status", label: "Status", render: (r: any) => r.status ? (
+          <span className="flex items-center gap-1.5" title={r.allocatable ? "Active: SOAR / manual allocation can pick this analyst" : `Skipped by allocation: ${r.not_allocatable_reason}`}>
+            <Badge tone={STATUS_TONE[r.status] || "neutral"}>{r.status_label || r.status}</Badge>
+            {!r.allocatable && <span className="text-[11px] text-muted">skipped</span>}
+          </span>) : <span className="text-muted">not on roster</span> },
         { key: "open", label: "Open", num: true, render: (r: any) => <b>{fmtN(r.open)}</b> },
         { key: "open_crit_high", label: "Crit / High", num: true, render: (r: any) => <span className={r.open_crit_high ? "text-crit-fg" : ""}>{fmtN(r.open_crit_high)}</span> },
         { key: "closed", label: "Closed", num: true, render: (r: any) => fmtN(r.closed) },
@@ -164,8 +168,10 @@ function Workload({ rows }: { rows: any[] }) {
   );
 }
 
-const STATUS_TONE: Record<string, any> = { available: "good", busy: "warn", break: "info", offline: "neutral" };
-const STATUSES = ["available", "busy", "break", "offline"];
+// attendance statuses (app/attendance.py): available is shown as "Active"; only Active analysts are allocated work
+const STATUS_TONE: Record<string, any> = { available: "good", busy: "serious", break: "warn", meeting: "info", training: "violet", leave: "neutral", offline: "neutral" };
+const STATUS_LABEL: [string, string][] = [["available", "Active"], ["busy", "Busy (incident)"], ["break", "On break"], ["meeting", "In meeting"],
+  ["training", "Training"], ["leave", "On leave"], ["offline", "Off shift"]];
 
 function AnalystRoster() {
   const qc = useQueryClient();
@@ -185,7 +191,7 @@ function AnalystRoster() {
   return (
     <Card>
       <CardHeader title={<span className="flex items-center gap-2"><Users className="size-4 text-accent" /> Analyst roster &amp; status</span>}
-        hint="each analyst sets their status; SOAR reads it to auto-allocate" right={<Button size="sm" onClick={() => setAdding((v) => !v)}>{adding ? <X /> : <Plus />}{adding ? "Cancel" : "Add"}</Button>} />
+        hint={<span>each analyst sets their status on <Link className="text-accent-fg hover:underline" href="/attendance/">Analyst attendance</Link>; only Active analysts are allocated</span>} right={<Button size="sm" onClick={() => setAdding((v) => !v)}>{adding ? <X /> : <Plus />}{adding ? "Cancel" : "Add"}</Button>} />
       {adding && (
         <div className="grid gap-2 border-b border-border bg-surface-2/50 p-3 sm:grid-cols-[1.4fr_1.6fr_1fr_0.7fr_auto]">
           <Input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
@@ -199,7 +205,11 @@ function AnalystRoster() {
         { key: "name", label: "Analyst", render: (r: any) => <span><b>{r.name}</b>{r.email ? <span className="block text-[11px] text-muted">{r.email}</span> : null}</span> },
         { key: "shift", label: "Shift", render: (r: any) => r.shift || <span className="text-muted">–</span> },
         { key: "status", label: "Status", render: (r: any) => (
-          <Select className="w-32" value={r.status} onChange={(v) => setStatus(r.id, v)} options={STATUSES.map((s) => ({ value: s, label: s }))} />) },
+          <span className="flex flex-col gap-0.5" title={r.allocatable ? "Gets new detections" : `Skipped by allocation: ${r.not_allocatable_reason}`}>
+            <Select className="w-36" value={r.status} onChange={(v) => setStatus(r.id, v)}
+              options={(data.status_meta?.map((m: any) => [m.key, m.label] as [string, string])) || STATUS_LABEL} />
+            {r.status_until && <span className="text-[10.5px] text-muted">until {fmtDt(r.status_until).slice(r.status === "leave" ? 0 : 11)}</span>}
+          </span>) },
         { key: "open_load", label: "Load", num: true, render: (r: any) => <span className={r.open_load > r.max_load ? "text-crit-fg" : ""}>{fmtN(r.open_load)} / {fmtN(r.max_load)}</span> },
         { key: "active", label: "", sort: false, render: (r: any) => (
           <div className="flex justify-end gap-1">
@@ -392,19 +402,17 @@ function Hosts({ state, set, replaceAll }: any) {
   );
 }
 
-function Sources() {
-  const { data } = useQuery({ queryKey: ["splunk-sources"], queryFn: () => api<any>("/api/splunk/sources") });
-  if (!data) return <Loading />;
+function Sources({ state, set, replaceAll }: any) {
+  const cols: Column[] = [
+    { key: "idx", label: "Index", render: (r) => <b>{r.idx}</b> }, { key: "sourcetype", label: "Sourcetype" },
+    { key: "status", label: "Status", render: (r) => <Badge tone={LOG_TONE[r.status]}>{r.status}</Badge> },
+    { key: "hosts", label: "Hosts", num: true, render: (r) => fmtN(r.hosts) }, { key: "events_7d", label: "Events 7 d", num: true, render: (r) => fmtN(r.events_7d) },
+    { key: "eps", label: "Avg EPS", num: true, render: (r) => fmtN(r.eps) }, { key: "last_seen", label: "Last event", render: (r) => fmtRel(r.last_seen) },
+    { key: "first_seen", label: "First seen", render: (r) => fmtDt(r.first_seen).slice(0, 10) }];
   return (
-    <Card>
-      <CardHeader title="Log sources (index · sourcetype)" hint="7-day volume, hosts sending it, newest event — a source with no event in the silent window is Stale" />
-      <SimpleTable rows={data.rows} maxHeight="65vh" columns={[
-        { key: "idx", label: "Index", render: (r: any) => <b>{r.idx}</b> }, { key: "sourcetype", label: "Sourcetype" },
-        { key: "status", label: "Status", render: (r: any) => <Badge tone={LOG_TONE[r.status]}>{r.status}</Badge> },
-        { key: "hosts", label: "Hosts", num: true, render: (r: any) => fmtN(r.hosts) }, { key: "events_7d", label: "Events 7 d", num: true, render: (r: any) => fmtN(r.events_7d) },
-        { key: "eps", label: "Avg EPS", num: true, render: (r: any) => fmtN(r.eps) }, { key: "last_seen", label: "Last event", render: (r: any) => fmtRel(r.last_seen) },
-        { key: "first_seen", label: "First seen", render: (r: any) => fmtDt(r.first_seen).slice(0, 10) }]} />
-    </Card>
+    <DataTable endpoint="/api/splunk/sources" columns={cols} state={state} setState={set} omit={["tab"]} storageKey="splunk-sources" noun="log sources"
+      sortable={false} rowKey={(r: any) => `${r.idx}|${r.sourcetype}`} onReset={() => replaceAll({ tab: "sources" })}
+      title={<span className="text-[13px] text-fg-2">Index · sourcetype — 7-day volume, hosts sending it, newest event; a source with no event in the silent window is Stale</span>} />
   );
 }
 
@@ -449,10 +457,16 @@ function Notables({ state, set, replaceAll }: any) {
   );
 }
 
-function Indexes() {
-  const { data } = useQuery({ queryKey: ["splunk-indexes"], queryFn: () => api<any>("/api/splunk/indexes") });
+function Indexes({ state, set, replaceAll }: any) {
   const { data: lic } = useQuery({ queryKey: ["splunk-license"], queryFn: () => api<any>("/api/splunk/license", { params: { days: 30 } }) });
-  if (!data) return <Loading />;
+  const cols: Column[] = [
+    { key: "name", label: "Index", render: (r) => <b>{r.name}</b> },
+    { key: "stale", label: "State", render: (r) => r.disabled ? <Badge>disabled</Badge> : r.stale ? <Badge tone="warn"><AlertTriangle className="mr-1 inline size-3" />no event in 24 h</Badge> : <Badge tone="good">receiving</Badge> },
+    { key: "size_mb", label: "Size", num: true, render: (r) => r.size_mb >= 1024 ? `${fmtN(Math.round(r.size_mb / 1024))} GB` : `${fmtN(Math.round(r.size_mb))} MB` },
+    { key: "events", label: "Events", num: true, render: (r) => fmtN(r.events) },
+    { key: "license_gb_day", label: "License GB / day", num: true, render: (r) => fmtN(r.license_gb_day) },
+    { key: "retention_days", label: "Retention", num: true, render: (r) => `${fmtN(r.retention_days)} d` },
+    { key: "max_time", label: "Newest event", render: (r) => fmtRel(r.max_time) }, { key: "min_time", label: "Oldest event", render: (r) => fmtDt(r.min_time).slice(0, 10) }];
   return (
     <div className="space-y-4">
       <Card>
@@ -460,34 +474,26 @@ function Indexes() {
         <div className="px-3 pb-3">{lic?.rows?.length ? <DayBars data={lic.rows} height={240} series={lic.indexes.map((i: string, k: number) => ({ key: i, label: i, color: PALETTE[k % PALETTE.length] }))} />
           : <div className="p-4 text-[12.5px] text-muted">No license data (no access to _internal, or not synced yet).</div>}</div>
       </Card>
-      <Card>
-        <CardHeader title="Indexes" hint="size, events, retention, newest event — an index with no event in a day is flagged" />
-        <SimpleTable rows={data.rows} maxHeight="50vh" columns={[
-          { key: "name", label: "Index", render: (r: any) => <b>{r.name}</b> },
-          { key: "stale", label: "State", render: (r: any) => r.disabled ? <Badge>disabled</Badge> : r.stale ? <Badge tone="warn"><AlertTriangle className="mr-1 inline size-3" />no event in 24 h</Badge> : <Badge tone="good">receiving</Badge> },
-          { key: "size_mb", label: "Size", num: true, render: (r: any) => r.size_mb >= 1024 ? `${fmtN(Math.round(r.size_mb / 1024))} GB` : `${fmtN(Math.round(r.size_mb))} MB` },
-          { key: "events", label: "Events", num: true, render: (r: any) => fmtN(r.events) },
-          { key: "license_gb_day", label: "License GB / day", num: true, render: (r: any) => fmtN(r.license_gb_day) },
-          { key: "retention_days", label: "Retention", num: true, render: (r: any) => `${fmtN(r.retention_days)} d` },
-          { key: "max_time", label: "Newest event", render: (r: any) => fmtRel(r.max_time) }, { key: "min_time", label: "Oldest event", render: (r: any) => fmtDt(r.min_time).slice(0, 10) }]} />
-      </Card>
+      <DataTable endpoint="/api/splunk/indexes" columns={cols} state={state} setState={set} omit={["tab"]} storageKey="splunk-indexes" noun="indexes"
+        sortable={false} rowKey={(r: any) => r.name} onReset={() => replaceAll({ tab: "indexes" })}
+        title={<span className="text-[13px] text-fg-2">Indexes — size, events, retention, newest event; an index with no event in a day is flagged</span>} />
     </div>
   );
 }
 
-function Forwarders() {
-  const { data } = useQuery({ queryKey: ["splunk-forwarders"], queryFn: () => api<any>("/api/splunk/forwarders") });
-  if (!data) return <Loading />;
+function Forwarders({ state, set, replaceAll }: any) {
+  const [versions, setVersions] = React.useState<any[]>([]);
+  const cols: Column[] = [
+    { key: "hostname", label: "Forwarder", render: (r) => <b>{r.hostname}</b> }, { key: "ip", label: "IP" }, { key: "version", label: "Version" },
+    { key: "os", label: "OS" }, { key: "last_seen", label: "Last connected", render: (r) => fmtRel(r.last_seen) },
+    { key: "asset_ip", label: "Asset", render: (r) => r.asset_ip ? <Link className="text-accent-fg hover:underline" href={`/ip-search/?q=${r.asset_ip}`}>{r.asset_ip}</Link> : "–" }];
   return (
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_300px]">
-      <Card>
-        <CardHeader title="Universal forwarders" hint="connected to the indexers in the last 24 h (needs read access to _internal)" />
-        <SimpleTable rows={data.rows} maxHeight="65vh" empty="No forwarder data" columns={[
-          { key: "hostname", label: "Forwarder", render: (r: any) => <b>{r.hostname}</b> }, { key: "ip", label: "IP" }, { key: "version", label: "Version" },
-          { key: "os", label: "OS" }, { key: "last_seen", label: "Last connected", render: (r: any) => fmtRel(r.last_seen) },
-          { key: "asset_ip", label: "Asset", render: (r: any) => r.asset_ip ? <Link className="text-accent-fg hover:underline" href={`/ip-search/?q=${r.asset_ip}`}>{r.asset_ip}</Link> : "–" }]} />
-      </Card>
-      <Card><CardHeader title="Versions" /><div className="px-4 pb-4"><HBars items={data.versions.map((v: any) => ({ label: v.version || "unknown", n: v.n }))} /></div></Card>
+      <DataTable endpoint="/api/splunk/forwarders" columns={cols} state={state} setState={set} omit={["tab"]} storageKey="splunk-forwarders" noun="forwarders"
+        sortable={false} rowKey={(r: any) => `${r.hostname}|${r.ip}`} onReset={() => replaceAll({ tab: "forwarders" })} emptyText="No forwarder data"
+        onData={(d: any) => d?.versions && setVersions(d.versions)}
+        title={<span className="text-[13px] text-fg-2">Universal forwarders connected to the indexers in the last 24 h (needs read access to _internal)</span>} />
+      <Card className="self-start"><CardHeader title="Versions" /><div className="px-4 pb-4">{versions.length ? <HBars items={versions.map((v: any) => ({ label: v.version || "unknown", n: v.n }))} /> : <div className="text-[12.5px] text-muted">–</div>}</div></Card>
     </div>
   );
 }

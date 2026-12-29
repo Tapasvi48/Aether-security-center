@@ -19,11 +19,13 @@ export function EdrLookup({ open, onOpenChange }: { open: boolean; onOpenChange:
   const [hnCol, setHnCol] = React.useState("");
   const [mode, setMode] = React.useState("both");
   const [preview, setPreview] = React.useState<any>(null);
+  // possible-match review: row_no -> accepted aid, or "" for rejected (sent as accept / reject with Check and the download)
+  const [dec, setDec] = React.useState<Record<number, string>>({});
   const [busy, setBusy] = React.useState(false);
   const [drag, setDrag] = React.useState(false);
   const fileRef = React.useRef<HTMLInputElement>(null);
   const run = async (fn: () => Promise<void>) => { setBusy(true); try { await fn(); } catch (e: any) { toast.error(e.message); } finally { setBusy(false); } };
-  const take = (r: any) => { setP(r); setIpCol(r.ip_col || ""); setHnCol(r.host_col || ""); setMode(r.mode || "both"); setPreview(null); };
+  const take = (r: any) => { setP(r); setIpCol(r.ip_col || ""); setHnCol(r.host_col || ""); setMode(r.mode || "both"); setPreview(null); setDec({}); };
   const onFile = (f?: File) => f && run(async () => {
     const fd = new FormData();
     fd.append("file", f);
@@ -33,7 +35,10 @@ export function EdrLookup({ open, onOpenChange }: { open: boolean; onOpenChange:
   const reparse = (patch: any) => run(async () => take(await api<any>("/api/edr-lookup/parse", { method: "POST",
     body: { token: p.token, sheet: p.sheet, header_row: p.header_row, ...patch } })));
   const params = () => ({ token: p.token, sheet: p.sheet, header_row: String(p.header_row), ip_col: mode === "hostname" ? "" : ipCol,
-    host_col: mode === "ip" ? "" : hnCol, mode });
+    host_col: mode === "ip" ? "" : hnCol, mode,
+    accept: Object.entries(dec).filter(([, a]) => a).map(([r, a]) => `${r}:${a}`).join(","),
+    reject: Object.entries(dec).filter(([, a]) => !a).map(([r]) => r).join(",") });
+  const decide = (row: number, aid: string | null) => setDec((d) => { const n = { ...d }; if (aid === null) delete n[row]; else n[row] = aid; return n; });
   const ready = p && ((mode === "ip" && ipCol) || (mode === "hostname" && hnCol) || (mode === "both" && (ipCol || hnCol)));
   const colOpts = [{ value: "", label: "— none —" }, ...(p?.headers || []).map((h: string) => ({ value: h, label: h }))];
   const sample = (h: string) => { if (!p || !h) return ""; const i = p.headers.indexOf(h); return p.sample.map((r: string[]) => r[i]).filter(Boolean).slice(0, 2).join(" · "); };
@@ -89,6 +94,8 @@ export function EdrLookup({ open, onOpenChange }: { open: boolean; onOpenChange:
               <div className="flex flex-wrap items-center gap-2 text-[13px]">
                 <span className="text-muted">{fmtN(preview.rows)} rows{preview.duplicates ? ` · ${fmtN(preview.duplicates)} flagged duplicate` : ""}{preview.distinct_agents != null ? ` · ${fmtN(preview.distinct_agents)} distinct agents matched` : ""}:</span>
                 {preview.counts.map(([k, n]: [string, number]) => <Badge key={k} tone={TONE[k] || "neutral"}>{k} {fmtN(n)}</Badge>)}
+                {preview.ambiguous_ip > 0 && <Badge tone="warn" title="rows whose IP is carried by more than one CrowdStrike agent">IP on several agents {fmtN(preview.ambiguous_ip)}</Badge>}
+                {preview.possible_total > 0 && <Badge tone="violet" title="near-miss hostnames listed for review below">Possible matches {fmtN(preview.possible_total)}</Badge>}
               </div>
               <div className="overflow-hidden rounded-xl border border-border">
                 <SimpleTable rows={preview.sample} maxHeight="34vh" columns={[
@@ -98,13 +105,73 @@ export function EdrLookup({ open, onOpenChange }: { open: boolean; onOpenChange:
                   { key: "edr_match", label: "Match by", wrap: true, render: (r: any) => <span className="text-[12px] text-fg-2">{r.edr_match || "–"}</span> },
                   { key: "matched_aid", label: "AID", render: (r: any) => <span className="font-mono text-[11px]">{r.matched_aid || "–"}</span> },
                   { key: "ip_type", label: "IP type", render: (r: any) => r.ip_type || "–" },
-                  { key: "cs_hostname", label: "CrowdStrike host" }, { key: "cs_last_seen", label: "Last seen" }]} />
+                  { key: "cs_hostname", label: "CrowdStrike host" }, { key: "cs_last_seen", label: "Last seen" },
+                  { key: "match_count", label: "Matches", num: true, render: (r: any) => r.match_count > 1 ? <Badge tone="warn">{r.match_count}</Badge> : (r.match_count ?? "–") },
+                  { key: "ambiguity", label: "Ambiguity", wrap: true, render: (r: any) => r.ambiguity ? <span className="text-[12px] text-warn-fg">{r.ambiguity}</span> : <span className="text-muted">–</span> },
+                  { key: "possible_match", label: "Possible match", wrap: true, render: (r: any) => r.review ? <Badge tone={r.review === "Accepted" ? "good" : "neutral"}>{r.review}</Badge> : r.possible_match ? <span className="text-[12px] text-violet-fg">review below</span> : <span className="text-muted">–</span> }]} />
               </div>
               <div className="text-[12px] text-muted">First 30 rows shown; the download has every row.</div>
+              {preview.possible_total > 0 && <Review preview={preview} dec={dec} decide={decide} />}
             </div>
           )}
         </div>
       )}
     </Modal>
+  );
+}
+
+/** Near-miss hostnames (abc ~ abc1, ABC-01 ~ abc1) for rows that matched no agent by name. Accept one candidate or reject
+ *  the row; decisions go into the next Check and into the downloaded Excel ("Possible match accepted on review"). */
+function Review({ preview, dec, decide }: { preview: any; dec: Record<number, string>; decide: (row: number, aid: string | null) => void }) {
+  const [onlyOpen, setOnlyOpen] = React.useState(false);
+  const rows: any[] = (preview.possible || []).filter((v: any) => !onlyOpen || !(v.row_no in dec));
+  const nAcc = Object.values(dec).filter(Boolean).length, nRej = Object.values(dec).filter((a) => !a).length;
+  return (
+    <div className="rounded-xl border border-border">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border bg-surface-2 px-3 py-2 text-[12.5px]">
+        <b>Possible matches to review</b>
+        <span className="text-muted">{fmtN(preview.possible_total)} rows · hostname differs only by case, separators, leading zeros or a number suffix</span>
+        <span className="ml-auto flex items-center gap-2">
+          {nAcc > 0 && <Badge tone="good">{nAcc} accepted</Badge>}{nRej > 0 && <Badge>{nRej} rejected</Badge>}
+          <label className="flex items-center gap-1 text-[12px] text-fg-2"><input type="checkbox" checked={onlyOpen} onChange={(e) => setOnlyOpen(e.target.checked)} /> undecided only</label>
+        </span>
+      </div>
+      <div className="max-h-[36vh] divide-y divide-border overflow-auto scroll-thin">
+        {rows.map((v: any) => {
+          const d = dec[v.row_no];
+          return (
+            <div key={v.row_no} className={cn("px-3 py-2", d === "" && "opacity-60")}>
+              <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                <span className="text-muted">Row {v.row_no + 1}</span>
+                <b className="font-mono">{v.file_hostname || v.hostname}</b>{v.file_ip && <span className="font-mono text-fg-2">{v.file_ip}</span>}
+                <Badge tone={TONE[v.edr_status] || "neutral"}>{v.edr_status}</Badge>
+                <span className="ml-auto flex gap-1">
+                  {d !== undefined && <Button size="sm" variant="ghost" onClick={() => decide(v.row_no, null)}>Undo</Button>}
+                  <Button size="sm" variant={d === "" ? "soft" : "ghost"} onClick={() => decide(v.row_no, "")}>Reject</Button>
+                </span>
+              </div>
+              <div className="mt-1.5 space-y-1">
+                {v.candidates.map((c: any) => (
+                  <div key={c.aid} className={cn("flex flex-wrap items-center gap-2 rounded-lg px-2 py-1 text-[12px]", d === c.aid ? "bg-good-soft" : "bg-surface-2")}>
+                    <Badge tone={c.confidence === "high" ? "good" : "warn"} title={c.confidence === "high" ? "the row's IP is on a NIC of this agent" : "hostname only"}>{c.confidence}</Badge>
+                    <b>{c.hostname}</b><Badge tone={TONE[c.status] || "neutral"}>{c.status}</Badge>
+                    <span className="font-mono text-[11px] text-muted">{c.aid}</span>
+                    {c.conn_ip && <span className="font-mono text-[11px] text-fg-2">{c.conn_ip}</span>}
+                    <span className="min-w-0 flex-1 truncate text-fg-2" title={c.reason}>{c.reason}</span>
+                    <Button size="sm" variant={d === c.aid ? "primary" : "default"} onClick={() => decide(v.row_no, c.aid)}>{d === c.aid ? "Accepted" : "Accept"}</Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+        {!rows.length && <div className="px-3 py-4 text-center text-[12.5px] text-muted">Everything reviewed.</div>}
+      </div>
+      <div className="border-t border-border px-3 py-2 text-[11.5px] text-muted">
+        Decisions are kept in this dialog only (nothing is saved). Press <b>Check</b> to recount, then <b>Download matched Excel</b>: accepted rows get the agent with
+        “Possible match accepted on review”, and the file has Match Count, Agents At This IP, Ambiguity, Possible Match and Review Decision columns.
+        {preview.possible_total > (preview.possible || []).length && <> Only the first {fmtN((preview.possible || []).length)} are listed here; the Excel lists all.</>}
+      </div>
+    </div>
   );
 }

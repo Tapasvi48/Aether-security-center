@@ -18,13 +18,16 @@ from fastapi import APIRouter, Body, Header, HTTPException, Request
 from .params import flag_param
 from . import config, db
 from . import splunk_sync as ss
+from . import attendance as att
 
 router = APIRouter()
 ISO = "%Y-%m-%dT%H:%M:%SZ"
 # serialises SOAR auto-allocations so two incidents arriving together can never be handed the same analyst (the read of
 # current load and the write that consumes a slot happen under one lock). The app runs a single worker process.
 _ALLOC_LOCK = threading.Lock()
-STATUSES = ("available", "busy", "break", "offline")
+# the original four (available = "Active", busy, break, offline = "Off shift") plus meeting, training and leave from
+# app/attendance.py, which logs every change; only "available" is ever allocated work
+STATUSES = att.STATUSES
 OPEN_SQL = "LOWER(COALESCE(status,'new')) NOT IN ('closed','resolved')"
 
 
@@ -60,7 +63,8 @@ def socops(request: Request):
     days = _days(p)
     since = iso(now() - timedelta(days=days))
     with db.get_conn() as d:
-        ss.ensure(d)
+        att.ensure(d)
+        att.tick(d)  # statuses whose "until" passed are back to Active before the workload shows them
         uc = db.one(d, "SELECT COUNT(*) total, SUM(enabled) enabled, SUM(enabled=0) disabled, SUM(scheduled=1) scheduled FROM splunk_use_cases")
         uc_dom = db.rows(d, "SELECT COALESCE(NULLIF(domain,''),'(unset)') domain, COUNT(*) n, SUM(enabled) enabled FROM splunk_use_cases GROUP BY 1 ORDER BY n DESC")
         changes_7d = d.execute("SELECT COUNT(*) FROM splunk_use_case_changes WHERE at >= ?", (iso(now() - timedelta(days=7)),)).fetchone()[0]
@@ -95,9 +99,13 @@ def _workload(d, since):
         SUM(NOT ({OPEN_SQL}) AND created_at >= ?) closed, COUNT(*) total FROM splunk_notables
         WHERE created_at >= ? GROUP BY 1 ORDER BY open DESC, total DESC""", (since, since))
     roster = {(a["splunk_owner"] or a["name"]): a for a in db.rows(d, "SELECT * FROM splunk_analysts WHERE active=1")}
+    off = att.settings(d)["tz_offset_min"]
     for r in rows:
         a = roster.get(r["owner"])
         r["status"] = a["status"] if a else None
+        r["status_label"] = att.label(a["status"]) if a else None
+        r["status_until"] = a.get("status_until") if a else None
+        r["allocatable"], r["not_allocatable_reason"] = att.eligibility(a, r["open"] or 0, off) if a else (False, "Not on the roster")
         r["max_load"] = a["max_load"] if a else None
         r["analyst_id"] = a["id"] if a else None
     return rows
@@ -157,12 +165,16 @@ def _analyst_out(a, load=None):
 @router.get("/api/splunk/analysts")
 def analysts():
     with db.get_conn() as d:
-        ss.ensure(d)
+        att.ensure(d)
+        att.tick(d)
+        off = att.settings(d)["tz_offset_min"]
         rows = db.rows(d, "SELECT * FROM splunk_analysts ORDER BY active DESC, name")
         load = _owner_load(d)
     for r in rows:
         r["open_load"] = load.get(r["splunk_owner"] or r["name"], 0)
-    return {"rows": rows, "statuses": list(STATUSES)}
+        r["status_label"] = att.label(r["status"])
+        r["allocatable"], r["not_allocatable_reason"] = att.eligibility(r, r["open_load"], off)
+    return {"rows": rows, "statuses": list(STATUSES), "status_meta": att._status_meta()}
 
 
 def _owner_load(d):
@@ -171,26 +183,30 @@ def _owner_load(d):
 
 
 @router.post("/api/splunk/analysts")
-def analyst_create(data: dict = Body(...)):
+def analyst_create(request: Request, data: dict = Body(...)):
     name = str(data.get("name") or "").strip()
     if not name:
         raise HTTPException(400, "A name is required")
     with db.get_conn() as d:
-        ss.ensure(d)
+        att.ensure(d)
         try:
-            d.execute("""INSERT INTO splunk_analysts(name, email, shift, status, status_note, max_load, active, splunk_owner, created_at, status_at)
+            cur = d.execute("""INSERT INTO splunk_analysts(name, email, shift, status, status_note, max_load, active, splunk_owner, created_at, status_at)
                          VALUES (?,?,?,?,?,?,?,?,?,?)""",
                       (name, str(data.get("email") or "").strip(), str(data.get("shift") or "").strip(),
-                       data.get("status") if data.get("status") in STATUSES else "offline", "",
+                       att.norm_status(data.get("status")) or "offline", "",
                        max(1, min(100, int(data.get("max_load") or 5))), 1,
                        str(data.get("splunk_owner") or "").strip() or name, iso(now()), iso(now())))
         except Exception as e:  # noqa: BLE001
             raise HTTPException(400, f"Could not add analyst: {e}")
+        if data.get("login"):
+            d.execute("UPDATE splunk_analysts SET login=? WHERE id=?", (str(data["login"]).strip()[:200], cur.lastrowid))
+        att.set_status(d, cur.lastrowid, att.norm_status(data.get("status")) or "offline", "Added to the roster", None,
+                       att.actor(request), "roster")
     return analysts()
 
 
 @router.patch("/api/splunk/analysts/{aid}")
-def analyst_update(aid: int, data: dict = Body(...)):
+def analyst_update(aid: int, request: Request, data: dict = Body(...)):
     sets, prm = [], []
     for f in ("name", "email", "shift", "splunk_owner"):
         if f in data:
@@ -202,30 +218,39 @@ def analyst_update(aid: int, data: dict = Body(...)):
     if "active" in data:
         sets.append("active=?")
         prm.append(1 if data["active"] else 0)
-    if data.get("status") in STATUSES:
-        sets += ["status=?", "status_note=?", "status_at=?"]
-        prm += [data["status"], str(data.get("status_note") or "").strip(), iso(now())]
-    if not sets:
+    if "login" in data:
+        sets.append("login=?")
+        prm.append(str(data["login"] or "").strip()[:200])
+    st = att.norm_status(data.get("status")) if data.get("status") else None
+    if data.get("status") and not st:
+        raise HTTPException(400, f"status must be one of {', '.join(STATUSES)}")
+    if not sets and not st:
         raise HTTPException(400, "Nothing to update")
     with db.get_conn() as d:
-        ss.ensure(d)
+        att.ensure(d)
         if not d.execute("SELECT 1 FROM splunk_analysts WHERE id=?", (aid,)).fetchone():
             raise HTTPException(404, "No such analyst")
-        d.execute(f"UPDATE splunk_analysts SET {', '.join(sets)} WHERE id=?", prm + [aid])
+        if sets:
+            d.execute(f"UPDATE splunk_analysts SET {', '.join(sets)} WHERE id=?", prm + [aid])
+        if st:  # logged in the attendance history like every other status change
+            att.set_status(d, aid, st, data.get("status_note") or data.get("note") or "",
+                           att.parse_until(data, att.settings(d)["tz_offset_min"]), att.actor(request), "roster")
     return analysts()
 
 
 @router.put("/api/splunk/analysts/{aid}/status")
-def analyst_status(aid: int, data: dict = Body(...)):
-    st = data.get("status")
-    if st not in STATUSES:
+def analyst_status(aid: int, request: Request, data: dict = Body(...)):
+    """Set a roster status (also: note / status_note, until | minutes | until_date). Logged in the attendance history."""
+    st = att.norm_status(data.get("status"))
+    if not st:
         raise HTTPException(400, f"status must be one of {', '.join(STATUSES)}")
     with db.get_conn() as d:
-        ss.ensure(d)
+        att.ensure(d)
+        att.tick(d)
         if not d.execute("SELECT 1 FROM splunk_analysts WHERE id=?", (aid,)).fetchone():
             raise HTTPException(404, "No such analyst")
-        d.execute("UPDATE splunk_analysts SET status=?, status_note=?, status_at=? WHERE id=?",
-                  (st, str(data.get("status_note") or "").strip(), iso(now()), aid))
+        att.set_status(d, aid, st, data.get("status_note") or data.get("note") or "",
+                       att.parse_until(data, att.settings(d)["tz_offset_min"]), att.actor(request), "roster")
     return analysts()
 
 
@@ -271,12 +296,18 @@ def soar_analysts(x_soar_key: str = Header(None)):
     """SOAR-facing roster: who is available and how loaded they are. Read-only."""
     _auth_soar(x_soar_key)
     with db.get_conn() as d:
-        ss.ensure(d)
+        att.ensure(d)
+        att.tick(d)
+        off = att.settings(d)["tz_offset_min"]
         load = _owner_load(d)
-        rows = db.rows(d, "SELECT id, name, email, shift, status, status_note, max_load, splunk_owner, status_at FROM splunk_analysts WHERE active=1 ORDER BY name")
+        rows = db.rows(d, "SELECT id, name, email, shift, status, status_note, max_load, splunk_owner, status_at, status_until, active "
+                          "FROM splunk_analysts WHERE active=1 ORDER BY name")
     for r in rows:
         r["open_load"] = load.get(r["splunk_owner"] or r["name"], 0)
-        r["available_capacity"] = max(0, (r["max_load"] or 0) - r["open_load"]) if r["status"] == "available" else 0
+        r["status_label"] = att.label(r["status"])
+        r["available_capacity"] = max(0, (r["max_load"] or 0) - r["open_load"]) if r["status"] in att.ALLOCATABLE else 0
+        r["allocatable"], r["not_allocatable_reason"] = att.eligibility(r, r["open_load"], off)
+        r.pop("active", None)
     return {"analysts": rows, "generated_at": iso(now())}
 
 
@@ -285,20 +316,24 @@ def soar_allocate(data: dict = Body(default={}), x_soar_key: str = Header(None))
     """Auto-allocate one incident to the least-loaded available analyst who still has capacity. Done in a single
     transaction so two incidents arriving together can never be handed the same analyst."""
     _auth_soar(x_soar_key)
-    incident = str((data or {}).get("incident") or "").strip()
-    urgency = str((data or {}).get("urgency") or "").strip().lower()
+    return _allocate(data or {}, "soar")
+
+
+def _allocate(data, source, analyst_id=None):
+    """The shared allocation: the least-loaded Active analyst with spare capacity, or the one asked for (only if they are
+    Active with capacity). Everyone left out is listed with the reason (on break until 15:30, in a meeting, at capacity…)."""
+    incident = str(data.get("incident") or "").strip()
+    urgency = str(data.get("urgency") or "").strip().lower()
     with _ALLOC_LOCK:  # the load read and the slot-consuming write are one critical section
         with db.get_conn() as d:
-            ss.ensure(d)
-            load = _owner_load(d)
-            cands = db.rows(d, "SELECT * FROM splunk_analysts WHERE active=1 AND status='available' ORDER BY max_load DESC")
-            pick = None
-            for a in sorted(cands, key=lambda a: load.get(a["splunk_owner"] or a["name"], 0)):
-                if load.get(a["splunk_owner"] or a["name"], 0) < (a["max_load"] or 0):
-                    pick = a
-                    break
+            att.ensure(d)
+            cands, skipped, load = att.candidates(d, analyst_id)
+            if analyst_id is not None and not cands and not skipped:
+                raise HTTPException(404, "No such analyst")
+            pick = cands[0] if cands else None
             if not pick:
-                return {"allocated": False, "reason": "No available analyst with spare capacity", "analyst": None}
+                why = skipped[0]["reason"] if analyst_id is not None and skipped else "No Active analyst with spare capacity"
+                return {"allocated": False, "reason": why, "analyst": None, "skipped": skipped}
             # a synthetic open notable records the allocation so the analyst's load reflects it immediately (and the next
             # allocation in the same batch sees the higher load). Real notables from ES overwrite by event_id, not this id.
             owner = pick["splunk_owner"] or pick["name"]
@@ -307,9 +342,27 @@ def soar_allocate(data: dict = Body(default={}), x_soar_key: str = Header(None))
                          VALUES (?,?,?,?,?,?,?,?)""",
                       (eid, iso(now()), incident or "SOAR allocation", urgency or "medium", "In Progress", owner, iso(now()), iso(now())))
             d.execute("INSERT INTO splunk_allocations(incident, analyst_id, analyst_name, urgency, at, source) VALUES (?,?,?,?,?,?)",
-                      (incident, pick["id"], pick["name"], urgency, iso(now()), "soar"))
+                      (incident, pick["id"], pick["name"], urgency, iso(now()), source))
     return {"allocated": True, "analyst": {"id": pick["id"], "name": pick["name"], "email": pick["email"], "splunk_owner": owner},
-            "incident": incident, "notable_id": eid, "assigned_at": iso(now())}
+            "incident": incident, "notable_id": eid, "assigned_at": iso(now()), "skipped": skipped}
+
+
+@router.post("/api/splunk/allocate")
+def manual_allocate(data: dict = Body(default={})):
+    """Allocate from the console: {incident, urgency, analyst_id?}. With analyst_id the analyst must be Active with spare
+    capacity (otherwise refused with the reason); without it, the same choice SOAR gets."""
+    aid = (data or {}).get("analyst_id")
+    if aid not in (None, ""):
+        try:
+            aid = int(aid)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "analyst_id must be a number")
+    else:
+        aid = None
+    out = _allocate(data or {}, "manual", aid)
+    if aid is not None and not out["allocated"]:
+        raise HTTPException(409, f"Not allocated: {out['reason']}")
+    return out
 
 
 @router.get("/api/splunk/allocations")

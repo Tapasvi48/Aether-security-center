@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { ArrowUpRight, Check, RefreshCw, Save } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { fmtRel } from "@/lib/format";
 import { Badge, Button, Callout, Checkbox, Field, Input, Loading, Modal, PageHeader } from "@/components/ui";
 
 /** One Connectors page for every integration: configure CrowdStrike, Splunk, ServiceNow, Tenable and the rest
@@ -59,7 +60,7 @@ const CONNECTORS: Connector[] = [
       { name: "days", label: "Look back (days)", type: "number" },
       { name: "verify", label: "Verify the TLS certificate", type: "checkbox" },
     ],
-    load: () => api("/api/splunk/config"), save: (v) => api("/api/splunk/config", { method: "PUT", body: v }), test: () => api("/api/splunk/test", { method: "POST" }),
+    load: () => api("/api/splunk/config"), save: (v) => api("/api/splunk/config", { method: "PUT", body: v }), test: () => api("/api/connectors/splunk/test", { method: "POST" }),
   },
   {
     key: "splunk_mcp", name: "MCP Server", vendor: "Splunk", category: "SIEM & logging", color: "#65A637", logo: "/logos/splunk.svg", methods: ["MCP"],
@@ -76,11 +77,13 @@ const CONNECTORS: Connector[] = [
   },
   {
     key: "servicenow", name: "CMDB", vendor: "ServiceNow", category: "ITSM / CMDB", color: "#62D84E", logo: "/logos/servicenow.svg", methods: ["API"],
-    blurb: "Pull CI records from the CMDB into the LOB inventories on a schedule; each record shows ServiceNow as its source.",
+    blurb: "Pull CI records from the CMDB into the LOB inventories on a schedule (Table API, read-only); each record shows ServiceNow as its source. Field map, LOB rules and the run log are on Inventory sources.",
+    link: { href: "/inventory-sources/", label: "Field map & sync" },
     fields: [
       { name: "url", label: "Instance URL", placeholder: "https://<instance>.service-now.com" },
       { name: "table", label: "CMDB table", placeholder: "cmdb_ci_server" },
-      { name: "user", label: "Integration user" },
+      { name: "auth", label: "Authentication", type: "select", options: [["basic", "Basic (user + password)"], ["bearer", "Bearer (OAuth token)"]] },
+      { name: "user", label: "Integration user (basic auth)" },
       { name: "token", label: "Password / OAuth token", type: "password" },
     ],
     load: async () => (await api<any>("/api/connectors/overview")).servicenow, save: (v) => api("/api/connectors/servicenow", { method: "PUT", body: v }),
@@ -88,15 +91,17 @@ const CONNECTORS: Connector[] = [
   },
   {
     key: "tenable", name: "", vendor: "Tenable", category: "Vulnerability", color: "#17B0A7", logo: "/logos/tenable.svg", methods: ["API"],
-    blurb: "Tenable.io / Tenable.sc vulnerability findings and scan coverage, joined to assets by IP and hostname.",
+    blurb: "Security Center, Vulnerability Management (cloud) or Nessus: scans and new scan results (imported into Vulnerabilities), Tenable assets vs. inventory, last scan per asset.",
+    link: { href: "/tenable/", label: "Open Tenable" },
     fields: [
-      { name: "url", label: "Tenable URL", placeholder: "https://cloud.tenable.com or https://tsc.example.com" },
+      { name: "platform", label: "Platform", type: "select", options: [["sc", "Tenable Security Center (on-prem)"], ["io", "Tenable Vulnerability Management (cloud)"], ["nessus", "Nessus Manager / Professional"]] },
+      { name: "url", label: "Tenable URL", placeholder: "https://tenable-sc.example.com or https://cloud.tenable.com" },
       { name: "access_key", label: "Access key", type: "password" },
       { name: "secret_key", label: "Secret key", type: "password" },
       { name: "verify_ssl", label: "Verify the TLS certificate", type: "checkbox" },
     ],
-    load: async () => (await api<any>("/api/connectors/overview")).tenable, save: (v) => api("/api/connectors/tenable", { method: "PUT", body: v }),
-    test: () => api("/api/connectors/tenable/test", { method: "POST" }),
+    load: () => api("/api/tenable/config"), save: (v) => api("/api/tenable/config", { method: "PUT", body: v }),
+    test: () => api("/api/tenable/test", { method: "POST" }),
   },
   {
     key: "satellite", name: "Satellite", vendor: "Red Hat", category: "Patch & compliance", color: "#EE0000", logo: "/logos/redhat.svg", methods: ["API"],
@@ -107,7 +112,7 @@ const CONNECTORS: Connector[] = [
       { name: "token", label: "Password / personal access token", type: "password" },
       { name: "verify", label: "Verify the TLS certificate", type: "checkbox" },
     ],
-    load: () => api("/api/satellite/config"), save: (v) => api("/api/satellite/config", { method: "PUT", body: v }), test: () => api("/api/satellite/test", { method: "POST" }),
+    load: () => api("/api/satellite/config"), save: (v) => api("/api/satellite/config", { method: "PUT", body: v }), test: () => api("/api/connectors/satellite/test", { method: "POST" }),
   },
   {
     key: "virustotal", name: "", vendor: "VirusTotal", category: "Threat intel", color: "#4A4AF4", logo: "/logos/virustotal.svg", methods: ["API"],
@@ -117,8 +122,9 @@ const CONNECTORS: Connector[] = [
     save: (v) => api("/api/intel/config", { method: "PUT", body: v }),
   },
   {
-    key: "seceon", name: "aiXDR / OTM", vendor: "Seceon", category: "Network / NDR", color: "#2DB3A0", logo: "/logos/seceon.svg", methods: ["Webhook"],
-    blurb: "Network detections per IP under Recent detections. Point Seceon's webhook at this console, or upload an export.",
+    key: "seceon", name: "aiXDR / OTM + NEDR", vendor: "Seceon", category: "Network / NDR", color: "#2DB3A0", logo: "/logos/seceon.svg", methods: ["API", "Webhook"],
+    blurb: "Alerts, incidents, the network assets NEDR sees (vs. inventory and EDR), threat indicators, top talkers and collector health — pulled over the API, or alerts pushed by webhook.",
+    link: { href: "/ndr/", label: "Seceon NDR" },
     custom: "seceon",
   },
 ];
@@ -126,14 +132,33 @@ const CONNECTORS: Connector[] = [
 const STATUS: Record<string, (ov: any) => { tone: any; label: string }> = {
   crowdstrike: (o) => o.demo ? { tone: "good", label: "Sample data" } : o.crowdstrike?.connected ? { tone: "good", label: "Connected" } : { tone: "warn", label: "Not configured" },
   falcon_mcp: (o) => o.falcon_mcp?.connected ? { tone: "good", label: "Connected" } : o.falcon_mcp?.mode === "off" ? { tone: "neutral", label: "Off" } : { tone: "warn", label: "Not connected" },
-  splunk: (o) => o.demo ? { tone: "good", label: "Sample data" } : o.splunk?.connected ? { tone: "good", label: "Configured" } : { tone: "warn", label: "Not connected" },
+  splunk: (o) => truthful(o.splunk),
   splunk_mcp: (o) => o.splunk_mcp?.connected ? { tone: "good", label: "Connected" } : o.splunk_mcp?.mode === "off" ? { tone: "neutral", label: "Off" } : { tone: "warn", label: "Not connected" },
-  servicenow: (o) => o.servicenow?.configured ? { tone: "good", label: "Configured" } : { tone: "neutral", label: "Not configured" },
-  tenable: (o) => o.tenable?.configured ? { tone: "good", label: "Configured" } : { tone: "neutral", label: "Not configured" },
-  satellite: (o) => o.satellite?.configured ? { tone: "good", label: "Configured" } : { tone: "neutral", label: "Not configured" },
+  servicenow: (o) => truthful(o.servicenow),
+  tenable: (o) => {  // real state: the last pull (or test) decides; "Last pull …" under the blurb
+    const t = o.tenable || {};
+    const when = t.last_pull ? `Last pull ${String(t.last_pull).slice(0, 16).replace("T", " ")} UTC${t.last_pull_ok === false ? " — failed" : ""}` : t.detail;
+    if (!t.configured) return { tone: "neutral", label: "Not configured" };
+    if (t.demo) return { tone: "good", label: "Sample data", detail: when };
+    if (t.connected) return { tone: "good", label: "Connected", detail: when };
+    if (t.last_pull_ok === false || t.last_test_ok === false) return { tone: "crit", label: t.last_pull ? "Pull failed" : "Test failed", detail: t.error || when };
+    return { tone: "warn", label: "Configured", detail: "Saved — not tested yet" };
+  },
+  satellite: (o) => truthful(o.satellite),
   virustotal: (o) => o.demo ? { tone: "good", label: "Sample data" } : o.virustotal?.connected ? { tone: "good", label: "Key saved" } : { tone: "neutral", label: "No key" },
-  seceon: (o) => o.seceon?.configured ? { tone: "good", label: "Webhook ready" } : { tone: "neutral", label: "Not configured" },
+  seceon: (o) => o.seceon?.connected ? { tone: "good", label: o.seceon.detail === "Sample data" ? "Sample data" : "Connected" }
+    : o.seceon?.api_configured ? { tone: "warn", label: "Configured" } : o.seceon?.webhook_ready ? { tone: "good", label: "Webhook ready" } : { tone: "neutral", label: "Not configured" },
 };
+
+/** Splunk, ServiceNow, Satellite: connected only after a successful test or sync (the overview keeps the newest result). */
+function truthful(x: any): { tone: any; label: string; detail?: string } {
+  if (!x?.configured) return { tone: "neutral", label: "Not configured", detail: x?.detail };
+  if (x.detail === "Sample data") return { tone: "good", label: "Sample data" };
+  const when = x.last_at ? `${x.last_kind === "sync" ? "Last sync" : "Last test"} ${fmtRel(x.last_at)}` : "";
+  if (x.connected) return { tone: "good", label: "Connected", detail: [when, x.detail].filter(Boolean).join(" · ") };
+  if (x.last_ok === false) return { tone: "crit", label: "Error", detail: [when, x.detail].filter(Boolean).join(" · ") };
+  return { tone: "warn", label: "Not tested", detail: "Saved — run Save & test to check the connection" };
+}
 
 const METHOD_TONE: Record<Method, string> = { MCP: "bg-[#7c5cff]/15 text-[#a78bfa]", API: "bg-accent-soft text-accent-fg", Webhook: "bg-[#2DB3A0]/15 text-[#2DB3A0]" };
 
@@ -141,7 +166,7 @@ export default function Connectors() {
   const { data: ov } = useQuery({ queryKey: ["connectors-overview"], queryFn: () => api<any>("/api/connectors/overview"), refetchInterval: 20_000 });
   const [open, setOpen] = React.useState<Connector | null>(null);
   if (!ov) return <Loading />;
-  const connected = CONNECTORS.filter((c) => ["Connected", "Configured", "Sample data", "Key saved", "Webhook ready"].includes(STATUS[c.key](ov).label)).length;
+  const connected = CONNECTORS.filter((c) => ["Connected", "Configured", "Sample data", "Key saved", "Webhook ready", "Error", "Not tested"].includes(STATUS[c.key](ov).label)).length;
   return (
     <div>
       <PageHeader title="Connectors"
@@ -186,6 +211,7 @@ function ConnectorCard({ c, ov, onConfigure }: { c: Connector; ov: any; onConfig
         <Badge tone={st.tone} className="shrink-0">{ok && <Check className="mr-0.5 size-3" />}{st.label}</Badge>
       </div>
       <p className="mt-3 flex-1 text-[12.5px] leading-relaxed text-fg-2">{c.blurb}</p>
+      {(st as any).detail && <p className={cn("mt-2 truncate text-[11.5px]", st.tone === "crit" ? "text-crit-fg" : "text-muted")} title={(st as any).detail}>{(st as any).detail}</p>}
       <div className="mt-4 flex items-center gap-2">
         <Button size="sm" onClick={onConfigure}>Configure</Button>
         {c.link && <Link href={c.link.href}><Button size="sm" variant="ghost">{c.link.label} <ArrowUpRight className="size-3.5" /></Button></Link>}
@@ -212,7 +238,7 @@ function ConfigModal({ c, onClose }: { c: Connector; onClose: () => void }) {
       toast.success(`${c.vendor} ${c.name} saved`);
       setVals(initVals(c.fields || [], { ...cur, ...clearedSecrets(c.fields || []) }));  // blank secrets after save
       qc.invalidateQueries({ queryKey: ["connectors-overview"] });
-      if (thenTest && c.test) { const r = await c.test(); setTest(r); r.ok ? toast.success(r.detail) : toast.error(r.detail); }
+      if (thenTest && c.test) { const r = await c.test(); setTest(r); r.ok ? toast.success(r.detail) : toast.error(r.detail); qc.invalidateQueries({ queryKey: ["connectors-overview"] }); }
     } catch (e: any) { toast.error(e.message); } finally { setBusy(false); }
   };
   return (
@@ -261,9 +287,16 @@ function SeceonModal({ onClose }: { onClose: () => void }) {
   const gen = async () => { const r = await api<any>("/api/seceon/token", { method: "POST" }); setTok(r.token); qc.invalidateQueries({ queryKey: ["seceon-config"] }); qc.invalidateQueries({ queryKey: ["connectors-overview"] }); };
   return (
     <Modal open onOpenChange={(o) => !o && onClose()} wide title={<span className="flex items-center gap-2">{/* eslint-disable-next-line @next/next/no-img-element */}<img src="/logos/seceon.svg" alt="" className="size-5" />Seceon aiXDR / OTM</span>}>
-      <p className="text-[12.5px] text-fg-2">Seceon sends alert notifications by syslog, email or webhook. Point its webhook at this console, or upload an export in the Upload center.</p>
+      <p className="text-[12.5px] text-fg-2">Pull alerts, incidents and NEDR data over Seceon's REST API, and / or let Seceon push alerts to the webhook below. Both are kept once per alert.</p>
       {!cfg ? <div className="py-6"><Loading /></div> : (
         <div className="my-4 grid gap-3">
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface-2 p-3 text-[12.5px]">
+            <b>REST API</b>
+            {cfg.api?.configured ? <Badge tone={cfg.api.last_pull_ok === false ? "crit" : "good"}>{cfg.api.last_pull ? `last pull ${fmtRel(cfg.api.last_pull)}` : "configured"}</Badge>
+              : cfg.api?.simulated ? <Badge tone="info">sample data</Badge> : <Badge>not configured</Badge>}
+            {cfg.api?.last_webhook && <span className="text-muted">last webhook alert {fmtRel(cfg.api.last_webhook)}</span>}
+            <Link href="/ndr/?tab=settings" className="ml-auto"><Button size="sm" variant="primary">API settings, test &amp; pull <ArrowUpRight /></Button></Link>
+          </div>
           <Field label="Webhook URL (POST, JSON: one alert or a list)"><Input readOnly value={url} onFocus={(e) => e.target.select()} /></Field>
           <Field label="Header X-Webhook-Token" hint={cfg.token_set && !tok ? "a token is set — generate a new one to rotate it" : undefined}>
             <div className="flex gap-2">

@@ -155,6 +155,8 @@ export default function Lob() {
             </Card>
           </div>
 
+          <CrossMspDups id={id} goTab={goTab} />
+
           {types.length > 0 && (
             <Card>
               <CardHeader title={<span className="flex items-center gap-2"><Layers className="size-4" /> Inventories</span>}
@@ -437,5 +439,40 @@ function Versions({ id, versions, goTab }: { id: number; versions?: any[]; goTab
         </Card>
       )}
     </div>
+  );
+}
+
+/** IPs listed under more than one MSP of this LOB (each MSP thinks it owns the node, or one list is stale). */
+function CrossMspDups({ id, goTab }: { id: number; goTab: (t: string, e?: Record<string, string>) => void }) {
+  const { data } = useQuery({ queryKey: ["lob-cross-msp", id], queryFn: () => api<any>(`/api/lobs/${id}/cross-msp-duplicates`) });
+  const [q, setQ] = React.useState("");
+  const [pair, setPair] = React.useState("");
+  const rows: any[] = data?.rows || [];
+  if (!rows.length) return null;
+  const pairOf = (r: any) => String(r.msps || "").split(",").sort().join(" + ");
+  const shown = rows.filter((r) => (!pair || pairOf(r) === pair) && (!q || `${r.ip} ${r.msps} ${r.node_names}`.toLowerCase().includes(q.toLowerCase())));
+  const pairs = new Map<string, number>();
+  for (const r of rows) pairs.set(pairOf(r), (pairs.get(pairOf(r)) || 0) + 1);
+  return (
+    <Card>
+      <CardHeader title={<span className="flex items-center gap-2"><Layers className="size-4" /> IPs listed under more than one MSP</span>}
+        hint={`${fmtN(rows.length)} IPs — one node claimed by two MSPs, or one MSP's list is out of date`}
+        right={<div className="flex items-center gap-2">
+          <SearchInput className="w-48" value={q} onChange={setQ} placeholder="IP, MSP, node name" />
+          <Button size="sm" variant="ghost" onClick={() => goTab("inventory", { dup: "cross_msp" })}><List /> Show in inventory</Button>
+        </div>} />
+      <div className="flex flex-wrap gap-1.5 px-4 pb-3">
+        {[...pairs.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, n]) => (
+          <Chip key={k} on={pair === k} onClick={() => setPair(pair === k ? "" : k)} count={n}>{k}</Chip>
+        ))}
+      </div>
+      <SimpleTable rows={shown} maxHeight="320px" empty="No match" columns={[
+        { key: "ip", label: "IP", render: (r: any) => <Link className="font-mono text-[12px] text-accent-fg hover:underline" href={`/ip-search/?q=${encodeURIComponent(r.ip)}`}>{r.ip}</Link> },
+        { key: "msps", label: "MSPs", render: (r: any) => <div className="flex flex-wrap gap-1">{String(r.msps || "").split(",").map((m: string) => <Badge key={m} tone={m === "Unassigned" ? "outline" : "info"}>{m}</Badge>)}</div> },
+        { key: "n", label: "Rows", num: true, render: (r: any) => fmtN(r.n) },
+        { key: "node_names", label: "Node names", wrap: true, render: (r: any) => <span className="text-[12px] text-fg-2">{r.node_names || "–"}</span> },
+        { key: "edr_states", label: "EDR", render: (r: any) => <span className="text-[12px]">{r.edr_states || "–"}</span> },
+      ]} />
+    </Card>
   );
 }

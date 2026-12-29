@@ -107,6 +107,7 @@ def seed(c):
     rng = random.Random(7)
     seed_feasibility_rules(c)
     seed_splunk_analysts(c)
+    __import__("app.attendance", fromlist=["seed_demo"]).seed_demo(c)  # analyst attendance history (app/attendance.py)
     seed_asset_meta(c)
     settings = db.get_settings(c)
     hosts, states, events, removed_meta = [], {}, [], {}
@@ -300,6 +301,8 @@ def seed(c):
             items, warnings = inventory.build_items(_parsed(headers, version_rows, f"{lob.replace(' ', '_')}_inventory.xlsx"), mapping, "ip")
             inventory.commit_version(c, lid, items, filename=f"{lob.replace(' ', '_')}_inventory.xlsx", note=note, uploaded_by=who,
                                      template_id=std, key_field="ip", mapping=mapping, warnings=warnings)
+    from . import servicenow
+    servicenow.seed_demo(c)  # simulated ServiceNow CMDB pull into a "ServiceNow CMDB" inventory type per LOB
     seed_multi_nic(c)  # secondary NIC IPs for the EDR-lookup telco matcher demo (hosts must already exist)
     inventory.refresh_matches(c)
 
@@ -385,6 +388,8 @@ def seed(c):
         c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (k, v))
     posture.refresh(c)
     backfill_scorecards(c, rng)
+    from . import tenable; tenable.seed_demo(c)  # noqa: E702  simulated Tenable Security Center (app/tenable.py)
+    from . import seceon_api; seceon_api.seed_demo(c)  # noqa: E702  simulated Seceon API + NEDR (app/seceon_api.py)
     log.info("sample data loaded: %d agents, %d LOBs", len(mapped) + len(res["new"]), len(lob_ids))
     return True
 

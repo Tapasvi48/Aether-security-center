@@ -75,7 +75,9 @@ that the laptop pushes to. The laptop also works on its own when the VM is unrea
 
 From then on the laptop checks every `EDR_MIRROR_SECONDS` (300) and pushes when its data changed. An admin can also
 push at once: `POST /api/mirror/push-now` (`{"force": true}` sends even unchanged data). `GET /api/mirror/status` (or
-`--status`) shows the last result.
+`--status`) shows the last result. In the console: **Settings → VM copy** shows the VM URL, the last push (time, result,
+size), the next scheduled push and the buttons **Check VM** (`POST /api/mirror/check`) and **Push to VM now** — both for
+admins only (a viewer gets 403) — and the top bar shows a "VM synced 5m ago" / "VM sync failed" chip.
 
 ### What travels, what stays
 

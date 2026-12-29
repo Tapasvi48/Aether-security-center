@@ -20,6 +20,15 @@ export default function Analysts() {
   const from = useFrom(state.from);
   const params = { from: from || "2000-01-01", to: state.to, severity: state.severity };
   const { data, error, refetch, isFetching } = useQuery({ queryKey: ["analysts", params], queryFn: () => api<any>("/api/analysts", { params }) });
+  // live attendance status from the SOC roster (Analyst attendance page), matched by name / Splunk owner
+  const roster = useQuery({ queryKey: ["splunk-analysts"], queryFn: () => api<any>("/api/splunk/analysts"), refetchInterval: 30_000 });
+  const statusOf = React.useMemo(() => {
+    const m: Record<string, any> = {};
+    const tone = Object.fromEntries((roster.data?.status_meta || []).map((x: any) => [x.key, x.tone]));
+    (roster.data?.rows || []).forEach((a: any) => [a.name, a.splunk_owner, a.email].filter(Boolean)
+      .forEach((k: string) => (m[k.toLowerCase()] = { ...a, tone: tone[a.status] || "neutral" })));
+    return m;
+  }, [roster.data]);
   const [open, setOpen] = React.useState<{ analyst: string; source: string; status: string } | null>(null);
   if (!data) return <Loading error={error} retry={() => refetch()} />;
   const k = data.kpi;
@@ -63,6 +72,11 @@ export default function Analysts() {
         <SimpleTable rows={data.rows} empty="No alerts in this range"
           columns={[
             { key: "analyst", label: "Analyst", render: (r: any) => r.unassigned ? <Badge tone="crit">Unassigned</Badge> : <b>{r.analyst}</b> },
+            { key: "now", label: "Now", render: (r: any) => {
+              const a = !r.unassigned && statusOf[String(r.analyst || "").toLowerCase()];
+              return a ? <a href="/attendance/" title={a.allocatable ? "Active: gets new detections" : `Not given new detections: ${a.not_allocatable_reason}`}>
+                <Badge tone={a.tone}>{a.status_label || a.status}</Badge></a> : <span className="text-muted">–</span>;
+            } },
             { key: "bar", label: "Alerts", render: (r: any) => (
               <span className="flex items-center gap-2">
                 <span className="flex h-2 w-40 overflow-hidden rounded-full bg-surface-3" title={`${r.closed} closed · ${r.open} open`}>

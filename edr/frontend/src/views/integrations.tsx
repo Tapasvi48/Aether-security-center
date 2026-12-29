@@ -17,7 +17,7 @@ const EDR_OPTS: [string, string][] = [["Online", "EDR online"], ["Offline", "EDR
 
 /** Integrations that could be added next (shown as a roadmap under the live ones). */
 const IDEAS: { icon: React.ElementType; name: string; what: string }[] = [
-  { icon: Database, name: "CMDB (ServiceNow / BMC)", what: "Pull CIs with owner, app and criticality; flag assets in CMDB with no EDR and EDR agents with no CI." },
+  { icon: Database, name: "CMDB (BMC Helix)", what: "Pull CIs with owner, app and criticality; flag assets in CMDB with no EDR and EDR agents with no CI. (ServiceNow CMDB is live under Inventory sources.)" },
   { icon: Users, name: "Active Directory / Entra ID", what: "Computer objects and last logon: machines in AD without EDR, stale AD objects still carrying agents." },
   { icon: ScanSearch, name: "Tenable / Qualys API", what: "Pull scan results on a schedule instead of uploading Nessus exports." },
   { icon: Cloud, name: "Cloud inventories (AWS / Azure / GCP)", what: "Running instances vs EDR: coverage of cloud workloads per account / subscription." },
@@ -105,6 +105,17 @@ export default function Integrations() {
         </>
       )}
 
+      <Card className="mt-4">
+        <div className="flex flex-wrap items-center gap-4 p-5">
+          <div className="grid size-11 place-items-center rounded-xl bg-accent-soft text-accent-fg"><Database className="size-5" /></div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 text-[15px] font-semibold">ServiceNow CMDB <SnBadge /></div>
+            <div className="text-[12.5px] text-muted">CIs pulled on a schedule into each LOB as an inventory type “ServiceNow CMDB” (versioned, source shown on every record). Field map, LOB rules and the sync log are on Inventory sources.</div>
+          </div>
+          <Link href="/inventory-sources/"><Button>Open Inventory sources</Button></Link>
+        </div>
+      </Card>
+
       <Card className="mt-6">
         <CardHeader title="More integrations that fit this console" hint="not built yet — tell us which ones you need" />
         <div className="grid gap-3 px-4 pb-4 md:grid-cols-2 xl:grid-cols-3">
@@ -149,4 +160,14 @@ function NiamNodes({ state, set, reset }: { state: Record<string, string>; set: 
         <ShowOnly state={state} set={set} flags={[["no_edr", "1", "No active EDR"], ["in_inventory", "0", "Not in any inventory"], ["crit_high", "1", "Crit / high vulns"], ["vulnerable", "1", "Any open vulns"]]} />
       </>} />
   );
+}
+
+function SnBadge() {
+  const { data } = useQuery({ queryKey: ["servicenow-status"], queryFn: () => api<any>("/api/servicenow/status"), staleTime: 30_000 });
+  const st = data?.state;
+  if (!st) return null;
+  if (data.demo) return <Badge tone="good">sample data</Badge>;
+  if (!st.configured) return <Badge tone="neutral">not configured</Badge>;
+  return st.connected ? <Badge tone="good" title={st.detail}>connected{st.last_sync_at ? ` · synced ${fmtRel(st.last_sync_at)}` : ""}</Badge>
+    : <Badge tone={st.last_ok === false ? "crit" : "warn"} title={st.detail}>{st.last_ok === false ? "error" : "not tested"}</Badge>;
 }

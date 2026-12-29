@@ -51,8 +51,8 @@ Every row gets a single derived **"Match by"** column explaining the verdict, an
 counts **distinct agents** (not rows). Pure function `match_inventory(rows, idx)`; decision-table + shuffle tests in
 `tests/test_telco_match.py` (37 tests total pass). Demo multi-NIC data seeded via `demo.seed_multi_nic`.
 
-Still worth adding: possible-match review for near-miss hostnames (`abc` vs `abc1`) in this tool, and surfacing the
-`match_count` / multiple-agents-at-one-IP ambiguity as its own column.
+Possible-match review for near-miss hostnames and the match-count / several-agents-at-one-IP ambiguity columns were
+added in the Dec 29 pass (see below).
 
 ## Bugs fixed in this pass
 - **`/api/edr-lookup/export` returned HTTP 500** when called without an uploaded-file token (`KeyError` on
@@ -63,48 +63,77 @@ Still worth adding: possible-match review for near-miss hostnames (`abc` vs `abc
 - **`set_settings` silently dropped unregistered keys**, so the new `soar_api_key` never persisted. Registered it in
   `DEFAULT_SETTINGS`. (`app/config.py`)
 
-## Pending — not started
+## Done in the Dec 29 pass (pending features of the console)
 
-### 1. Input hardening (robustness) — medium
-~20 endpoints convert query params with a bare `int(p["x"])` (e.g. `app/registry.py`, `app/vulns.py`, `app/posture.py`,
-`app/niam.py`, `app/commatrix.py`, `app/passive.py`, `app/main.py`). A crafted request like `?min_sev=abc` returns a
-raw **500** instead of a **400**. Not reachable from the UI (values come from selects), but should be hardened with a
-shared `int_param()` helper or guards. The SOC-ops endpoints added this pass already guard their inputs.
+- **Laptop → VM sync UI** — Settings → *VM copy* (VM URL, last push time / result / size, next scheduled push, changes
+  waiting, last *Check VM* result, **Check VM** and **Push to VM now**, optional force). A "VM synced 5m ago" / "VM sync
+  failed" chip in the top bar (`components/access.tsx`). New `POST /api/mirror/check`; `push-now` and `check` refuse a
+  viewer (403) in the auth middleware and again in the route. The VM banner is unchanged.
+- **ServiceNow CMDB inventory source** — real Table API pull (`app/servicenow.py`, [docs/servicenow.md](docs/servicenow.md)):
+  basic or bearer auth, `sysparm_query` / `sysparm_fields` / limit + offset paging, retries on 429 / 5xx, verify-TLS + CA path,
+  configurable table and field map, LOB rules, de-dup by `sys_id`, CIs already in the LOB inventory not added twice, a
+  versioned inventory type *ServiceNow CMDB* per LOB (new version only on change), schedule + Sync now + test + preview +
+  sync log. Enabled on Inventory sources and Connectors; simulated CMDB in sample mode. Jaspersoft stays planned.
+- **Truthful connector status** — Splunk, ServiceNow and Satellite are *Connected* only when the newest test or sync
+  succeeded, with "Last sync 12m ago" or the error on the card (`app/connectorhub.py`).
+- **Scorecards page** — `/scorecards/` (`views/scorecards.tsx`): grade per MSP, targets met, 30-day change, 90-day trend,
+  By-LOB roll-up, target editing, Excel export. *Needs a nav entry "Scorecards" (shell.tsx, owned by the lead session).*
+- **LOB page: IPs in more than one MSP** — section on the LOB Overview (by MSP pair, link to the inventory filter).
+- **EDR lookup possible-match review** — near-miss hostnames (case / separators / leading zeros, number suffix with the
+  family-of-one rule) listed with accept / reject in the dialog; accepted rows are written as "Possible match accepted on
+  review"; new columns Match Count, Agents At This IP, Ambiguity, Possible Match, Review Decision (`app/edrlookup.py`).
+- **Splunk sources / indexes / forwarders** — server-paged tables (DataTable) instead of rendering every row.
+- Tests: `tests/test_misc_features.py` (ServiceNow client / mapping / versions, connector truthfulness, mirror check and
+  viewer refusal, lookup review).
 
-### 2. Testing & CI — high
-- Only **2 test files for 56 backend modules** (`tests/test_feasibility.py`, `tests/test_splunk_ops.py`). Add coverage
-  for the highest-value, highest-risk logic: inventory ↔ EDR matching (`inventory.refresh_matches`), the registry join,
-  the Splunk sync steps, vulnerability import, and the communication-matrix parser.
-- **No CI for this backend.** `.github/workflows/` only runs the separate **EASM** project. Add a workflow that runs
-  `python -m unittest discover -s tests -t .` and `pyflakes app/*.py` on push / PR touching `app/**`.
+## Earlier "pending" items — now done
 
-### 3. Auth & multi-user identity — high
-The console has only **optional HTTP Basic auth with one shared credential** (`APP_USERNAME`/`APP_PASSWORD`). There is
-no per-user identity, roles, or audit trail. Needed so analyst status is set per person, edits (feasibility decisions,
-inventory PATCH, query overrides) are attributable, and viewer vs. admin can be separated. Tie into SSO.
+- **Testing & CI** — there are now test files for the matcher, feasibility, Splunk ops, Security Center sign-in + VM copy,
+  Asset 360 meta, speed fixes and the features above, and a CI workflow (`.github/workflows/security-center-tests.yml`)
+  runs the portal and EDR console tests on every push / PR touching `edr/**` or `portal/**`.
+- **Auth & multi-user identity** — sign-in through the Security Center portal with per-user sessions, roles (viewer =
+  read-only, admin = everything), module access per user, a sign-in audit log, and Basic auth kept only as break-glass
+  (`app/auth.py`, `app/portalsso.py`, [docs/security-center.md](docs/security-center.md)).
+- **Input hardening** — the shared `int_param()` / `flag_param()` helpers (`app/params.py`) now guard the list endpoints;
+  a bad number is a 400, not a 500. A handful of internal call sites still convert directly (not reachable with user input).
 
-### 4. Scale & deployment — medium
+## In progress by other work
+- Tenable API integration
+- Seceon / NEDR API integration
+- Asset 360 extras
+- Analyst attendance page
+
+## Still pending
+
+### Inventory sources
+- **Jaspersoft reports** — still planned (scheduled CSV export from JasperReports Server, loaded like an upload).
+- **ServiceNow follow-ups** — incremental pulls (only CIs with a newer `sys_updated_on`) for very large CMDBs; optional
+  CMDB → EDR gap list ("CI in CMDB, no agent") as its own report; mapping the support group to an MSP automatically.
+
+### EDR lookup
+- Review decisions live in the dialog only (the tool stores nothing). If decisions should be reused for the next upload of
+  the same list, they need a small store.
+
+### Scorecards
+- Targets are global; per-LOB targets (a LOB with a different contract) are not supported yet.
+
+### Scale & deployment — medium
 - **Single worker assumed.** The SOAR allocation lock is in-process (`threading.Lock`). For multiple uvicorn workers or
-  HA, move the critical section to a DB transaction (`SELECT … FOR UPDATE`).
-- **SQLite → Postgres.** SQLite (WAL) is fine for one node; large tenants (lakhs of assets, concurrent writers) will
-  want Postgres. The data layer is centralised in `app/db.py`, which eases the move.
-- **No documented DB backup/restore routine** for `data/edr_assets.db` (a timestamped copy is made before migrations,
-  but there is no scheduled backup).
+  HA, move the critical section to a DB transaction.
+- **SQLite → Postgres** for large tenants with concurrent writers (the data layer is centralised in `app/db.py`).
+- **No scheduled DB backup** for `data/edr_assets.db` (a copy is made before migrations; the VM copy keeps three previous
+  snapshots on the VM side only).
 
-### 5. SOC operations follow-ups (non-AI) — medium
+### SOC operations follow-ups (non-AI) — medium
 From [docs/soc-operations.md](docs/soc-operations.md):
 - Real **MTTD** from ES incident-review history (the `detect_latency_s` column is ready to receive it).
-- **Verify the ES SPL** (correlation-search + notable field names) against a live Enterprise Security instance; they
-  ship as editable, unverified defaults.
-- **Write allocations back to ES** (set the notable owner) instead of only recording them locally; reconcile on change.
-- **Shift / capacity model** so "available" respects on-call rosters and allocation prefers same-shift analysts.
-- **Link notables to their originating use case** (by rule / search name) for per-use-case volume, MTTR and FP rate.
+- **Verify the ES SPL** (correlation-search + notable field names) against a live Enterprise Security instance.
+- **Write allocations back to ES** (set the notable owner) instead of only recording them locally.
+- **Link notables to their originating use case** for per-use-case volume, MTTR and FP rate.
 
-### 6. Operational / DX — low
-- The in-app preview launcher (`.claude/launch.json → edr-dashboard`) fails under the macOS sandbox
-  (`getcwd: Operation not permitted`); `./run.sh` from the repo root works. Worth a launch-config note.
-- A few cosmetic `pyflakes` findings (unused locals in `db.py`, `threats.py`, `whois.py`; a stray `f` prefix in
-  `vulns.py:505`) — harmless, clean up opportunistically.
+### Operational / DX — low
+- The in-app preview launcher (`.claude/launch.json → edr-dashboard`) fails under the macOS sandbox; `./run.sh` works.
+- A few cosmetic `pyflakes` findings remain (e.g. an unused import in `app/connectorhub.py`).
 
 ## Explicitly out of scope here
 AI / MCP features (Ask AI SOC, Falcon MCP, Splunk MCP, chat, hunt) — excluded per request.

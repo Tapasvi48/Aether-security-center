@@ -439,29 +439,88 @@ def _agent_event_text(event, details):
     return f"{label} · {extra}" if extra else label
 
 
-def timeline(c, q, days=30):
-    ctx = asset_context(c, q)
-    if not ctx:
-        return []
-    aids, ips = ctx["aids"], ctx["ips"]
+TIMELINE_KINDS = ("detection", "ndr", "notable", "vulnerability", "scan", "agent", "inventory", "analyst")
+
+
+def _cut(days):
+    from datetime import datetime, timedelta, timezone
+    try:
+        d = max(1, min(int(days or 30), 3650))
+    except (TypeError, ValueError):
+        d = 30
+    return (datetime.now(timezone.utc) - timedelta(days=d)).strftime("%Y-%m-%d")
+
+
+def timeline_for(c, ips, aids, names=(), keys=(), days=30, kinds=None):
+    """Every dated event about one asset, newest first: CrowdStrike detections / agent lifecycle / Spotlight, Seceon NDR,
+    Splunk ES notables, VA scans, LOB inventory version changes (added / removed / changed) and analyst notes / tags / watch.
+    `days` limits the window (ISO timestamps compare as text; a non-ISO value is kept rather than dropped)."""
+    cut = _cut(days)
+    want = set(kinds or TIMELINE_KINDS)
+    ips, aids = [i for i in ips if i], [a for a in aids if a]
+    names = [n for n in (db.norm_hostname(x) for x in names) if n]
     ev = []
     if aids:
         ph = ",".join("?" * len(aids))
-        ev += [{"at": r["created_at"], "kind": "detection", "what": f"{r['severity']} · {r['name']}", "source": "CrowdStrike"}
-               for r in db.rows(c, f"SELECT created_at, severity, name FROM detections WHERE aid IN ({ph}) ORDER BY created_at DESC LIMIT 100", aids)]
-        ev += [{"at": r["ts"], "kind": "agent", "what": _agent_event_text(r["event"], r["details"]), "source": "CrowdStrike sync"}
-               for r in db.rows(c, f"SELECT ts, event, details FROM host_events WHERE aid IN ({ph}) ORDER BY ts DESC LIMIT 100", aids)]
-        ev += [{"at": r["created_at"], "kind": "vulnerability", "what": f"Spotlight {r['cve']} {r['severity']}", "source": "CrowdStrike Spotlight"}
-               for r in db.rows(c, f"SELECT created_at, cve, severity FROM spotlight_vulns WHERE aid IN ({ph}) ORDER BY created_at DESC LIMIT 50", aids)]
+        if "detection" in want:
+            ev += [{"at": r["created_at"], "kind": "detection", "what": f"{r['severity']} · {r['name']}", "source": "CrowdStrike",
+                    "detail": " · ".join(x for x in (r["tactic"], r["technique"], r["status"]) if x)}
+                   for r in db.rows(c, f"""SELECT created_at, severity, name, tactic, technique, status FROM detections WHERE aid IN ({ph})
+                                           AND created_at >= ? ORDER BY created_at DESC LIMIT 300""", aids + [cut])]
+        if "agent" in want:
+            ev += [{"at": r["ts"], "kind": "agent", "what": _agent_event_text(r["event"], r["details"]), "source": "CrowdStrike sync"}
+                   for r in db.rows(c, f"SELECT ts, event, details FROM host_events WHERE aid IN ({ph}) AND ts >= ? ORDER BY ts DESC LIMIT 300", aids + [cut])]
+        if "vulnerability" in want:
+            ev += [{"at": r["created_at"], "kind": "vulnerability", "what": f"Spotlight {r['cve']} {r['severity']}", "source": "CrowdStrike Spotlight"}
+                   for r in db.rows(c, f"""SELECT created_at, cve, severity FROM spotlight_vulns WHERE aid IN ({ph}) AND created_at >= ?
+                                           ORDER BY created_at DESC LIMIT 200""", aids + [cut])]
     if ips:
         ph = ",".join("?" * len(ips))
-        ev += [{"at": r["scanned_at"], "kind": "scan", "what": f"VA scan ({r['lob']})", "source": "VA scan"}
-               for r in db.rows(c, f"SELECT sh.scanned_at, l.name lob FROM vuln_scan_hosts sh JOIN lobs l ON l.id=sh.lob_id WHERE sh.ip IN ({ph})", ips)]
-        ev += [{"at": r["created_at"], "kind": "ndr", "what": f"{r['severity']} · {r['name']}", "source": "Seceon NDR"}
-               for r in db.rows(c, f"SELECT created_at, severity, name FROM ndr_alerts WHERE src_ip IN ({ph}) OR dst_ip IN ({ph}) ORDER BY created_at DESC LIMIT 50", ips + ips)]
+        if "scan" in want:
+            ev += [{"at": r["scanned_at"], "kind": "scan", "what": f"VA scan ({r['lob']})", "source": "VA scan", "detail": r["filename"] or ""}
+                   for r in db.rows(c, f"""SELECT sh.scanned_at, l.name lob, s.filename FROM vuln_scan_hosts sh JOIN lobs l ON l.id=sh.lob_id
+                                           LEFT JOIN vuln_scans s ON s.id=sh.scan_id WHERE sh.ip IN ({ph}) AND sh.scanned_at >= ?""", ips + [cut])]
+    if "ndr" in want and (ips or names):
+        w, p = [], []
+        if ips:
+            ph = ",".join("?" * len(ips))
+            w.append(f"src_ip IN ({ph}) OR dst_ip IN ({ph})")
+            p += ips + ips
+        if names:
+            w.append(f"LOWER(host) IN ({','.join('?' * len(names))})")
+            p += names
+        ev += [{"at": r["created_at"], "kind": "ndr", "what": f"{r['severity']} · {r['name']}", "source": "Seceon NDR",
+                "detail": f"{r['src_ip'] or '?'} → {r['dst_ip'] or '?'}"}
+               for r in db.rows(c, f"""SELECT created_at, severity, name, src_ip, dst_ip FROM ndr_alerts WHERE ({' OR '.join(w)}) AND created_at >= ?
+                                       ORDER BY created_at DESC LIMIT 300""", p + [cut])]
+    if "notable" in want and (ips or names) and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='splunk_notables'").fetchone():
+        w, p = [], []
+        if ips:
+            ph = ",".join("?" * len(ips))
+            w.append(f"asset_ip IN ({ph}) OR src IN ({ph}) OR dest IN ({ph})")
+            p += ips * 3
+        if names:
+            w.append(f"LOWER(host) IN ({','.join('?' * len(names))})")
+            p += names
+        ev += [{"at": r["created_at"], "kind": "notable", "what": f"{(r['urgency'] or '').capitalize() or 'Notable'} · {r['rule']}", "source": "Splunk ES",
+                "detail": " · ".join(x for x in (r["domain"], r["status"]) if x)}
+               for r in db.rows(c, f"""SELECT created_at, urgency, rule, domain, status FROM splunk_notables WHERE ({' OR '.join(w)}) AND created_at >= ?
+                                       ORDER BY created_at DESC LIMIT 300""", p + [cut])]
+    from .asset360 import inventory_events, meta_events
+    if "inventory" in want:
+        ev += [e for e in inventory_events(c, ips, names) if (e["at"] or "") >= cut]
+    if "analyst" in want:
+        ev += [e for e in meta_events(c, list(keys) + ips + names) if (e["at"] or "") >= cut]
     ev = [e for e in ev if e["at"]]
     ev.sort(key=lambda e: e["at"], reverse=True)
-    return ev[:300]
+    return ev[:1000]
+
+
+def timeline(c, q, days=30, kinds=None):
+    ctx = asset_context(c, q)
+    if not ctx:
+        return []
+    return timeline_for(c, ctx["ips"], ctx["aids"], ctx["summary"]["hostnames"], [q], days, kinds)
 
 
 def local_timeline(c, a):
@@ -478,9 +537,18 @@ def run_local(name, args):
 
 
 @router.get("/api/fabric/timeline")
-def fabric_timeline(q: str, days: int = 30):
+def fabric_timeline(q: str = "", days: int = 30, ips: str = "", aids: str = "", names: str = "", kind: str = ""):
+    """The asset's activity timeline. Asset 360 passes the IPs / agent IDs / hostnames it already resolved (no second profile
+    lookup); the AI SOC passes just q. kind: optional comma list of TIMELINE_KINDS."""
+    kinds = [k for k in kind.split(",") if k in TIMELINE_KINDS] or None
     with db.get_conn() as c:
-        return {"rows": timeline(c, q.strip(), days)}
+        if ips or aids or names:
+            ipl = [db.canon_ip(i) for i in ips.split(",") if i.strip()]
+            nl = [n for n in names.split(",") if n.strip()]
+            return {"rows": timeline_for(c, ipl, aids.split(","), nl, [q.strip()] if q.strip() else [], days, kinds), "days": days}
+        if not q.strip():
+            raise HTTPException(400, "q, or ips / aids / names, is required")
+        return {"rows": timeline(c, q.strip(), days, kinds), "days": days}
 
 
 @router.get("/api/fabric/resolve")

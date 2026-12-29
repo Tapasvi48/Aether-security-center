@@ -38,6 +38,7 @@ Protocol (Authorization: Bearer <EDR_MIRROR_TOKEN>):
                               (base64url JSON: source, hostname, created_at, fingerprint) -> {ok, applied_at, counts}
   GET  /api/mirror/status     (signed in) laptop: the last push; VM: the last snapshot and the banner text
   POST /api/mirror/push-now   (admin, laptop) push now in the background; {"force": true} even when unchanged
+  POST /api/mirror/check      (admin, laptop) reach the VM and prove the token (hello), without pushing
 
 Command line (from edr/, or `docker exec aether-edr python -m app.mirror ...`):
   --check       reach the VM and prove the token (laptop)
@@ -482,10 +483,23 @@ def start():
     return True
 
 
+def next_push_at():
+    """When the background push next looks for changes (it pushes only when the data changed or the last push failed)."""
+    if not configured() or not (_RUN["thread"] and _RUN["thread"].is_alive()):
+        return None
+    from datetime import datetime, timedelta, timezone
+    st = push_state()
+    left = max(0.0, interval() - _seconds_since(st.get("last_attempt_at") or ""))
+    return (datetime.now(timezone.utc) + timedelta(seconds=left)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def push_status():
     cfg = push_config()
-    return {**push_state(), "configured": configured(cfg), "url": cfg["url"], "running": _RUN["running"],
-            "interval_s": interval(), "name": source_name()}
+    st = push_state()
+    return {**st, "configured": configured(cfg), "url": cfg["url"], "running": _RUN["running"],
+            "interval_s": interval(), "name": source_name(), "scheduler": bool(_RUN["thread"] and _RUN["thread"].is_alive()),
+            "next_push_at": next_push_at(), "pending_changes": _RUN["pushed_gen"] != db.GEN[0],
+            "insecure": cfg["insecure"], "ca_file": bool(cfg["ca_file"])}
 
 
 def test_connection():
@@ -789,9 +803,27 @@ def mirror_status():
     return {"role": "console", "push": push_status()}
 
 
+def _admin_only(request):
+    from . import auth  # auth imports this module: late import
+    if auth.current_role(request) != "admin":
+        raise HTTPException(403, "Only an EDR console admin can push to or check the VM copy")
+
+
+@router.post("/api/mirror/check")
+def mirror_check(request: Request):
+    """Laptop (admin): reach the VM and prove the token (the VM's hello), without pushing. Records the result."""
+    _admin_only(request)
+    if is_mirror():
+        raise HTTPException(409, "This console is the read-only VM copy")
+    res = test_connection()
+    _save_push_state({"last_check_at": _iso(), "last_check_ok": bool(res.get("ok")), "last_check_message": res.get("message", "")[:400]})
+    return res
+
+
 @router.post("/api/mirror/push-now")
-def mirror_push_now(data: dict = Body(default={})):
+def mirror_push_now(request: Request, data: dict = Body(default={})):
     """Laptop (admin): push now, in the background; GET /api/mirror/status shows the result."""
+    _admin_only(request)
     if is_mirror():
         raise HTTPException(409, "This console is the read-only VM copy; push from the laptop")
     if not configured():

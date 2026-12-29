@@ -63,7 +63,7 @@ export default function UploadCenter() {
     { k: "vapub", icon: <ShieldAlert className="size-5" />, title: "VA public inventory", needsLob: false,
       desc: "Publicly reachable hosts for the VA team (Public IP, Private IP, LOB, MS Partner, DMZ…). Checked against the LOB inventory and the communication matrix; every host is listed as internet exposed." },
     { k: "edrlookup", icon: <FileClock className="size-5" />, title: "Match inventory to CrowdStrike (Hostname + O&M IP)", needsLob: false,
-      desc: "Upload an Excel with a Hostname and O&M IP column: matched to every CrowdStrike agent with duplicate-hostname / duplicate-IP handling, a Match-by remark and all matching AIDs. Also one-click download the full CrowdStrike inventory (duplicates flagged, IPv6 in all formats). Nothing is saved." },
+      desc: "Upload an Excel with a Hostname and O&M IP column: matched to every CrowdStrike agent with duplicate-hostname / duplicate-IP handling, a Match-by remark and all matching AIDs. Near-miss hostnames (abc ~ abc1, ABC-01 ~ abc1) are listed for accept / reject review, and IPs carried by several agents are flagged. Also one-click download the full CrowdStrike inventory (duplicates flagged, IPv6 in all formats). Nothing is saved." },
     { k: "edr", icon: <FileClock className="size-5" />, title: "Old EDR inventory", needsLob: false,
       desc: "An older CrowdStrike host export. Agents no longer in the live console are kept as “Old EDR import” in EDR history and used for matching." },
     { k: "tags", icon: <Tags className="size-5" />, title: "Agent tags (AID + MSP)", needsLob: true,

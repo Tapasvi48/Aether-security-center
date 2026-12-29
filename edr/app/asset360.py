@@ -82,9 +82,11 @@ def profile(c, q):
             f.cve, f.exploit_ease, f.first_discovered, f.last_observed, f.status, f.fixed_at
             FROM vuln_findings f JOIN lobs l ON l.id=f.lob_id WHERE f.ip IN ({_in(len(ipl))})
             ORDER BY f.status='open' DESC, f.sev_rank DESC, f.name LIMIT 1000""", ipl)
-        for v in vulns:
-            k = v["severity"] if v["status"] == "open" else "fixed"
-            counts[k] = counts.get(k, 0) + 1
+        # counted in SQL, not from the list above (capped at 1000 rows). Accepted (SOD exception) is neither open nor fixed —
+        # the same rule as the registry and the risk score.
+        for r in c.execute(f"""SELECT CASE WHEN status='open' THEN severity WHEN status='accepted' THEN 'accepted' ELSE 'fixed' END k, COUNT(*)
+                               FROM vuln_findings WHERE ip IN ({_in(len(ipl))}) GROUP BY 1""", ipl):
+            counts[r[0]] = r[1]
         scans = db.rows(c, f"""SELECT sh.ip, l.name lob, sh.scanned_at, s.filename FROM vuln_scan_hosts sh JOIN lobs l ON l.id=sh.lob_id
             LEFT JOIN vuln_scans s ON s.id=sh.scan_id WHERE sh.ip IN ({_in(len(ipl))}) ORDER BY sh.scanned_at DESC""", ipl)
         risk = db.rows(c, f"""SELECT r.lob_id, l.name lob, r.ip, r.score, r.level, r.factors FROM asset_risk r JOIN lobs l ON l.id=r.lob_id
@@ -134,7 +136,7 @@ def profile(c, q):
         "msps": sorted({r["msp"] for r in inv if r["msp"]} | {x for a in agents for x in (a["msps"] or "").split(",") if x}),
         "in_inventory": bool(inv),
         "inventory_claim": sorted({r["edr_installed"] for r in inv if r["edr_installed"]}),
-        "vulns": {k: counts.get(k, 0) for k in ("Critical", "High", "Medium", "Low", "Info", "fixed")},
+        "vulns": {k: counts.get(k, 0) for k in ("Critical", "High", "Medium", "Low", "Info", "fixed", "accepted")},
         "last_scan": scans[0]["scanned_at"] if scans else None,
         "risk": risk[0] if risk else None,
         "exposure": [e for r in (db.rows(c, f"SELECT exposure FROM asset_registry WHERE ip IN ({_in(len(ipl))}) AND exposed=1", ipl) if ipl else [])
@@ -458,7 +460,8 @@ RANGE_COLS = [("ip", "IP"), ("risk", "Risk Score"), ("ne_ids", "NE ID"), ("hostn
 
 
 @router.get("/api/asset/export")
-def asset_export(q: str = ""):
+def asset_export(q: str = "", days: int = 90, kind: str = ""):
+    """Range / name search: the list. One asset: the evidence pack (its activity timeline uses days / kind, as on the page)."""
     with db.get_conn() as c:
         if is_range(q.strip()):
             rows = range_rows(c, q)
@@ -466,10 +469,21 @@ def asset_export(q: str = ""):
                 r["in_inventory"] = "Yes" if r["in_inventory"] else "No"
             return xlsx_response([("Assets", RANGE_COLS, rows)], "asset_search")
         p = profile(c, q)
-    return evidence_pack(q, p)
+        tl = _timeline_rows(c, p["summary"]["ips"], [a["aid"] for a in p["agents"]], p["summary"]["hostnames"], [q.strip()], days, kind) \
+            if p["summary"]["found"] else []
+    return evidence_pack(q, p, tl, days)
 
 
-def evidence_pack(q, p):
+def _safe(fn):
+    try:
+        return fn() or {}
+    except Exception as e:  # noqa: BLE001
+        import logging
+        logging.getLogger(__name__).warning("evidence pack: a source failed: %s", e)
+        return {"rows": [], "error": str(e)}
+
+
+def evidence_pack(q, p, timeline=None, days=90):
     """One workbook with everything Asset 360 shows, for audits and incident tickets."""
     from .cs_posture import asset_crowdstrike
     from .detections import asset_detections
@@ -481,12 +495,13 @@ def evidence_pack(q, p):
     det = asset_detections(aids=aids, hostnames=names, date_from=(datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d"), date_to="")
     sat = asset_satellite(ips=",".join(s["ips"]), names=names, errata="all")
     cs = asset_crowdstrike(aids=aids, ips=",".join(s["ips"]))
-    spl = asset_splunk(hosts=names, ips=",".join(s["ips"]))
     from .seceon import asset_ndr
     from .splunk import asset_splunk_detections
     d90 = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d")
-    ndr = asset_ndr(ips=",".join(s["ips"]), hosts=names, date_from=d90, date_to="")
-    snot = asset_splunk_detections(hosts=names, ips=",".join(s["ips"]), date_from=d90, date_to="")
+    # optional sources (Splunk / Seceon may be unreachable or mid-upgrade): one failing source leaves its sheet empty, not the pack
+    spl = _safe(lambda: asset_splunk(hosts=names, ips=",".join(s["ips"])))
+    ndr = _safe(lambda: asset_ndr(ips=",".join(s["ips"]), hosts=names, date_from=d90, date_to=""))
+    snot = _safe(lambda: asset_splunk_detections(hosts=names, ips=",".join(s["ips"]), date_from=d90, date_to=""))
     ctx = asset_context(ips=",".join(s["ips"]), names=names, aids=aids)
     sh = (sat["hosts"] or [{}])[0]
     pol = (cs["posture"] or [{}])[0]
@@ -500,7 +515,8 @@ def evidence_pack(q, p):
         ("Shadow-exposed ports", i["shadow"]), ("Open critical", s["vulns"]["Critical"]), ("Open high", s["vulns"]["High"]),
         ("Open medium", s["vulns"]["Medium"]), ("Open low", s["vulns"]["Low"]), ("Last VA scan", s["last_scan"]),
         ("CrowdStrike detections (90 days)", len(det["rows"])), ("Splunk notables (90 days)", len(snot.get("rows") or [])),
-        ("Seceon NDR alerts (90 days)", len(ndr.get("rows") or [])),
+        ("Seceon NDR alerts (90 days)", len(ndr.get("rows") or [])), (f"Timeline events ({days} days)", len(timeline or [])),
+        ("Accepted findings (SOD)", s["vulns"].get("accepted", 0)),
         ("SOD exceptions covering it", len(ctx["exceptions"])), ("Spotlight open vulnerabilities", len(cs["spotlight"])),
         ("Satellite: security errata applicable", sh.get("errata_security")), ("Satellite: fixes installable now", sh.get("installable_security")),
         ("MBSS compliance %", sh.get("compliance_pct")), ("Splunk: indexes with logs", len(spl.get("rows") or [])),
@@ -532,6 +548,7 @@ def evidence_pack(q, p):
                             ("scope", "Scope"), ("target", "IP / Subnet"), ("lob", "LOB"), ("findings", "Findings Covered"),
                             ("accepted", "Accepted Now"), ("approved_by", "Approved By"), ("justification", "Justification"),
                             ("ticket", "Ticket")], ctx["exceptions"]),
+        (f"Timeline {days}d", TL_COLS, timeline or []),
         ("Last known good", [("label", "Source"), ("at", "Last Seen"), ("hint", "Meaning")], ctx["last_good"]),
         ("Related assets", [("kind", "Relation"), ("why", "Why"), ("ip", "IP"), ("name", "Name"), ("lobs", "LOB"), ("edr_status", "EDR"),
                             ("crit", "Critical"), ("high", "High"), ("exposed", "Internet Exposed")], ctx["related"]),
@@ -553,3 +570,177 @@ def evidence_pack(q, p):
         ("Inventory", [("lob", "LOB"), ("msp", "MSP"), ("ip", "IP"), ("node_name", "Node Name"), ("node_type", "Node Type"), ("live", "Live"),
                        ("edr_feasible", "EDR Feasible"), ("edr_installed", "EDR Installed"), ("coverage_status", "EDR Status")], p["inventory"]),
     ], "evidence_" + re.sub(r"[^A-Za-z0-9._-]", "_", q)[:40])
+
+
+# ------------------------------------------------------------------ activity timeline: inventory versions, analyst actions, export
+@db.schema_once
+def ensure(c):
+    # finds the inventory rows (every version, also removed ones) that listed an IP — for inventory change events
+    c.execute("CREATE INDEX IF NOT EXISTS ix_invrows_ip ON inventory_rows(ip)")
+
+
+def inventory_events(c, ips, names=()):
+    """One timeline event per LOB inventory version that added, removed or changed this asset's record."""
+    ensure(c)
+    keys = set()
+    if ips:
+        ph = _in(len(ips))
+        keys |= {(r[0], r[1]) for r in c.execute(f"SELECT lob_id, item_key FROM inventory_current WHERE ip IN ({ph})", ips)}
+        keys |= {(r[0], r[1]) for r in c.execute(f"""SELECT DISTINCT v.lob_id, ir.item_key FROM inventory_rows ir
+                                                    JOIN inventory_versions v ON v.id=ir.version_id WHERE ir.ip IN ({ph})""", ips)}
+    nn = sorted({n.lower() for n in names if n})
+    if nn:
+        keys |= {(r[0], r[1]) for r in c.execute(f"SELECT lob_id, item_key FROM inventory_current WHERE LOWER(node_name) IN ({_in(len(nn))})", nn)}
+    if not keys:
+        return []
+    keys = sorted(keys)[:200]
+    rows = db.rows(c, f"""SELECT ch.version_id, ch.item_key, ch.change_type, ch.field, ch.old_value, ch.new_value, v.version_no, v.uploaded_at,
+                              v.uploaded_by, v.filename, v.restored_from, l.name lob, t.name type_name
+                          FROM inventory_changes ch JOIN inventory_versions v ON v.id=ch.version_id JOIN lobs l ON l.id=ch.lob_id
+                          LEFT JOIN lob_types t ON t.id=v.type_id
+                          WHERE {' OR '.join('(ch.lob_id=? AND ch.item_key=?)' for _ in keys)}
+                          ORDER BY v.uploaded_at DESC, ch.id LIMIT 2000""", [x for k in keys for x in k])
+    ev = {}
+    for r in rows:
+        e = ev.setdefault((r["version_id"], r["item_key"]), {"at": r["uploaded_at"], "kind": "inventory", "change": r["change_type"], "fields": [],
+                                                             "lob": r["lob"], "inv": f"{r['type_name']} inventory" if r["type_name"] else "main inventory",
+                                                             "v": r["version_no"], "by": r["uploaded_by"], "file": r["filename"],
+                                                             "restored": r["restored_from"]})
+        if r["change_type"] == "modified" and r["field"]:
+            e["fields"].append(f"{r['field']}: {r['old_value'] or '∅'} → {r['new_value'] or '∅'}")
+    out = []
+    for e in ev.values():
+        where = f"{e['lob']} {e['inv']} v{e['v']}"
+        what = {"added": f"Added to {where}", "removed": f"Removed from {where}"}.get(e["change"], f"Changed in {where}")
+        detail = "; ".join(e["fields"][:8]) + (f" (+{len(e['fields']) - 8} more)" if len(e["fields"]) > 8 else "")
+        src = " · ".join(x for x in (e["file"], e["by"] and f"by {e['by']}", e["restored"] and "restored version") if x)
+        out.append({"at": e["at"], "kind": "inventory", "what": what, "detail": detail, "source": src or "Inventory upload"})
+    return out
+
+
+def meta_events(c, keys):
+    """Analyst notes, tags and watchlist changes on the asset (app/asset_meta.py) as timeline events."""
+    from .asset_meta import ACTION_TEXT, history
+    out = []
+    for r in history(c, keys):
+        label = ACTION_TEXT.get(r["action"], r["action"])
+        d = r.get("detail") or ""
+        what = f"{label} “{d}”" if r["action"].startswith("tag") else label
+        out.append({"at": r["at"], "kind": "analyst", "what": what, "detail": d if r["action"].startswith("note") or r["action"] == "watch_on" else "",
+                    "source": f"Analyst · {r['author']}" if r.get("author") else "Analyst"})
+    return out
+
+
+TL_LABEL = {"detection": "CrowdStrike detection", "ndr": "Seceon NDR alert", "notable": "Splunk notable", "vulnerability": "Spotlight vulnerability",
+            "scan": "VA scan", "agent": "Agent event", "inventory": "Inventory change", "analyst": "Analyst activity"}
+TL_COLS = [("at", "Time (UTC)"), ("kind_label", "Type"), ("what", "Event"), ("detail", "Detail"), ("source", "Source")]
+
+
+def _timeline_rows(c, ips, aids, names, keys, days, kind):
+    from .fabric import TIMELINE_KINDS, timeline_for
+    kinds = [k for k in (kind or "").split(",") if k in TIMELINE_KINDS] or None
+    rows = timeline_for(c, ips, aids, names, keys, days, kinds)
+    for r in rows:
+        r["kind_label"] = TL_LABEL.get(r["kind"], r["kind"])
+        r.setdefault("detail", "")
+    return rows
+
+
+@router.get("/api/asset/timeline/export")
+def timeline_export(q: str = "", ips: str = "", aids: str = "", names: str = "", days: int = 90, kind: str = "", fmt: str = "xlsx"):
+    """The activity timeline as Excel (default) or CSV, for the selected range and kind filter."""
+    from .exporter import _csv
+    with db.get_conn() as c:
+        if not (ips or aids or names):
+            if not q.strip():
+                return xlsx_response([("Timeline", TL_COLS, [])], "timeline")
+            p = profile(c, q)
+            ipl, aidl, nl = p["summary"]["ips"], [a["aid"] for a in p["agents"]], p["summary"]["hostnames"]
+        else:
+            ipl = [db.canon_ip(i) for i in ips.split(",") if i.strip()]
+            aidl, nl = [a for a in aids.split(",") if a], [n for n in names.split(",") if n]
+        rows = _timeline_rows(c, ipl, aidl, nl, [q.strip()], days, kind)
+    name = "timeline_" + re.sub(r"[^A-Za-z0-9._-]", "_", q or (nl or ipl or ["asset"])[0])[:40]
+    if fmt == "csv":
+        return _csv(("Timeline", TL_COLS, rows), name)
+    return xlsx_response([("Timeline", TL_COLS, rows)], name)
+
+
+# ------------------------------------------------------------------ last seen by each source (light; for the overview)
+@router.get("/api/asset/last-seen")
+def asset_last_seen(ips: str = "", names: str = "", aids: str = ""):
+    ipl = [db.canon_ip(i) for i in ips.split(",") if i]
+    hn = [db.norm_hostname(h) for h in names.split(",") if h]
+    with db.get_conn() as c:
+        return {"rows": last_known_good(c, ipl, hn, [a for a in aids.split(",") if a])}
+
+
+# ------------------------------------------------------------------ compare two assets side by side
+def compare_side(c, q):
+    """The facts an analyst compares between two assets, each as a plain value (the page highlights the differences)."""
+    q = (q or "").strip()
+    if not q:
+        return {"query": q, "found": False}
+    p = profile(c, q)
+    s = p["summary"]
+    if not s["found"]:
+        return {"query": q, "found": False}
+    ipl, aids, names = s["ips"], [a["aid"] for a in p["agents"]], s["hostnames"]
+    a = s["edr_agent"] or {}
+    d90 = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d")
+    det = {"n": 0, "ch": 0, "open": 0, "last": None}
+    pol = None
+    spot = {"n": 0, "crit": 0, "kev": 0}
+    if aids:
+        ph = _in(len(aids))
+        det = db.one(c, f"""SELECT COUNT(*) n, COALESCE(SUM(severity IN ('Critical','High')),0) ch, MAX(created_at) last,
+                            COALESCE(SUM(LOWER(COALESCE(status,'new')) NOT IN ('closed','resolved')),0) open FROM detections
+                            WHERE aid IN ({ph}) AND created_at >= ?""", aids + [d90])
+        pol = db.one(c, f"""SELECT pp.name, h.prevention_applied FROM hosts h LEFT JOIN prevention_policies pp ON pp.id=h.prevention_policy_id
+                            WHERE h.aid IN ({ph}) ORDER BY h.online_state='online' DESC LIMIT 1""", aids)
+        spot = db.one(c, f"""SELECT COUNT(*) n, COALESCE(SUM(UPPER(severity)='CRITICAL'),0) crit, COALESCE(SUM(COALESCE(kev,0)),0) kev
+                             FROM spotlight_vulns WHERE aid IN ({ph})""", aids)
+    ndr = {"n": 0, "high": 0}
+    if ipl:
+        ph = _in(len(ipl))
+        ndr = db.one(c, f"""SELECT COUNT(*) n, COALESCE(SUM(severity IN ('Critical','High')),0) high FROM ndr_alerts
+                            WHERE (src_ip IN ({ph}) OR dst_ip IN ({ph})) AND created_at >= ?""", ipl + ipl + [d90])
+    from .splunk import asset_splunk
+    try:
+        spl = asset_splunk(hosts=",".join(names), ips=",".join(ipl))
+    except Exception as e:  # noqa: BLE001 - a Splunk error must not break the comparison
+        spl = {"configured": True, "error": str(e), "rows": []}
+    logging = ("not connected" if not spl.get("configured") else f"error: {spl['error']}" if spl.get("error")
+               else f"yes · {len(spl['rows'])} source(s)" if spl.get("rows") else "no logs")
+    last = {x["label"]: x["at"] for x in last_known_good(c, ipl, [db.norm_hostname(h) for h in names], aids)}
+    if spl.get("rows"):
+        last["Last Splunk event"] = max(r["last_seen"] or "" for r in spl["rows"]) or None
+    v, i = s["vulns"], p["internet"]
+    risk = s.get("risk") or {}
+    return {
+        "query": q, "found": True, "title": names[0] if names else (ipl[0] if ipl else q), "ips": ipl, "hostnames": names, "aids": aids,
+        "identity": {"Hostname": ", ".join(names[:3]) or None, "IPs": ", ".join(ipl[:6]) or None, "OS": s.get("os"),
+                     "NE ID": ", ".join(s["ne_ids"]) or None, "Agent ID": a.get("aid")},
+        "ownership": {"LOB": ", ".join(s["lobs"]) or None, "MSP": ", ".join(s["msps"]) or None, "In inventory": "Yes" if s["in_inventory"] else "No",
+                      "Inventory says EDR": ", ".join(s["inventory_claim"]) or None, "EDR feasible": s.get("feasibility")},
+        "edr": {"EDR status": s["edr_status"], "Detail": s.get("edr_detail") or None, "Sensor": a.get("agent_version"),
+                "Platform": a.get("platform_name"), "Active agents": s["active_agents"],
+                "Prevention policy": (pol["name"] + ("" if pol["prevention_applied"] != 0 else " (not applied)")) if pol and pol.get("name") else None,
+                "Reduced functionality": ("Yes" if a.get("rfm") else "No") if a else None},
+        "exposure": {"Internet": i["verdict"].replace("_", " "), "Public / NAT IPs": ", ".join(i["public_ips"]) or None,
+                     "Inbound matrix rules": len(i["matrix"]), "Shadow ports": i["shadow"]},
+        "vulns": {"Critical": v["Critical"], "High": v["High"], "Medium": v["Medium"], "Low": v["Low"], "Accepted (SOD)": v.get("accepted", 0),
+                  "Spotlight open": spot["n"], "Spotlight critical": spot["crit"], "CISA KEV": spot["kev"], "Last VA scan": s["last_scan"],
+                  "VA risk score": risk.get("score"), "VA risk level": risk.get("level")},
+        "detections": {"CrowdStrike (90 d)": det["n"], "Critical / high": det["ch"], "Still open": det["open"], "Last detection": det["last"],
+                       "Seceon NDR (90 d)": ndr["n"], "NDR critical / high": ndr["high"]},
+        "logging": {"Splunk logging": logging, "Last Splunk event": last.get("Last Splunk event")},
+        "last_seen": last,
+    }
+
+
+@router.get("/api/asset/compare")
+def asset_compare(a: str = "", b: str = ""):
+    """Two assets side by side: identity, owner, EDR + sensor + policy, exposure, vulnerabilities, detections, logging, last seen."""
+    with db.get_conn() as c:
+        return {"a": compare_side(c, a), "b": compare_side(c, b)}

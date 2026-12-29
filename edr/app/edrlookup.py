@@ -9,6 +9,7 @@ feature is not touched:
   3. same hostname                                              (hostname, case-insensitive, domain dropped)
   4. the IP is a NAT IP / the private IP behind one / an agent's external IP -> when exactly one active agent sits behind it
 """
+import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -23,7 +24,9 @@ MODES = {"both": "IP and hostname", "ip": "IP only", "hostname": "Hostname only"
 OUT = [("duplicate", "Duplicate"), ("edr_status", "EDR Status"), ("edr_match", "Match by"), ("matched_aid", "Matched AID"),
        ("cs_hostname", "CrowdStrike Hostname"), ("ip_matched", "IP Matched"), ("ip_type", "IP Type"), ("cs_last_seen", "EDR Last Seen"),
        ("all_aids", "All Matching Agents (single, or [a, b, …])"), ("cs_os", "OS (CrowdStrike)"), ("cs_agent", "Sensor Version"),
-       ("cs_first_seen", "EDR First Seen"), ("cs_conn_ip", "Connection IP"), ("cs_agents", "Agents Matching")]
+       ("cs_first_seen", "EDR First Seen"), ("cs_conn_ip", "Connection IP"), ("cs_agents", "Agents Matching"),
+       ("match_count", "Match Count"), ("ip_agents", "Agents At This IP"), ("ambiguity", "Ambiguity"),
+       ("possible_match", "Possible Match (review)"), ("review", "Review Decision")]
 # Columns for the IP-only / hostname-only modes keep the older per-row matcher's field names.
 OUT_SIMPLE = [("edr_status", "EDR Status"), ("edr_match", "Match by"), ("cs_hostname", "CrowdStrike Hostname"), ("cs_aid", "CrowdStrike AID"),
               ("cs_os", "OS (CrowdStrike)"), ("cs_agent", "Sensor Version"), ("cs_last_seen", "EDR Last Seen"),
@@ -506,7 +509,133 @@ def _norm_rows(parsed, headers, ip_col, hn_col):
     return rows
 
 
-def _run_both(parsed, headers, rows):
+# ---------------------------------------------------------------------------------------------------------------------
+# Possible-match review (near-miss hostnames) and the ambiguity columns. Nothing here changes a verdict on its own: a
+# near-miss is only listed for the operator, who accepts or rejects it; an accepted one is written into the export as
+# "Possible match accepted on review". Near-miss = the short hostname differs only by
+#   - case, separators (- _ .) or leading zeros in a number (ABC-01 ~ abc1)
+#   - a short number suffix (abc ~ abc1 / abc-01), when that numbered name is the only one of its family (abc1 with abc2
+#     around is ambiguous and is not offered — same rule as the inventory possible matches, inventory.near_hostname)
+# A candidate that also carries the row's IP on one of its NICs is "high" confidence, else "medium".
+_SEP = re.compile(r"[-_.\s]")
+_NUM = re.compile(r"\d+")
+_TAIL = re.compile(r"^(.*?)[-_]?(\d{1,4})$")
+REVIEW_CAP = 500
+
+
+def _compact(short):
+    return _NUM.sub(lambda m: str(int(m.group())), _SEP.sub("", short or ""))
+
+
+def _stem(short):
+    m = _TAIL.match(short or "")
+    return m.group(1) if m and m.group(1) else None
+
+
+def _review_index(idx):
+    if "_review" in idx:
+        return idx["_review"]
+    by_compact, by_stem = {}, {}
+    for aid, a in idx["agents"].items():
+        short = a.get("hostname_short") or (a.get("hostname_full") or "").split(".")[0]
+        if not short:
+            continue
+        by_compact.setdefault(_compact(short), set()).add(aid)
+        st = _stem(short)
+        if st:
+            by_stem.setdefault(st, {}).setdefault(short, set()).add(aid)
+    idx["_review"] = (by_compact, by_stem)
+    return idx["_review"]
+
+
+def near_candidates(idx, hn, ip, file_shorts=frozenset()):
+    """[(aid, reason, confidence)] near-miss agents for a file hostname that matched no agent by name."""
+    if not hn:
+        return []
+    by_compact, by_stem = _review_index(idx)
+    A = idx["agents"]
+    short = hn.split(".")[0]
+    found = {}
+    for aid in by_compact.get(_compact(short), set()):
+        if A[aid].get("hostname_short", (A[aid].get("hostname_full") or "").split(".")[0]) != short:
+            found.setdefault(aid, f"{short} ~ {A[aid]['hostname']} (case / separators / leading zeros differ)")
+    fam = by_stem.get(short, {})                                   # file abc, CrowdStrike abc1 / abc-01
+    numbered = set(fam) | {f for f in file_shorts if _stem(f) == short}
+    if len(numbered) == 1 and set(fam):
+        name = next(iter(fam))
+        for aid in fam[name]:
+            found.setdefault(aid, f"{short} ~ {name} (number suffix; the only {short}<n> in CrowdStrike and the file)")
+    st = _stem(short)                                              # file abc1, CrowdStrike abc
+    if st:
+        siblings = set(by_stem.get(st, {})) | {f for f in file_shorts if _stem(f) == st}
+        if siblings <= {short}:
+            for aid in idx["by_hn_short"].get(st, set()):
+                found.setdefault(aid, f"{short} ~ {A[aid]['hostname']} (number suffix; no other {st}<n> anywhere)")
+    out = []
+    for aid, why in found.items():
+        on_nic = bool(ip) and ip in A[aid]["nics"]
+        out.append((aid, why + (" · the IP is on a NIC of that agent" if on_nic else ""), "high" if on_nic else "medium"))
+    out.sort(key=lambda x: (x[2] != "high", -_ts_num(A[x[0]]["last_seen"])))
+    return out[:5]
+
+
+def review_rows(rows, res, idx):
+    """Adds match_count, ip_agents, ambiguity and possible_match to each result; returns the review list (near-misses)."""
+    file_shorts = frozenset(r["hn"].split(".")[0] for r in rows if r["hn"])
+    review = []
+    for r in rows:
+        x = res[r["row_no"]]
+        ip_ag = len(idx["by_any"].get(r["ip"], set())) if r["ip"] else 0
+        amb = []
+        if ip_ag > 1:
+            amb.append(f"{ip_ag} agents carry this IP")
+        if (x.get("cs_agents") or 0) > 1:
+            amb.append(f"{x['cs_agents']} agents listed for this row")
+        x.update(match_count=x.get("cs_agents") or 0, ip_agents=ip_ag, ambiguity="; ".join(amb) or "", possible_match="", review="")
+        name_hit = x.get("matched_aid") and (x["edr_match"].startswith(("Connection IP + hostname", "Hostname")))
+        if name_hit or not r["hn"]:
+            continue
+        cands = near_candidates(idx, r["hn"], r["ip"], file_shorts)   # may be the IP-matched agent itself: confirms it
+        if not cands:
+            continue
+        A = idx["agents"]
+        x["possible_match"] = "; ".join(f"{A[a]['hostname']} ({a}) — {why}" for a, why, _ in cands)
+        review.append({"row_no": r["row_no"], "hostname": r["hn"], "ip": r["ip"], "edr_status": x["edr_status"],
+                       "candidates": [{"aid": a, "hostname": A[a]["hostname"], "status": _status(idx, A[a]),
+                                       "last_seen": A[a]["last_seen"] or "", "conn_ip": A[a]["connection_ip"] or "",
+                                       "reason": why, "confidence": conf} for a, why, conf in cands]})
+    return review
+
+
+def _decisions(data):
+    """accept = "row:aid,row:aid", reject = "row,row" (from the review in the EDR lookup dialog)."""
+    acc, rej = {}, set()
+    for part in str((data or {}).get("accept") or "").split(","):
+        if ":" in part:
+            rn, aid = part.split(":", 1)
+            if rn.strip().isdigit() and aid.strip():
+                acc[int(rn)] = aid.strip()
+    for part in str((data or {}).get("reject") or "").split(","):
+        if part.strip().isdigit():
+            rej.add(int(part))
+    return acc, rej
+
+
+def apply_decisions(res, review, idx, accept, reject):
+    offered = {v["row_no"]: {c["aid"]: c for c in v["candidates"]} for v in review}
+    for rn, aid in accept.items():
+        cand = offered.get(rn, {}).get(aid)
+        if not cand or rn not in res:
+            continue          # only a candidate that was offered for that row can be accepted
+        keep = {k: res[rn][k] for k in ("ip_agents", "ambiguity", "possible_match")}
+        res[rn] = {**_result(idx, [aid], 0, f"Possible match accepted on review — {cand['reason']}", "", ""), **keep,
+                   "match_count": 1, "review": "Accepted"}
+    for rn in reject:
+        if rn in res and rn in offered and res[rn].get("review") != "Accepted":
+            res[rn]["review"] = "Rejected"
+
+
+def _run_both(parsed, headers, rows, data=None):
     """Telco path: keep every row, flag exact (Hostname + O&M IP) duplicates (not removed), then run the matcher."""
     groups = {}
     for r in rows:
@@ -520,9 +649,16 @@ def _run_both(parsed, headers, rows):
                 dup[rn] = "Yes (rows " + ", ".join(others) + ")"
     with db.get_conn() as c:
         idx = build_index(c)
-    res = match_inventory([{"row_no": r["row_no"], "hn": r["hn"], "ip": r["ip"]} for r in rows], idx)
+    slim = [{"row_no": r["row_no"], "hn": r["hn"], "ip": r["ip"]} for r in rows]
+    res = match_inventory(slim, idx)
+    review = review_rows(slim, res, idx)
+    accept, reject = _decisions(data)
+    apply_decisions(res, review, idx, accept, reject)
     out = [(r["orig"], {**res[r["row_no"]], "duplicate": dup.get(r["row_no"], "No")}) for r in rows]
-    meta = {"duplicates": len(dup), "distinct_agents": len({v["matched_aid"] for v in res.values() if v.get("matched_aid")})}
+    meta = {"duplicates": len(dup), "distinct_agents": len({v["matched_aid"] for v in res.values() if v.get("matched_aid")}),
+            "review": review, "accepted": sum(1 for v in res.values() if v.get("review") == "Accepted"),
+            "rejected": sum(1 for v in res.values() if v.get("review") == "Rejected"),
+            "ambiguous_ip": sum(1 for v in res.values() if (v.get("ip_agents") or 0) > 1)}
     return parsed, headers, out, [], meta
 
 
@@ -540,7 +676,7 @@ def _run(data):
         raise HTTPException(400, "Pick the IP column and / or the hostname column")
     rows = _norm_rows(parsed, headers, ip_col, hn_col)
     if mode == "both":  # telco Hostname + O&M IP matcher (dedup + ordered passes + duplicate detection)
-        return _run_both(parsed, headers, rows)
+        return _run_both(parsed, headers, rows, data)
     with db.get_conn() as c:  # IP-only / hostname-only: the stateless per-row matcher
         m = Matcher(c)
     out = [(r["orig"], m.match(r["raw_ip"], r["raw_hn"], mode)) for r in rows]
@@ -569,7 +705,14 @@ def lookup_preview(data: dict = Body(...)):
         counts[res["edr_status"]] = counts.get(res["edr_status"], 0) + 1
     key = lambda col: f"c{headers.index(col)}" if col in headers else None  # noqa: E731
     ki, kh = key(data.get("ip_col")), key(data.get("host_col"))
+    review = meta.get("review") or []
+    for v in review:
+        orig = out[v["row_no"]][0]
+        v.update(file_ip=orig.get(ki, "") if ki else "", file_hostname=orig.get(kh, "") if kh else "",
+                 review=out[v["row_no"]][1].get("review") or "")
     return {"rows": len(out), "duplicates": meta.get("duplicates"), "distinct_agents": meta.get("distinct_agents"),
+            "possible": review[:REVIEW_CAP], "possible_total": len(review), "accepted": meta.get("accepted"),
+            "rejected": meta.get("rejected"), "ambiguous_ip": meta.get("ambiguous_ip"),
             "counts": [[k, counts[k]] for k in ORDER if k in counts] + [[k, v] for k, v in counts.items() if k not in ORDER],
             "sample": [{"ip": orig.get(ki, "") if ki else "", "hostname": orig.get(kh, "") if kh else "", **res} for orig, res in out[:30]]}
 
@@ -593,6 +736,11 @@ def lookup_export(request: Request):
         summary.append({"k": "Exact-duplicate rows (flagged, kept)", "v": meta["duplicates"]})
     if meta.get("distinct_agents") is not None:
         summary.append({"k": "Distinct CrowdStrike agents matched", "v": meta["distinct_agents"]})
+    if meta.get("review") is not None:
+        summary += [{"k": "Rows with a possible (near-miss hostname) match to review", "v": len(meta["review"])},
+                    {"k": "Possible matches accepted on review", "v": meta.get("accepted") or 0},
+                    {"k": "Possible matches rejected on review", "v": meta.get("rejected") or 0},
+                    {"k": "Rows whose IP is carried by more than one agent", "v": meta.get("ambiguous_ip") or 0}]
     summary += [{"k": k, "v": v} for k, v in sorted(counts.items(), key=lambda x: -x[1])]
     summary.append({"k": "Matched against", "v": "every CrowdStrike asset: in the console, removed from it, and the old EDR inventory import"})
     sheets = [((parsed["sheet"] or "Lookup")[:31], cols, rows), ("Summary", [("k", "Item"), ("v", "Value")], summary)]
