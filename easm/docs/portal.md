@@ -1,10 +1,54 @@
-# Aether Portal sign-in
+# Aether Portal: one sign-in for EASM and VulnManagement
 
-Aether Portal is one sign-in page for the consoles on the VM: this EASM console (port 8770) and VulnManagement
-(port 8080). People sign in once at the portal (port 8700), pick a console, and the portal sends them there with a
-short-lived signed ticket. The portal's admin decides who may open which console and with which role.
+Aether Portal is one sign-in page on the VM for both consoles:
 
-The portal's own setup is described in its own section (added separately). This page covers the EASM side.
+| Port | What |
+|---|---|
+| 8700 | Aether Portal: sign in, pick a console, manage users and roles |
+| 8770 | Aether EASM (the read-only mirror the laptop pushes to) |
+| 8080 | VulnManagement (offline mode) |
+
+People sign in once at `http://<vm>:8700`, see a tile per console with their role there, and click one. The portal
+sends them on with a one-use signed ticket that lives 60 seconds; the console checks it, creates or updates their
+account with the role the portal gives, and opens a normal session. Each console keeps its own password sign-in as a
+break-glass way in.
+
+## Roles
+
+* **Portal role**: `admin` creates and edits user profiles, resets passwords, sets roles, reads the audit log; `user`
+  only signs in, opens consoles and changes their own password.
+* **Per console** (set for each user separately):
+  * EASM: no access, `viewer`, `admin`
+  * VulnManagement: no access, `viewer`, `analyst`, `admin`, `oem`, `msp` (`oem` / `msp` need the organization whose
+    tickets they may see)
+* The portal re-applies the role at every sign-in through it. Setting a console to "no access", disabling or deleting a
+  user in the portal also tells that console straight away (server to server) to disable the linked account; a
+  console never disables or demotes its own last active admin.
+* The last active portal admin can't be demoted, disabled or deleted.
+
+## Start it on the VM (one VM, three services)
+
+The portal runs from the same `tapasvi11qwe/aether-scan` image as the EASM mirror, as a second service in
+`docker-compose.vm.yml`, so there is no extra image to carry to the VM.
+
+1. Make two secrets (any machine): `python3 -c "import secrets; print(secrets.token_hex(32))"`, twice.
+2. EASM folder on the VM, `.env` (from `vm.env.example`): `PORTAL_EASM_SECRET=<first>`, `PORTAL_VULN_SECRET=<second>`,
+   optionally `PORTAL_ADMIN_PASSWORD=` and `PORTAL_ONLY=1`. Then `docker compose -f docker-compose.vm.yml up -d`.
+3. VulnManagement folder on the VM, its `.env`: `PORTAL_SECRET=<second>` (optionally `PORTAL_ONLY=1`), then
+   `docker compose up -d`.
+4. `docker logs aether-portal` shows the first admin password once (if `PORTAL_ADMIN_PASSWORD` was empty); sign in at
+   `http://<vm>:8700` as `admin` and set a new password. The first admin gets admin on both consoles.
+5. Users page: **Add user** (user name, name, e-mail, a temporary password they must change, portal role, a role per
+   console). E-mail is what VulnManagement links accounts by; without one it uses `<user>@portal.local`.
+
+Linking existing accounts: the first portal sign-in links an EASM account with the same user name and a
+VulnManagement account with the same e-mail, so the portal's `admin` becomes EASM's existing `admin`.
+
+Portal settings (`aether-portal` service): `PORTAL_PORT` (8700), `PORTAL_DB_PATH`, `PORTAL_ADMIN_USER` (admin),
+`PORTAL_ADMIN_PASSWORD`, `PORTAL_SESSION_HOURS` (8), `PORTAL_IDLE_MINUTES` (60), `PORTAL_COOKIE_SECURE` (auto),
+`PORTAL_TRUST_PROXY` (0), `PORTAL_EASM_SECRET`, `PORTAL_EASM_URL`, `PORTAL_EASM_INTERNAL_URL`, `PORTAL_VULN_SECRET`,
+`PORTAL_VULN_URL`, `PORTAL_VULN_INTERNAL_URL`. Empty `*_URL` = the address the browser used for the portal, with port
+8770 / 8080. Locked out: `docker exec aether-portal python -m easm.portal --reset-admin admin` prints a new password.
 
 ## EASM console settings
 

@@ -38,6 +38,48 @@ services:
       EASM_PUBLIC_URL: ${EASM_PUBLIC_URL:-}
       EASM_TRUST_PROXY: ${EASM_TRUST_PROXY:-0}
       EASM_SESSION_HOURS: ${EASM_SESSION_HOURS:-8}
+      # Aether Portal (one sign-in page for EASM + VulnManagement, port 8700; easm/docs/portal.md). Empty = off.
+      PORTAL_SECRET: ${PORTAL_EASM_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-}
+      PORTAL_ONLY: ${PORTAL_ONLY:-0}
+
+  # Aether Portal: sign in once, pick EASM or VulnManagement, per-console roles managed here. Same image, own database.
+  # Off until PORTAL_EASM_SECRET / PORTAL_VULN_SECRET are set in .env (it still starts; the console tiles say "not set up").
+  aether-portal:
+    image: ${EASM_IMAGE:-tapasvi11qwe/aether-scan:latest}
+    pull_policy: never
+    container_name: aether-portal
+    restart: unless-stopped
+    command: ["python", "-m", "easm.portal"]
+    ports:
+      - "${EASM_BIND:-0.0.0.0}:${PORTAL_PORT:-8700}:8700"
+    networks: [mirror]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # to reach VulnManagement's published port for revokes
+    volumes:
+      - aether-portal-data:/data/portal
+    environment:
+      PORTAL_PORT: "8700"
+      PORTAL_DB_PATH: /data/portal/portal.db
+      TZ: ${TZ:-UTC}
+      EASM_EGRESS_FILTER: "0"
+      PORTAL_ADMIN_USER: ${PORTAL_ADMIN_USER:-admin}
+      PORTAL_ADMIN_PASSWORD: ${PORTAL_ADMIN_PASSWORD:-}
+      PORTAL_COOKIE_SECURE: ${EASM_COOKIE_SECURE:-auto}
+      PORTAL_TRUST_PROXY: ${EASM_TRUST_PROXY:-0}
+      PORTAL_EASM_SECRET: ${PORTAL_EASM_SECRET:-}
+      PORTAL_EASM_URL: ${PORTAL_EASM_URL:-}
+      PORTAL_EASM_INTERNAL_URL: http://aether-easm:8770
+      PORTAL_VULN_SECRET: ${PORTAL_VULN_SECRET:-}
+      PORTAL_VULN_URL: ${PORTAL_VULN_URL:-}
+      PORTAL_VULN_INTERNAL_URL: ${PORTAL_VULN_INTERNAL_URL:-http://host.docker.internal:8080}
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8700/api/portal/health', timeout=4)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
 
 networks:
   mirror:                         # the laptop and browsers get in on the published port; the container cannot get out
@@ -47,3 +89,5 @@ networks:
 volumes:
   easm-mirror-data:
     name: easm-mirror-data
+  aether-portal-data:
+    name: aether-portal-data
