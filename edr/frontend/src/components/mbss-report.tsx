@@ -65,7 +65,7 @@ export function MbssReport({ hostId }: { hostId: number }) {
               const cnt = k === "pass" ? h.compliance_passed : k === "fail" ? h.compliance_failed : h.compliance_other;
               return (
                 <button key={k} onClick={() => setShow(filter === k ? "all" : k)}
-                  className={cn("inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5", filter === k ? "border-accent bg-accent-soft" : "border-border hover:border-border-strong")}>
+                  className={cn("inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5", filter === k ? "border-accent bg-accent-soft text-accent-fg" : "border-border bg-surface text-fg-2 hover:border-border-strong")}>
                   <R.icon className={cn("size-3.5", R.cls)} /><b>{fmtN(cnt ?? 0)}</b> {R.label.toLowerCase()}
                 </button>
               );

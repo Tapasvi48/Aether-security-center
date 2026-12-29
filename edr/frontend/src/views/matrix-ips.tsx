@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Info } from "lucide-react";
 import { api } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
-import { Badge, Card, FilterSelect, Kpi, KpiGrid, Loading, PageHeader, SearchInput } from "@/components/ui";
+import { Badge, Card, Chip, FilterSelect, Kpi, KpiGrid, Loading, PageHeader, SearchInput } from "@/components/ui";
 import { DataTable, type Column } from "@/components/data-table";
 import { EdrBadge } from "@/components/badges";
 
@@ -31,7 +31,8 @@ export default function MatrixIps() {
   return (
     <div>
       <PageHeader title="Matrix asset register"
-        sub="One row per asset in the communication matrix: its private IP and public / NAT IP together, whether it is ours, what it does, and whether inventory and EDR know it." />
+        sub={<span title="One row per asset in the communication matrix: its private IP and public / NAT IP together, whether it is ours, what it does, and whether inventory and EDR know it.">
+          One row per matrix asset: private + public / NAT IP, whether it is ours, its role, and whether inventory and EDR know it</span>} />
       <MatrixIpsPanel state={state} set={set} replaceAll={replaceAll} />
     </div>
   );
@@ -64,24 +65,24 @@ export function MatrixIpsPanel({ state, set, replaceAll, keep = {} }: { state: R
       : r.in_inventory ? <Badge tone="good">Yes</Badge> : r.ours ? <Badge tone="warn">No</Badge> : <span className="text-muted">–</span> },
     { key: "edr", label: "EDR", render: (r) => r.kind === "subnet" ? <span className="text-[12px]">{r.in_edr} with EDR</span> : r.edr_status ? <EdrBadge s={r.edr_status} /> : <span className="text-muted">–</span> },
     { key: "lobs", label: "LOB", wrap: true, render: (r) => <span className="text-[12px]">{r.lobs || "–"}</span> },
-    { key: "applications", label: "Application / owner", wrap: true, render: (r) => <span className="text-[12px]">{r.applications || "–"}{r.owners ? <span className="block text-muted">{r.owners}</span> : null}</span> },
-    { key: "ports", label: "Ports", wrap: true, render: (r) => <span className="font-mono text-[11.5px]">{r.ports || "–"}</span> },
+    { key: "applications", label: "Application / owner", wrap: true, render: (r) => <span className="block min-w-[180px] max-w-[260px] text-[12px]"><span className="line-clamp-2" title={r.applications}>{r.applications || "–"}</span>{r.owners ? <span className="block truncate text-muted" title={r.owners}>{r.owners}</span> : null}</span> },
+    { key: "ports", label: "Ports", wrap: true, render: (r) => <span className="block max-w-[160px] truncate font-mono text-[11.5px]" title={r.ports}>{r.ports || "–"}</span> },
     { key: "rules", label: "Rows", render: (r) => <span title={r.rule_ids}>{r.rules}</span> },
     { key: "sheets", label: "Workbook › sheet", wrap: true, hidden: true, render: (r) => <span className="text-[11.5px] text-muted">{r.sheets}</span> },
     { key: "why", label: "Why ours", hidden: true },
   ];
   return (
     <div>
-      <KpiGrid className="mb-4 grid-cols-[repeat(auto-fill,minmax(165px,1fr))]">
-        {VIEWS.slice(0, 5).map(([id, label, tone]) => <Kpi key={id} label={label} value={c[id]} tone={tone} active={view === id} onClick={() => replaceAll({ ...keep, view: id })} />)}
+      <KpiGrid className="mb-4">
+        {VIEWS.slice(0, 5).map(([id, label, tone]) => {
+          const [l, foot] = label.split(" (");  // "To check (names, …)": the bracket becomes the tile's foot line
+          return <Kpi key={id} label={l} foot={foot?.replace(/\)$/, "")} value={c[id] ?? 0} tone={(c[id] ?? 0) ? tone : "neutral"} active={view === id} onClick={() => replaceAll({ ...keep, view: id })} />;
+        })}
       </KpiGrid>
       <div className="mb-4 flex flex-wrap items-center gap-1.5 text-[12.5px]">
         <span className="mr-1 text-muted">Asset type</span>
         {AKIND.map(([id, label]) => (
-          <button key={id} onClick={() => replaceAll({ ...keep, view: "all", asset_kind: state.asset_kind === id ? "" : id })}
-            className={"rounded-full border px-2.5 py-0.5 transition-colors " + (state.asset_kind === id ? "border-accent bg-accent-soft text-accent-fg" : "border-border hover:border-border-strong")}>
-            {label} <b className="tabular">{(c["kind_" + id] ?? 0).toLocaleString()}</b>
-          </button>
+          <Chip key={id} on={state.asset_kind === id} count={c["kind_" + id] ?? 0} onClick={() => replaceAll({ ...keep, view: "all", asset_kind: state.asset_kind === id ? "" : id })}>{label}</Chip>
         ))}
       </div>
       <Card className="mb-4">

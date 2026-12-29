@@ -122,7 +122,8 @@ function HostSheet({ aid, onClose, onBack, canBack }: { aid: string; onClose: ()
                     ? <span key="n" className="flex items-center gap-2"><Badge tone="good">Yes</Badge><span className="text-xs">NE ID {d.niam.map((n: any) => n.ne_id).join(", ")}</span></span>
                     : <span key="n" className="flex items-center gap-2"><Badge tone="neutral">No</Badge><span className="text-xs text-muted">{h.local_ip ? `${h.local_ip} is not in the latest NIAM dump` : "no local IP"}</span></span>],
                   ["LOB inventory", d.inventory.length
-                    ? <button key="i" className="text-accent-fg hover:underline" onClick={() => setTab("inventory")}>{d.inventory.map((i: any) => `${i.lob}${i.msp ? " · " + i.msp : ""}`).join(", ")} — show all details</button>
+                    ? <span key="i" className="flex flex-wrap items-baseline gap-x-2"><span>{d.inventory.map((i: any) => `${i.lob}${i.msp ? " · " + i.msp : ""}`).join(", ")}</span>
+                      <button className="text-[12px] font-normal text-accent-fg hover:underline" onClick={() => setTab("inventory")}>details →</button></span>
                     : <span key="i" className="text-muted">Not in inventory</span>],
                 ]} />
               </Card>

@@ -44,25 +44,17 @@ export function VulnPanel({ lobId, state, set, replaceAll, tabKey = "vtab" }: {
       {a.scanned > 0 && (
         <>
           <div className="mb-3 flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
-            {fmtN(a.scanned)} scanned hosts · last scan {a.last_scan ? `${fmtDt(a.last_scan)} (${fmtRel(a.last_scan)})` : "–"}
+            <span><b className="font-semibold text-fg tabular">{fmtN(a.scanned)}</b> scanned hosts · last scan {a.last_scan ? <>{fmtDt(a.last_scan)} <span className="text-muted">({fmtRel(a.last_scan)})</span></> : "–"}</span>
             <Button size="sm" className="ml-auto" onClick={() => setUpload(true)}><Upload /> Upload scan</Button>
           </div>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-            {([["Critical", sev.crit, "var(--crit)"], ["High", sev.high, "var(--serious)"], ["Medium", sev.med, "var(--warn)"], ["Low", sev.low, "var(--s1)"]] as const).map(([l, n, c]) => (
-              <button key={l} onClick={() => go({ [tabKey]: "findings", severity: l })}
-                className="rounded-xl border border-border bg-surface p-4 text-left shadow-card transition-colors hover:border-accent">
-                <div className="flex items-center gap-1.5 text-[12px] font-medium text-fg-2"><span className="size-2 rounded-full" style={{ background: c }} />{l}</div>
-                <div className="mt-1 text-[28px] font-semibold leading-none tabular" style={{ color: n ? c : undefined }}>{fmtN(n)}</div>
-                <div className="mt-1 text-[11px] text-muted">open findings</div>
-              </button>
+          <KpiGrid>
+            {([["Critical", sev.crit, "crit"], ["High", sev.high, "serious"], ["Medium", sev.med, "warn"], ["Low", sev.low, "info"]] as const).map(([l, n, t]) => (
+              <Kpi key={l} label={l} value={n} tone={n ? t : "neutral"} foot="open findings" title={`Show open ${l.toLowerCase()} findings`}
+                onClick={() => go({ [tabKey]: "findings", severity: l })} />
             ))}
-            <button onClick={() => go({ [tabKey]: "hosts", in_inventory: "0" })}
-              className="rounded-xl border border-border bg-surface p-4 text-left shadow-card transition-colors hover:border-accent">
-              <div className="text-[12px] font-medium text-fg-2">Scanned, not in inventory</div>
-              <div className="mt-1 text-[28px] font-semibold leading-none tabular text-violet-fg">{fmtN(a.not_in_inventory)}</div>
-              <div className="mt-1 text-[11px] text-muted">IPs in a scan, in no inventory</div>
-            </button>
-          </div>
+            <Kpi label="Scanned, not in inventory" value={a.not_in_inventory} tone={a.not_in_inventory ? "violet" : "neutral"} foot="IPs in a scan, in no inventory"
+              onClick={() => go({ [tabKey]: "hosts", in_inventory: "0" })} />
+          </KpiGrid>
 
           {!lobId && s.by_lob.length > 0 && (
             <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
@@ -166,7 +158,7 @@ function FindingsTable({ state, set, fixed, reset, showLob, lobId, meta, onOpen 
       onRowClick={(r: any) => onOpen(r.id)}
       columns={[
         { key: "severity", label: "Severity", render: (r: any) => <SeverityBadge s={r.severity} /> },
-        { key: "name", label: "Vulnerability", render: (r: any) => <span className="font-medium">{r.name}</span> },
+        { key: "name", label: "Vulnerability", render: (r: any) => <span className="block max-w-[360px] truncate font-medium" title={r.name}>{r.name}</span> },
         { key: "ip", label: "IP", render: (r: any) => <Mono>{r.ip}</Mono> },
         { key: "host", label: "Host", sort: false, render: (r: any) => r.aid ? <HostLink aid={r.aid}>{r.hostname || r.node_name}</HostLink> : (r.node_name || <span className="text-muted">–</span>) },
         ...(showLob ? [{ key: "lob", label: "LOB" }] : []),
@@ -174,7 +166,7 @@ function FindingsTable({ state, set, fixed, reset, showLob, lobId, meta, onOpen 
         { key: "edr_status", label: "EDR", sort: false, render: (r: any) => <EdrBadge s={r.edr_status} /> },
         { key: "port", label: "Port", render: (r: any) => `${r.port || ""}${r.protocol ? "/" + r.protocol : ""}` },
         { key: "plugin_id", label: "Plugin" },
-        { key: "cve", label: "CVE", sort: false, render: (r: any) => <span className="text-xs">{r.cve}</span> },
+        { key: "cve", label: "CVE", sort: false, render: (r: any) => <span className="block max-w-[180px] truncate text-xs" title={r.cve}>{r.cve}</span> },
         { key: "exploit_ease", label: "Exploit", sort: false, hidden: true },
         { key: "fix", label: "Fix available", sort: false, render: (r: any) => r.fix?.length ? <span className="inline-flex flex-wrap gap-1">{r.fix.map((e: any) =>
           <Badge key={e.id} tone={e.installable ? "good" : "neutral"} title={e.installable ? "Satellite erratum, installable now" : "Satellite erratum, not yet installable"}>{e.id}</Badge>)}</span> : <span className="text-muted">–</span> },

@@ -24,7 +24,7 @@ const REPORTS: { title: string; desc: string; path: string; params?: Record<stri
 export default function Reports() {
   return (
     <div>
-      <PageHeader title="Reports" sub="One-click Excel exports. Every table in the app also has its own Excel button that exports exactly the current filters." />
+      <PageHeader title="Reports" sub="One-click Excel exports · every table in the app also has an Excel button that exports exactly its current filters" />
       <Card className="mb-5 flex flex-wrap items-center gap-4 border-accent/40 bg-accent-soft/40 p-5">
         <div className="grid size-11 place-items-center rounded-xl bg-accent text-white"><FileSpreadsheet className="size-5" /></div>
         <div className="min-w-0 flex-1">
@@ -36,12 +36,12 @@ export default function Reports() {
       <div className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(300px,1fr))]">
         {REPORTS.map((r) => (
           <Card key={r.title} className="flex items-start gap-3 p-4">
-            <FileSpreadsheet className="mt-0.5 size-5 shrink-0 text-good" />
+            <FileSpreadsheet className="mt-0.5 size-5 shrink-0 text-good-fg" />
             <div className="min-w-0 flex-1">
-              <div className="font-semibold">{r.title}</div>
-              <div className="text-xs text-muted">{r.desc}</div>
+              <div className="text-[13.5px] font-semibold">{r.title}</div>
+              <div className="mt-0.5 text-xs text-muted">{r.desc}</div>
             </div>
-            <Button size="sm" onClick={() => downloadExcel(r.path, r.params)}><Download /></Button>
+            <Button size="sm" title={`Download “${r.title}” (Excel)`} aria-label={`Download ${r.title}`} onClick={() => downloadExcel(r.path, r.params)}><Download /></Button>
           </Card>
         ))}
       </div>

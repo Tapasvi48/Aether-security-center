@@ -3,21 +3,22 @@ import * as React from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Activity, AlertTriangle, Check, ChevronDown, Clock, Code2, Copy, Database, FileText, Gauge, KeyRound, ListChecks, Pencil, Plus, Radio, RefreshCw, RotateCcw, Save, Server, Settings2, ShieldAlert, Siren, Trash2, Unplug, Users, X } from "lucide-react";
+import { Activity, AlertTriangle, Check, ChevronDown, Code2, Copy, Database, KeyRound, Pencil, Plus, Radio, RefreshCw, RotateCcw, Save, Server, Settings2, Trash2, Unplug, Users, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
 import { fmtDt, fmtN, fmtRel } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Callout, Card, CardHeader, Field, Input, Kpi, KpiGrid, Loading, Modal, PageHeader, SearchInput, Select, Tabs } from "@/components/ui";
+import { Badge, Button, Callout, Card, CardHeader, Field, FilterSelect, Input, Kpi, KpiGrid, Loading, PageHeader, SearchInput, Segmented, Select, Tabs, useConfirm } from "@/components/ui";
 import { DataTable, SimpleTable, type Column } from "@/components/data-table";
 import { COLORS, DayBars, HBars, TrendLines } from "@/components/charts";
 import { SyncProgress } from "@/components/sync-progress";
 import { ExplainButton } from "@/components/ai/brief";
 
-const TABS = [["overview", "Overview", Gauge], ["socops", "SOC operations", Clock], ["coverage", "Asset coverage", ShieldAlert], ["hosts", "Hosts", Server],
-  ["sources", "Log sources", FileText], ["eps", "EPS", Activity], ["notables", "Detections", Siren], ["usecases", "Use cases", ListChecks],
-  ["indexes", "Indexes & license", Database], ["forwarders", "Forwarders", Radio], ["sync", "Sync", RefreshCw]] as const;
+const TABS = [["overview", "Overview"], ["socops", "SOC ops"], ["coverage", "Coverage"], ["hosts", "Hosts"],
+  ["sources", "Log sources"], ["eps", "EPS"], ["notables", "Detections"], ["usecases", "Use cases"],
+  ["indexes", "Indexes & license"], ["forwarders", "Forwarders"], ["sync", "Sync & settings"]] as const;
 const PALETTE = [COLORS.s1, COLORS.s2, COLORS.s3, COLORS.s4, COLORS.s5, COLORS.s7, COLORS.s8, COLORS.serious, COLORS.warn, COLORS.good];
+const SEV_OPTS: [string, string][] = [["critical", "Critical"], ["high", "High"], ["medium", "Medium"], ["low", "Low"]];
 const URG: Record<string, any> = { critical: "crit", high: "serious", medium: "warn", low: "info", informational: "neutral" };
 const LOG_TONE: Record<string, any> = { Logging: "good", Reporting: "good", Silent: "warn", "No logs": "crit", Stale: "warn", Active: "good" };
 
@@ -46,12 +47,12 @@ export default function SplunkView() {
   return (
     <div>
       <PageHeader title="Splunk SIEM"
-        sub={<>Which assets send logs, how much (EPS, license), from which sources, and what Splunk ES detects — synced from Splunk and joined with the asset registry.
-          {s.last?.sync_at ? ` Last sync ${fmtRel(s.last.sync_at)}.` : ""}{s.demo && !s.configured ? " Sample data: Splunk is simulated." : ""}</>}
+        sub={<span title="Which assets send logs, how much (EPS, license), from which sources, and what Splunk ES detects — synced from Splunk and joined with the asset registry.">
+          Log coverage, EPS, license and ES detections, joined with the asset registry
+          {s.last?.sync_at ? <> · last sync {fmtRel(s.last.sync_at)}</> : null}{s.demo && !s.configured ? <> · <span className="text-violet-fg">sample data</span></> : null}</span>}
         actions={<>
-          {st?.running ? <Badge tone="info"><RefreshCw className="mr-1 inline size-3 animate-spin" />Syncing…</Badge> : null}
-          <Button onClick={() => replaceAll({ tab: "sync" })}><Settings2 /> Settings</Button>
-          <Button variant="primary" disabled={st?.running} onClick={() => sync(false)}><RefreshCw className={st?.running ? "animate-spin" : ""} /> Sync now</Button>
+          {tab !== "sync" && <Button onClick={() => replaceAll({ tab: "sync" })}><Settings2 /> Settings</Button>}
+          <Button variant="primary" disabled={st?.running} onClick={() => sync(false)}><RefreshCw className={st?.running ? "animate-spin" : ""} /> {st?.running ? "Syncing…" : "Sync now"}</Button>
         </>} />
       {!s.configured && !s.demo && (
         <Callout tone="warn" className="mb-4"><Unplug className="mr-1 inline size-4" /> Splunk is not connected. Add the management URL (port 8089) and a token on
@@ -67,13 +68,8 @@ export default function SplunkView() {
         </Card>
       ) : (
         <>
-          <div className="mb-4 flex flex-wrap gap-1 rounded-2xl border border-border bg-surface p-1 shadow-card">
-            {TABS.map(([id, label, Icon]) => (
-              <button key={id} onClick={() => replaceAll(id === "overview" ? {} : { tab: id })}
-                className={cn("flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-[12.5px] font-medium transition",
-                  tab === id ? "bg-accent text-white shadow" : "text-fg-2 hover:bg-surface-2 hover:text-fg")}><Icon className="size-3.5" />{label}</button>
-            ))}
-          </div>
+          <Tabs value={tab} onChange={(id) => replaceAll(id === "overview" ? {} : { tab: id })}
+            tabs={TABS.map(([id, label]) => ({ id, label, count: id === "notables" ? s.notables?.open || undefined : undefined }))} />
           {tab === "overview" && <Overview s={s} go={(t, extra = {}) => replaceAll({ tab: t, ...extra })} />}
           {tab === "socops" && <SocOps go={(t, extra = {}) => replaceAll({ tab: t, ...extra })} />}
           {tab === "usecases" && <UseCases state={state} set={set} replaceAll={replaceAll} />}
@@ -99,6 +95,7 @@ const fmtDur = (s?: number | null) => {
   return `${(s / 86400).toFixed(1)}d`;
 };
 const SEV_TONE: Record<string, any> = { critical: "crit", high: "serious", medium: "warn", low: "info" };
+const SEV_COLOR: Record<string, string> = { critical: COLORS.crit, high: COLORS.serious, medium: COLORS.warn, low: COLORS.s1, informational: COLORS.muted };
 
 /** SOC operations: detection use-case coverage, notable lifecycle (MTTD / MTTR), and per-analyst workload, with the
  * analyst roster + status that the SOAR integration reads to auto-allocate incidents. */
@@ -109,15 +106,17 @@ function SocOps({ go }: { go: (t: string, extra?: Record<string, string>) => voi
   const d = data.detections;
   const mttdUnknown = !data.mttd_n;
   const trend = (data.trend || []).map((r: any) => ({ day: r.day, Detections: r.n, Closed: r.closed }));
-  const mttrBars = Object.entries(data.mttr_by_urgency || {}).map(([k, v]: any) => ({ label: k, n: Math.round((v.s || 0) / 3600) }));
+  const URG_ORDER = ["critical", "high", "medium", "low", "informational"];
+  const mttrBars = Object.entries(data.mttr_by_urgency || {}).map(([k, v]: any) => ({ label: k, n: Math.round((v.s || 0) / 3600), color: SEV_COLOR[k] }))
+    .sort((a, b) => (URG_ORDER.indexOf(a.label) + 99) % 99 - (URG_ORDER.indexOf(b.label) + 99) % 99);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-[12.5px] text-fg-2">Lifecycle and workload over the window. {data.demo && !data.configured ? "Sample data: simulated." : ""}</div>
-        <Select className="w-40" value={days} onChange={setDays} options={[["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"]].map(([v, l]) => ({ value: v, label: l }))} />
+        <div className="text-[12.5px] text-fg-2">Detection lifecycle and analyst workload over the window{data.demo && !data.configured ? " · sample data" : ""}</div>
+        <Segmented value={days} onChange={setDays} options={[["7", "7 days"], ["30", "30 days"], ["90", "90 days"]]} />
       </div>
-      <KpiGrid className="grid-cols-[repeat(auto-fill,minmax(165px,1fr))]">
-        <Kpi label="MTTR" value={fmtDur(data.mttr_s)} tone={data.mttr_s && data.mttr_s < 4 * 3600 ? "good" : data.mttr_s && data.mttr_s < 24 * 3600 ? "warn" : "crit"} foot={`mean time to resolve · ${fmtN(data.mttr_n)} closed`} />
+      <KpiGrid>
+        <Kpi label="MTTR" value={fmtDur(data.mttr_s)} tone={data.mttr_s == null ? "neutral" : data.mttr_s < 4 * 3600 ? "good" : data.mttr_s < 24 * 3600 ? "warn" : "crit"} foot={`mean time to resolve · ${fmtN(data.mttr_n)} closed`} />
         <Kpi label="MTTD" value={mttdUnknown ? "–" : fmtDur(data.mttd_s)} tone="neutral" foot={mttdUnknown ? "not exposed by ES notables" : `mean time to detect · ${fmtN(data.mttd_n)}`} />
         <Kpi label="Use cases" value={fmtN(data.use_cases.total)} tone="info" foot={`${fmtN(data.use_cases.enabled)} enabled · ${fmtN(data.use_cases.disabled)} off`} onClick={() => go("usecases")} />
         <Kpi label="Detections" value={fmtN(d.total)} tone="neutral" foot={`${fmtN(d.last_24h)} in 24 h · ${fmtN(d.closed)} closed`} onClick={() => go("notables")} />
@@ -125,18 +124,18 @@ function SocOps({ go }: { go: (t: string, extra?: Record<string, string>) => voi
         <Kpi label="Unassigned open" value={fmtN(d.unassigned_open)} tone={d.unassigned_open ? "warn" : "good"} foot="no owner yet" />
         <Kpi label="Use-case changes" value={fmtN(data.use_case_changes_7d)} tone={data.use_case_changes_7d ? "violet" : "neutral"} foot="added / changed in 7 days" onClick={() => go("usecases", { view: "changes" })} />
       </KpiGrid>
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
         <Card>
           <CardHeader title="Detections per day" hint="created vs closed" />
           <div className="px-3 pb-3">{trend.length ? <DayBars data={trend} height={230} stacked={false} series={[{ key: "Detections", label: "Created", color: COLORS.s1 }, { key: "Closed", label: "Closed", color: COLORS.good }]} /> : <Empty>No detections in the window</Empty>}</div>
         </Card>
         <Card>
           <CardHeader title="MTTR by urgency" hint="hours to resolve" />
-          <div className="px-4 pb-4">{mttrBars.length ? <HBars items={mttrBars.sort((a, b) => b.n - a.n).map((b) => ({ ...b, title: `${b.label}: ${b.n} h` }))} /> : <Empty>Nothing closed yet</Empty>}</div>
+          <div className="px-4 pb-4">{mttrBars.length ? <HBars items={mttrBars.map((b) => ({ ...b, title: `${b.label}: ${b.n} h` }))} /> : <Empty>Nothing closed yet</Empty>}</div>
         </Card>
       </div>
       <Workload rows={data.workload || []} />
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <AnalystRoster />
         <SoarPanel />
       </div>
@@ -145,7 +144,7 @@ function SocOps({ go }: { go: (t: string, extra?: Record<string, string>) => voi
 }
 
 function Empty({ children }: { children: React.ReactNode }) {
-  return <div className="grid h-[200px] place-items-center text-center text-[12.5px] text-muted">{children}</div>;
+  return <div className="flex h-[200px] flex-col items-center justify-center gap-2 text-center text-[12.5px] text-muted"><Activity className="size-5 opacity-60" />{children}</div>;
 }
 
 function Workload({ rows }: { rows: any[] }) {
@@ -175,6 +174,7 @@ const STATUS_LABEL: [string, string][] = [["available", "Active"], ["busy", "Bus
 
 function AnalystRoster() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const { data } = useQuery({ queryKey: ["splunk-analysts"], queryFn: () => api<any>("/api/splunk/analysts") });
   const [adding, setAdding] = React.useState(false);
   const [form, setForm] = React.useState({ name: "", email: "", shift: "", max_load: "5" });
@@ -184,13 +184,16 @@ function AnalystRoster() {
     try { await api("/api/splunk/analysts", { method: "POST", body: { ...form, max_load: +form.max_load } }); setForm({ name: "", email: "", shift: "", max_load: "5" }); setAdding(false); inval(); toast.success("Analyst added"); }
     catch (e: any) { toast.error(e.message); }
   };
-  const setStatus = async (id: number, status: string) => { await api(`/api/splunk/analysts/${id}/status`, { method: "PUT", body: { status } }); inval(); };
-  const patch = async (id: number, body: any) => { await api(`/api/splunk/analysts/${id}`, { method: "PATCH", body }); inval(); };
-  const del = async (id: number, name: string) => { if (!confirm(`Remove ${name} from the roster?`)) return; await api(`/api/splunk/analysts/${id}`, { method: "DELETE" }); inval(); toast.success("Removed"); };
+  const setStatus = async (id: number, status: string) => { try { await api(`/api/splunk/analysts/${id}/status`, { method: "PUT", body: { status } }); inval(); } catch (e: any) { toast.error(e.message); } };
+  const patch = async (id: number, body: any) => { try { await api(`/api/splunk/analysts/${id}`, { method: "PATCH", body }); inval(); } catch (e: any) { toast.error(e.message); } };
+  const del = async (id: number, name: string) => {
+    if (!(await confirm({ title: `Remove ${name} from the roster?`, body: "SOAR stops allocating detections to this analyst. Their past detections are kept.", ok: "Remove", danger: true }))) return;
+    try { await api(`/api/splunk/analysts/${id}`, { method: "DELETE" }); inval(); toast.success("Removed"); } catch (e: any) { toast.error(e.message); }
+  };
   if (!data) return <Card className="p-4"><Loading /></Card>;
   return (
     <Card>
-      <CardHeader title={<span className="flex items-center gap-2"><Users className="size-4 text-accent" /> Analyst roster &amp; status</span>}
+      <CardHeader title={<span className="flex items-center gap-2"><Users className="size-4 text-accent-fg" /> Analyst roster &amp; status</span>}
         hint={<span>each analyst sets their status on <Link className="text-accent-fg hover:underline" href="/attendance/">Analyst attendance</Link>; only Active analysts are allocated</span>} right={<Button size="sm" onClick={() => setAdding((v) => !v)}>{adding ? <X /> : <Plus />}{adding ? "Cancel" : "Add"}</Button>} />
       {adding && (
         <div className="grid gap-2 border-b border-border bg-surface-2/50 p-3 sm:grid-cols-[1.4fr_1.6fr_1fr_0.7fr_auto]">
@@ -223,19 +226,23 @@ function AnalystRoster() {
 
 function SoarPanel() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const { data } = useQuery({ queryKey: ["soar-key"], queryFn: () => api<any>("/api/splunk/soar/key") });
   const [show, setShow] = React.useState(false);
-  const rotate = async () => { if (!confirm("Rotate the SOAR key? The old key stops working immediately.")) return; await api("/api/splunk/soar/key", { method: "POST" }); qc.invalidateQueries({ queryKey: ["soar-key"] }); toast.success("Key rotated"); };
+  const rotate = async () => {
+    if (!(await confirm({ title: "Rotate the SOAR key?", body: "The old key stops working immediately; update it in SOAR.", ok: "Rotate", danger: true }))) return;
+    try { await api("/api/splunk/soar/key", { method: "POST" }); qc.invalidateQueries({ queryKey: ["soar-key"] }); toast.success("Key rotated"); } catch (e: any) { toast.error(e.message); }
+  };
   const copy = async (t: string) => { try { await navigator.clipboard.writeText(t); toast.success("Copied"); } catch { toast.error("Copy failed"); } };
   const key = data?.key || "";
   return (
-    <Card className="p-4 text-[12.5px]">
-      <div className="mb-2 flex items-center gap-2 text-[13px] font-semibold"><KeyRound className="size-4 text-accent" /> SOAR integration</div>
+    <Card className="self-start p-4 text-[12.5px]">
+      <div className="mb-2 flex items-center gap-2 text-[14px] font-semibold"><KeyRound className="size-4 text-accent-fg" /> SOAR integration</div>
       <p className="text-fg-2">SOAR reads the roster and auto-allocates an incident to the least-loaded <b>available</b> analyst with spare capacity. Authenticate with this key in the <code className="text-fg-2">X-SOAR-Key</code> header.</p>
       <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2 py-1.5 font-mono text-[11.5px]">
         <span className="min-w-0 flex-1 truncate">{show ? key : "•".repeat(Math.min(32, key.length))}</span>
-        <button onClick={() => setShow((v) => !v)} className="rounded p-1 text-muted hover:text-fg">{show ? "Hide" : "Show"}</button>
-        <button onClick={() => copy(key)} className="rounded p-1 text-muted hover:text-fg"><Copy className="size-3.5" /></button>
+        <button onClick={() => setShow((v) => !v)} className="rounded px-1.5 py-0.5 text-[11.5px] text-muted hover:bg-surface-3 hover:text-fg">{show ? "Hide" : "Show"}</button>
+        <button onClick={() => copy(key)} title="Copy key" className="rounded p-1 text-muted hover:bg-surface-3 hover:text-fg"><Copy className="size-3.5" /></button>
       </div>
       <Button size="sm" className="mt-2" onClick={rotate}><RotateCcw /> Rotate key</Button>
       <div className="mt-3 space-y-2 border-t border-border pt-3">
@@ -261,18 +268,15 @@ function UseCases({ state, set, replaceAll }: any) {
   ];
   return (
     <div className="space-y-3">
-      <div className="flex rounded-lg border border-border bg-surface p-0.5 text-[12.5px] w-fit">
-        {[["catalogue", "Catalogue"], ["changes", "Change feed"]].map(([v, l]) => (
-          <button key={v} onClick={() => replaceAll(v === "catalogue" ? { tab: "usecases" } : { tab: "usecases", view: v })}
-            className={cn("rounded-md px-3 py-1 font-medium transition", view === v ? "bg-accent text-white" : "text-fg-2 hover:text-fg")}>{l}</button>))}
-      </div>
+      <Segmented value={view} onChange={(v) => replaceAll(v === "catalogue" ? { tab: "usecases" } : { tab: "usecases", view: v })}
+        options={[["catalogue", "Catalogue"], ["changes", "Change feed"]]} />
       {view === "catalogue" ? (
         <DataTable endpoint="/api/splunk/use-cases" columns={cols} state={state} setState={set} omit={["tab", "view"]} storageKey="splunk-usecases" noun="use cases" rowKey={(r: any) => r.name}
           onReset={() => replaceAll({ tab: "usecases" })}
           filters={<>
             <SearchInput className="w-56" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="Name, domain, ATT&CK" />
-            <Select className="w-40" value={state.enabled || ""} onChange={(v) => set({ enabled: v })} placeholder="Any state" options={[{ value: "1", label: "Enabled" }, { value: "0", label: "Disabled" }]} />
-            <Select className="w-40" value={state.severity || ""} onChange={(v) => set({ severity: v })} placeholder="Any severity" options={["critical", "high", "medium", "low"].map((x) => ({ value: x, label: x }))} />
+            <FilterSelect single label="State" value={state.enabled} onChange={(v) => set({ enabled: v })} options={[["1", "Enabled"], ["0", "Disabled"]]} />
+            <FilterSelect single label="Severity" value={state.severity} onChange={(v) => set({ severity: v })} options={SEV_OPTS} />
           </>} />
       ) : <ChangeFeed />}
     </div>
@@ -305,7 +309,7 @@ function Overview({ s, go }: { s: any; go: (t: string, extra?: Record<string, st
   const top = (eps?.indexes || []).slice(0, 6);
   return (
     <div className="space-y-4">
-      <KpiGrid className="grid-cols-[repeat(auto-fill,minmax(165px,1fr))]">
+      <KpiGrid className="grid-cols-2 md:grid-cols-4">
         <Kpi label="Assets logging" value={`${pct}%`} tone={pct >= 90 ? "good" : pct >= 70 ? "warn" : "crit"} foot={`${fmtN(c.logging)} of ${fmtN(c.assets)} in the last ${s.silent_hours} h`} onClick={() => go("coverage", { log: "logging" })} />
         <Kpi label="EDR but no logs" value={c.edr_no_logs} tone="crit" foot="CrowdStrike sees it, Splunk doesn't" onClick={() => go("coverage", { gap: "edr_no_logs" })} />
         <Kpi label="Exposed, no logs" value={c.exposed_no_logs} tone="crit" foot="internet-facing and blind in the SIEM" onClick={() => go("coverage", { gap: "exposed_no_logs" })} />
@@ -315,15 +319,16 @@ function Overview({ s, go }: { s: any; go: (t: string, extra?: Record<string, st
         <Kpi label="License / day" value={`${fmtN(s.license.yesterday_gb)} GB`} tone="neutral" foot={`30-day avg ${fmtN(s.license.avg_gb)} · max ${fmtN(s.license.max_gb)}`} onClick={() => go("indexes")} />
         <Kpi label="Open ES notables" value={s.notables.open} tone={s.notables.open_crit_high ? "crit" : "neutral"} foot={`${fmtN(s.notables.open_crit_high)} critical / high · ${fmtN(s.notables.last_24h)} in 24 h`} onClick={() => go("notables", { open: "1" })} />
       </KpiGrid>
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <Card>
-          <CardHeader title="Events per second, last 7 days" hint="per index (hourly averages)" right={<button className="text-[12px] text-accent-fg hover:underline" onClick={() => go("eps")}>Details →</button>} />
+          <CardHeader title="Events per second, last 7 days" hint="per index (hourly averages)" right={<Button size="sm" variant="ghost" onClick={() => go("eps")}>Details</Button>} />
           <div className="px-3 pb-3">{eps ? <TrendLines data={eps.rows} xKey="hour" height={230} series={top.map((i: string, k: number) => ({ key: i, label: i, color: PALETTE[k] }))} /> : <Loading />}</div>
         </Card>
         <Card>
           <CardHeader title="Logging coverage per LOB" hint="assets sending logs in the window" />
           <div className="max-h-[300px] overflow-y-auto px-4 pb-4 scroll-thin">
-            {s.by_lob.map((l: any) => {
+            {!s.by_lob?.length && <Empty>No LOB has assets yet</Empty>}
+            {(s.by_lob || []).map((l: any) => {
               const p = l.assets ? Math.round((100 * (l.logging || 0)) / l.assets) : 0;
               return (
                 <div key={l.lob} className="border-t border-border py-2 first:border-0">
@@ -347,7 +352,7 @@ function Overview({ s, go }: { s: any; go: (t: string, extra?: Record<string, st
 }
 
 const MiniStat = ({ icon: Icon, title, value, foot, onClick, warn }: { icon: React.ElementType; title: string; value: string; foot: string; onClick: () => void; warn?: boolean }) => (
-  <button onClick={onClick} className="flex items-center gap-3 rounded-2xl border border-border bg-surface p-3.5 text-left shadow-card transition hover:-translate-y-0.5 hover:border-accent/50">
+  <button onClick={onClick} title={foot} className="flex min-w-0 items-center gap-3 rounded-xl border border-border bg-surface p-3.5 text-left shadow-card transition hover:-translate-y-px hover:border-accent hover:shadow-pop">
     <span className={cn("flex size-10 items-center justify-center rounded-xl", warn ? "bg-warn-soft text-warn-fg" : "bg-accent-soft text-accent-fg")}><Icon className="size-5" /></span>
     <span className="min-w-0"><span className="block text-[12px] text-muted">{title}</span><span className="block text-[18px] font-semibold tabular">{value}</span>
       <span className="block truncate text-[11.5px] text-fg-2">{foot}</span></span>
@@ -370,10 +375,9 @@ function Coverage({ state, set, replaceAll, lobs }: any) {
       onReset={() => replaceAll({ tab: "coverage" })}
       filters={<>
         <SearchInput className="w-56" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="IP or asset name" />
-        <Select className="w-44" value={state.log || ""} onChange={(v) => set({ log: v })} placeholder="Any logging state"
-          options={[{ value: "logging", label: "Logging" }, { value: "silent", label: "Silent" }, { value: "none", label: "No logs" }]} />
-        <Select className="w-52" value={state.gap || ""} onChange={(v) => set({ gap: v })} placeholder="Any gap"
-          options={[{ value: "edr_no_logs", label: "EDR but no logs" }, { value: "logs_no_edr", label: "Logs but no EDR" }, { value: "exposed_no_logs", label: "Exposed, no logs" }]} />
+        <FilterSelect single label="Logging" value={state.log} onChange={(v) => set({ log: v })} options={[["logging", "Logging"], ["silent", "Silent"], ["none", "No logs"]]} />
+        <FilterSelect single label="Gap" value={state.gap} onChange={(v) => set({ gap: v })}
+          options={[["edr_no_logs", "EDR but no logs"], ["logs_no_edr", "Logs but no EDR"], ["exposed_no_logs", "Exposed, no logs"]]} />
       </>} />
   );
 }
@@ -394,10 +398,8 @@ function Hosts({ state, set, replaceAll }: any) {
       onReset={() => replaceAll({ tab: "hosts" })}
       filters={<>
         <SearchInput className="w-56" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="Host, IP, LOB" />
-        <Select className="w-40" value={state.status || ""} onChange={(v) => set({ status: v })} placeholder="Any status"
-          options={[{ value: "reporting", label: "Reporting" }, { value: "silent", label: "Silent" }]} />
-        <Select className="w-48" value={state.matched || ""} onChange={(v) => set({ matched: v })} placeholder="Matched or not"
-          options={[{ value: "1", label: "Matched to an asset" }, { value: "0", label: "Not in any inventory" }]} />
+        <FilterSelect single label="Status" value={state.status} onChange={(v) => set({ status: v })} options={[["reporting", "Reporting"], ["silent", "Silent"]]} />
+        <FilterSelect single label="Inventory" value={state.matched} onChange={(v) => set({ matched: v })} options={[["1", "Matched to an asset"], ["0", "Not in any inventory"]]} />
       </>} />
   );
 }
@@ -425,10 +427,10 @@ function Eps() {
   const peak = totals.reduce((m: any, r: any) => (r.total > (m?.total || 0) ? r : m), null);
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-2"><Select className="w-36" value={days} onChange={setDays} options={["1", "3", "7", "14"].map((d) => ({ value: d, label: `last ${d} day${d === "1" ? "" : "s"}` }))} />
-        <span className="text-[12.5px] text-fg-2">average <b>{fmtN(Math.round(avg))}</b> EPS · peak <b>{fmtN(peak?.total || 0)}</b> EPS {peak ? `at ${fmtDt(peak.hour)}` : ""}</span></div>
-      <Card><CardHeader title="Total events per second" /><div className="px-3 pb-3"><TrendLines data={totals} xKey="hour" height={220} series={[{ key: "total", label: "All indexes", color: COLORS.s1 }]} /></div></Card>
-      <Card><CardHeader title="Per index" /><div className="px-3 pb-3"><TrendLines data={data.rows} xKey="hour" height={300} series={data.indexes.map((i: string, k: number) => ({ key: i, label: i, color: PALETTE[k % PALETTE.length] }))} /></div></Card>
+      <div className="flex flex-wrap items-center gap-3"><Segmented value={days} onChange={setDays} options={["1", "3", "7", "14"].map((d) => [d, d === "1" ? "24 h" : `${d} days`] as [string, string])} />
+        <span className="text-[12.5px] text-fg-2">average <b className="tabular text-fg">{fmtN(Math.round(avg))}</b> EPS · peak <b className="tabular text-fg">{fmtN(peak?.total || 0)}</b> EPS {peak ? `at ${fmtDt(peak.hour)}` : ""}</span></div>
+      <Card><CardHeader title="Total events per second" hint="all indexes, hourly average" /><div className="px-3 pb-3">{totals.length ? <TrendLines data={totals} xKey="hour" height={220} series={[{ key: "total", label: "All indexes", color: COLORS.s1 }]} /> : <Empty>No EPS data in the window</Empty>}</div></Card>
+      <Card><CardHeader title="Per index" hint={`${fmtN(data.indexes.length)} indexes`} /><div className="px-3 pb-3">{totals.length ? <TrendLines data={data.rows} xKey="hour" height={300} series={data.indexes.map((i: string, k: number) => ({ key: i, label: i, color: PALETTE[k % PALETTE.length] }))} /> : <Empty>No EPS data in the window</Empty>}</div></Card>
     </div>
   );
 }
@@ -448,11 +450,9 @@ function Notables({ state, set, replaceAll }: any) {
       onReset={() => replaceAll({ tab: "notables" })}
       filters={<>
         <SearchInput className="w-56" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="Rule, host, user, IP" />
-        <Select className="w-36" value={state.urgency || ""} onChange={(v) => set({ urgency: v })} placeholder="Any urgency"
-          options={["critical", "high", "medium", "low"].map((u) => ({ value: u, label: u }))} />
-        <Select className="w-36" value={state.open || ""} onChange={(v) => set({ open: v })} placeholder="Open or closed" options={[{ value: "1", label: "Open only" }]} />
-        <Select className="w-36" value={state.days || ""} onChange={(v) => set({ days: v })} placeholder="Any time"
-          options={[["1", "Last 24 h"], ["7", "Last 7 days"], ["30", "Last 30 days"]].map(([v, l]) => ({ value: v, label: l }))} />
+        <FilterSelect single label="Urgency" value={state.urgency} onChange={(v) => set({ urgency: v })} options={SEV_OPTS} />
+        <FilterSelect single label="Status" value={state.open} onChange={(v) => set({ open: v })} any="Open + closed" options={[["1", "Open only"]]} />
+        <FilterSelect single label="Created" value={state.days} onChange={(v) => set({ days: v })} any="Any time" options={[["1", "Last 24 h"], ["7", "Last 7 days"], ["30", "Last 30 days"]]} />
       </>} />
   );
 }
@@ -472,7 +472,7 @@ function Indexes({ state, set, replaceAll }: any) {
       <Card>
         <CardHeader title="License usage per day (GB)" hint="from Splunk's license usage log — needs read access to _internal" />
         <div className="px-3 pb-3">{lic?.rows?.length ? <DayBars data={lic.rows} height={240} series={lic.indexes.map((i: string, k: number) => ({ key: i, label: i, color: PALETTE[k % PALETTE.length] }))} />
-          : <div className="p-4 text-[12.5px] text-muted">No license data (no access to _internal, or not synced yet).</div>}</div>
+          : <Empty>No license data: the token cannot read _internal, or Splunk is not synced yet</Empty>}</div>
       </Card>
       <DataTable endpoint="/api/splunk/indexes" columns={cols} state={state} setState={set} omit={["tab"]} storageKey="splunk-indexes" noun="indexes"
         sortable={false} rowKey={(r: any) => r.name} onReset={() => replaceAll({ tab: "indexes" })}
@@ -488,12 +488,12 @@ function Forwarders({ state, set, replaceAll }: any) {
     { key: "os", label: "OS" }, { key: "last_seen", label: "Last connected", render: (r) => fmtRel(r.last_seen) },
     { key: "asset_ip", label: "Asset", render: (r) => r.asset_ip ? <Link className="text-accent-fg hover:underline" href={`/ip-search/?q=${r.asset_ip}`}>{r.asset_ip}</Link> : "–" }];
   return (
-    <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_300px]">
+    <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_300px]">
       <DataTable endpoint="/api/splunk/forwarders" columns={cols} state={state} setState={set} omit={["tab"]} storageKey="splunk-forwarders" noun="forwarders"
         sortable={false} rowKey={(r: any) => `${r.hostname}|${r.ip}`} onReset={() => replaceAll({ tab: "forwarders" })} emptyText="No forwarder data"
         onData={(d: any) => d?.versions && setVersions(d.versions)}
         title={<span className="text-[13px] text-fg-2">Universal forwarders connected to the indexers in the last 24 h (needs read access to _internal)</span>} />
-      <Card className="self-start"><CardHeader title="Versions" /><div className="px-4 pb-4">{versions.length ? <HBars items={versions.map((v: any) => ({ label: v.version || "unknown", n: v.n }))} /> : <div className="text-[12.5px] text-muted">–</div>}</div></Card>
+      <Card className="self-start"><CardHeader title="Versions" /><div className="px-4 pb-4">{versions.length ? <HBars items={versions.map((v: any) => ({ label: v.version || "unknown", n: v.n }))} /> : <div className="py-6 text-center text-[12.5px] text-muted">No forwarder versions</div>}</div></Card>
     </div>
   );
 }
@@ -508,7 +508,7 @@ function SyncTab({ st, sync, configured, demo }: { st: any; sync: (full?: boolea
   const save = async () => { await api("/api/splunk/sync/settings", { method: "PUT", body: { minutes: +(minutes ?? 60), silent_hours: +(silent ?? 24) } }); toast.success("Saved"); qc.invalidateQueries({ queryKey: ["splunk-sync"] }); };
   if (!st || minutes === null || silent === null) return <Loading />;
   return (
-    <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
+    <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
       <div className="space-y-4">
         <SyncProgress status={st} />
         <QueryPlan running={st.running} />
@@ -521,27 +521,27 @@ function SyncTab({ st, sync, configured, demo }: { st: any; sync: (full?: boolea
       </div>
       <div className="space-y-4">
         <Card className="p-4 text-[12.5px]">
-          <div className="mb-2 flex items-center gap-2 text-[13px] font-semibold">Connection
-            {configured ? <Badge tone="good">connected</Badge> : <Badge tone="warn">{demo ? "sample data" : "not connected"}</Badge>}</div>
-          <p className="text-fg-2">The Splunk management URL (port 8089), the token and the TLS check are set on the Integrations page.</p>
-          <Link href="/connectors/" className="mt-2 inline-block"><Button size="sm"><Settings2 /> Splunk connection settings</Button></Link>
+          <div className="mb-2 flex items-center gap-2 text-[14px] font-semibold">Connection
+            {configured ? <Badge tone="good">connected</Badge> : <Badge tone={demo ? "violet" : "warn"}>{demo ? "sample data" : "not connected"}</Badge>}</div>
+          <p className="text-fg-2">The Splunk management URL (port 8089), the token and the TLS check are set on the Connectors page.</p>
+          <Link href="/connectors/" className="mt-3 inline-block"><Button size="sm"><Settings2 /> Splunk connection settings</Button></Link>
         </Card>
         <Card className="p-4">
-          <div className="mb-3 text-[13px] font-semibold">Schedule</div>
+          <div className="mb-3 text-[14px] font-semibold">Schedule</div>
           <div className="space-y-3">
-            <Field label="Sync every" hint="0 = manual only"><Select className="max-w-none" value={minutes} onChange={setMinutes}
+            <Field label="Sync every" hint="Manual only = sync from this page"><Select className="max-w-none" value={minutes} onChange={setMinutes}
               options={[["0", "Manual only"], ["15", "15 minutes"], ["30", "30 minutes"], ["60", "1 hour"], ["180", "3 hours"], ["720", "12 hours"], ["1440", "1 day"]].map(([v, l]) => ({ value: v, label: l }))} /></Field>
             <Field label="Silent after (hours)" hint="a host or source with no event for this long is Silent / Stale"><Input type="number" min={1} value={silent} onChange={(e) => setSilent(e.target.value)} /></Field>
             <Button variant="primary" onClick={save}>Save</Button>
           </div>
         </Card>
         <Card className="p-4 text-[12.5px]">
-          <div className="mb-2 font-semibold">How often each step reads Splunk</div>
+          <div className="mb-2 text-[14px] font-semibold">How often each step reads Splunk</div>
           <ul className="space-y-1 text-fg-2">
-            {st.schedule.map((x: any) => <li key={x.key} className="flex justify-between gap-2"><span>{x.label}</span><span className="text-muted">{x.every_minutes ? `once every ${x.every_minutes / 60} h` : "every sync"}</span></li>)}
+            {st.schedule.map((x: any) => <li key={x.key} className="flex justify-between gap-2"><span>{x.label}</span><span className="shrink-0 text-muted">{x.every_minutes ? `once every ${x.every_minutes / 60} h` : "every sync"}</span></li>)}
           </ul>
           <p className="mt-2 text-[11.5px] text-muted">Hosts and notables are incremental; EPS continues from the last stored hour. Full refresh re-reads everything.</p>
-          <div className="mt-3 flex gap-2"><Button onClick={() => sync(false)} disabled={st.running}><RefreshCw /> Sync now</Button>
+          <div className="mt-3 flex gap-2"><Button variant="primary" onClick={() => sync(false)} disabled={st.running}><RefreshCw /> Sync now</Button>
             <Button onClick={() => sync(true)} disabled={st.running}>Full refresh</Button></div>
         </Card>
       </div>
@@ -557,14 +557,10 @@ function QueryPlan({ running }: { running: boolean }) {
   const allOpen = data?.steps?.every((x: any) => open[x.key]);
   return (
     <Card>
-      <CardHeader title={<span className="flex items-center gap-2"><Code2 className="size-4 text-accent" /> Queries this sync runs</span>}
+      <CardHeader title={<span className="flex items-center gap-2"><Code2 className="size-4 text-accent-fg" /> Queries this sync runs</span>}
         hint={data ? `Splunk ${data.endpoint}${data.simulated ? " · sample data: simulated, nothing is sent" : data.url ? ` · ${data.url}` : ""}` : undefined}
         right={<div className="ml-auto flex items-center gap-2">
-          <div className="flex rounded-lg border border-border p-0.5 text-[12px]">
-            {[[false, "Next sync"], [true, "Full refresh"]].map(([v, l]) => (
-              <button key={String(v)} onClick={() => setFull(v as boolean)}
-                className={cn("rounded-md px-2.5 py-1 font-medium transition", full === v ? "bg-accent text-white" : "text-fg-2 hover:text-fg")}>{l as string}</button>))}
-          </div>
+          <Segmented value={full ? "full" : "next"} onChange={(v) => setFull(v === "full")} options={[["next", "Next sync"], ["full", "Full refresh"]]} />
           <Button size="sm" onClick={() => setOpen(allOpen ? {} : Object.fromEntries((data?.steps || []).map((x: any) => [x.key, true])))}>{allOpen ? "Collapse all" : "Expand all"}</Button>
         </div>} />
       {!data ? <Loading /> : (
@@ -595,7 +591,7 @@ function QueryPlan({ running }: { running: boolean }) {
           ))}
         </div>
       )}
-      {data && <p className="border-t border-border px-4 py-2 text-[11.5px] text-muted">Index filter from Integrations → Splunk: <code className="text-fg-2">{data.index_filter}</code>.
+      {data && <p className="border-t border-border px-4 py-2 text-[11.5px] text-muted">Index filter from Connectors → Splunk: <code className="text-fg-2">{data.index_filter}</code>.
         Searches use the export endpoint, so results stream and large result sets never sit in memory.</p>}
     </Card>
   );

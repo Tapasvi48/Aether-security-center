@@ -34,7 +34,7 @@ export function RiskTable({ state, set, reset, fixed, storageKey, omit = [], sca
       columns={[
         { key: "score", label: "Risk", render: (r: any) => <RiskBadge score={r.score} level={r.level} factors={r.factors} /> },
         { key: "why", label: "Why", sort: false, wrap: true, render: (r: any) => (
-          <span className="flex min-w-[340px] max-w-[460px] flex-wrap gap-1">
+          <span className="flex min-w-[260px] max-w-[400px] flex-wrap gap-1">
             {r.factors.filter((f: any) => f[1]).slice(0, 4).map(([n, p]: any) => <span key={n} className="whitespace-nowrap rounded bg-surface-3 px-1.5 py-0.5 text-[11px] text-fg-2">{n} <b>+{p}</b></span>)}
           </span>
         ) },
@@ -76,14 +76,14 @@ export default function Risk() {
     <div>
       <PageHeader title="Risk ranking"
         sub="Every inventory node and scanned IP gets a 0–100 score from what we know about it: no EDR agent (+35), EDR offline (+8, +15 after 7 days, +25 after 30 days — agents removed from the console count as offline), open critical / high / medium findings, and +10 when a critical / high finding has a known exploit (the scan's “Exploit Ease” column says exploits are available). Non Live nodes count 30%. Hover a score to see its parts." />
-      <KpiGrid className="grid-cols-[repeat(auto-fill,minmax(150px,1fr))]">
+      <KpiGrid>
         {(["Critical", "High", "Medium", "Low"] as const).map((l) => (
-          <Kpi key={l} label={`${l} risk`} value={s.levels[l]} tone={LEVEL_TONE[l]} active={state.level === l}
+          <Kpi key={l} label={`${l} risk`} value={s.levels[l]} tone={LEVEL_TONE[l]} active={state.level === l && !state.no_edr}
             foot={l === "Critical" ? "score ≥ 60" : l === "High" ? "35 – 59" : l === "Medium" ? "15 – 34" : "under 15"} onClick={() => go({ level: l })} />
         ))}
-        <Kpi label="Critical risk · no EDR" value={s.critical_no_edr} tone="crit" onClick={() => go({ level: "Critical", no_edr: "1" })} />
-        <Kpi label="Exploit available" value={s.exploitable} tone="serious" foot="crit / high with exploit" onClick={() => go({ exploitable: "1" })} />
-        <Kpi label="Assets scored" value={s.assets} tone="info" foot={`average score ${s.avg_score ?? "–"}`} onClick={() => replaceAll(keep)} />
+        <Kpi label="Critical · no EDR" value={s.critical_no_edr} tone="crit" foot="no active agent" active={state.level === "Critical" && state.no_edr === "1"} onClick={() => go({ level: "Critical", no_edr: "1" })} />
+        <Kpi label="Exploit available" value={s.exploitable} tone="serious" foot="crit / high with exploit" active={state.exploitable === "1"} onClick={() => go({ exploitable: "1" })} />
+        <Kpi label="Assets scored" value={s.assets} tone="info" foot={`average score ${s.avg_score ?? "–"}`} active={!state.level && !state.exploitable && !state.no_edr} onClick={() => replaceAll(keep)} />
       </KpiGrid>
 
       <div className="my-4 grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">

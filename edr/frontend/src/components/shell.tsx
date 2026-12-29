@@ -1,11 +1,11 @@
 "use client";
 import * as React from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Command } from "cmdk";
 import * as Dialog from "@radix-ui/react-dialog";
-import { BadgeCheck, Boxes, Flame, Globe2, Waypoints, History, Radar, ShieldAlert, Upload, AlertTriangle, Building2, Copy, Network, FileSpreadsheet, FileText, Globe, LayoutDashboard, Menu, Monitor, Moon, PackagePlus, PlugZap, RefreshCw, Search, Settings, ShieldCheck, Sun, Target, WifiOff, ShieldQuestion, GitCompare, Database, PackageCheck, ClipboardCheck, Plug, Route, Siren, UsersRound, ListTree, ScanSearch, ChevronRight, PanelLeftClose, PanelLeftOpen, Earth, BellRing, Bug, Cpu, Bot, Crosshair, Layers, BookOpen } from "lucide-react";
+import { BadgeCheck, Boxes, Flame, Globe2, Waypoints, History, Radar, ShieldAlert, Upload, AlertTriangle, Building2, Copy, Network, FileSpreadsheet, FileText, Globe, LayoutDashboard, Menu, Monitor, Moon, PackagePlus, PlugZap, RefreshCw, Search, Settings, ShieldCheck, Sun, Target, WifiOff, ShieldQuestion, GitCompare, Database, PackageCheck, ClipboardCheck, Plug, Route, Siren, UsersRound, ListTree, ScanSearch, ChevronRight, PanelLeftClose, PanelLeftOpen, Earth, BellRing, Bug, Cpu, Bot, Crosshair, Layers, BookOpen, Trophy, CalendarCheck, ScanLine, Radio, ListChecks, GitMerge, Puzzle, Laptop, Check } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { fmtN, fmtRel } from "@/lib/format";
@@ -35,6 +35,7 @@ const NAV: { section?: string; items: { href: string; label: string; icon: React
     { href: "/splunk/?tab=notables", label: "Splunk detections", icon: Siren },
     { href: "/splunk/?tab=usecases", label: "Detection use cases", icon: ClipboardCheck },
     { href: "/splunk/?tab=sync", label: "Splunk sync", icon: RefreshCw },
+    { href: "/ndr/", label: "Seceon NDR", icon: Radio },
   ] },
   { section: "Attack surface", items: [
     { href: "/surface/", label: "Attack surface", icon: Earth },
@@ -46,6 +47,8 @@ const NAV: { section?: string; items: { href: string; label: string; icon: React
     { href: "/top-risks/", label: "Top riskiest assets", icon: Siren },
     { href: "/attack-paths/", label: "Attack paths", icon: Route },
     { href: "/analysts/", label: "Analyst workload", icon: UsersRound },
+    { href: "/attendance/", label: "Analyst attendance", icon: CalendarCheck },
+    { href: "/scorecards/", label: "Scorecards", icon: Trophy },
   ] },
   { section: "CrowdStrike", items: [
     { href: "/assets/", label: "CrowdStrike assets", icon: Monitor },
@@ -66,10 +69,15 @@ const NAV: { section?: string; items: { href: string; label: string; icon: React
     { href: "/exposure/", label: "Internet exposed", icon: Globe2 },
     { href: "/matrix/", label: "Communication matrix", icon: Waypoints },
     { href: "/coverage/", label: "Coverage gaps", icon: Target },
+    { href: "/matrix-ips/", label: "Matrix asset register", icon: ListTree },
+    { href: "/possible-matches/", label: "Possible matches", icon: GitMerge },
+    { href: "/lookup/", label: "Bulk lookup", icon: ListChecks },
+    { href: "/integrations/", label: "Integrations (NIAM)", icon: Puzzle },
     { href: "/templates/", label: "Templates", icon: FileText },
   ] },
   { section: "Vulnerability", items: [
     { href: "/vulnerabilities/", label: "Vulnerabilities", icon: ShieldAlert },
+    { href: "/tenable/", label: "Tenable", icon: ScanLine },
     { href: "/scan-gaps/", label: "Scan coverage", icon: Radar },
     { href: "/risk/", label: "Risk ranking", icon: Flame },
     { href: "/exceptions/", label: "Exceptions (SOD)", icon: BadgeCheck },
@@ -120,6 +128,7 @@ function useSync() {
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const [currentTab, setCurrentTab] = React.useState<string | null>(null);
   const [mobileNav, setMobileNav] = React.useState(false);
   const [paletteOpen, setPaletteOpen] = React.useState(false);
   // desktop: hide the navigation panel for more room (remembered; Ctrl/⌘ + B toggles)
@@ -162,28 +171,37 @@ export function Shell({ children }: { children: React.ReactNode }) {
     return n;
   });
   if (pathname.startsWith("/ai")) return <>{children}</>; // AI SOC in its own full window / new tab
-  const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href.replace(/\/$/, "")));
+  // an entry with ?tab=x is active only on that tab; a plain entry is active on its page when no sibling entry claims the tab
+  const isActive = (href: string) => {
+    const [path, query] = href.split("?");
+    const onPath = path === "/" ? pathname === "/" : pathname.replace(/\/$/, "") === path.replace(/\/$/, "") || pathname.startsWith(path.replace(/\/$/, "") + "/");
+    if (!onPath) return false;
+    const tab = new URLSearchParams(query || "").get("tab");
+    if (tab) return currentTab === tab;
+    const claimed = NAV.some((g) => g.items.some((it) => it.href.startsWith(path + "?") && new URLSearchParams(it.href.split("?")[1]).get("tab") === currentTab));
+    return !currentTab || !claimed;
+  };
 
   return (
     <div className="flex min-h-screen">
       <aside className={cn("print:hidden",
-        "fixed inset-y-0 left-0 z-40 flex w-[232px] flex-col bg-side text-[#a9b2c3] transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0",
+        "fixed inset-y-0 left-0 z-40 flex w-[240px] flex-col border-r border-side-border bg-side text-side-fg transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0",
         mobileNav ? "translate-x-0" : "-translate-x-full", navHidden && "lg:hidden"
       )}>
         <div className="flex items-center gap-2.5 px-4 pb-3 pt-4">
-          <div className="grid size-8 place-items-center rounded-lg bg-gradient-to-br from-[#e5483f] to-[#a3221b] shadow-lg">
+          <div className="grid size-8 shrink-0 place-items-center rounded-[10px] bg-gradient-to-br from-[#e5483f] to-[#a3221b] shadow-md ring-1 ring-black/5">
             <ShieldCheck className="size-4.5 text-white" />
           </div>
-          <div className="leading-tight">
-            <div className="whitespace-nowrap text-[14.5px] font-semibold text-white">EDR Asset Console</div>
-            <div className="text-[11px]">CrowdStrike Falcon</div>
+          <div className="min-w-0 leading-tight">
+            <div className="whitespace-nowrap text-[14.5px] font-semibold text-side-strong">EDR Console</div>
+            <div className="truncate text-[11px] text-side-muted">Aether Security Center</div>
           </div>
-          <button onClick={toggleNav} title="Hide navigation (Ctrl/⌘ + B)" className="ml-auto hidden rounded-md p-1 text-[#6b7384] hover:bg-white/10 hover:text-white lg:block">
+          <button onClick={toggleNav} title="Hide navigation (Ctrl/⌘ + B)" className="ml-auto hidden rounded-md p-1 text-side-muted hover:bg-side-hover hover:text-side-strong lg:block">
             <PanelLeftClose className="size-4" /></button>
         </div>
-        <button onClick={() => setPaletteOpen(true)} className="mx-3 mb-1 flex items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-left text-xs text-[#8a93a6] hover:bg-white/10">
+        <button onClick={() => setPaletteOpen(true)} className="mx-3 mb-1 flex items-center gap-2 rounded-lg border border-side-border bg-side-input px-2.5 py-1.5 text-left text-xs text-side-muted hover:border-[var(--border-strong)]">
           <Search className="size-3.5" /> Search hosts, IPs…
-          <kbd className="ml-auto rounded bg-white/10 px-1.5 text-[10px]">⌘K</kbd>
+          <kbd className="ml-auto rounded border border-side-border px-1.5 text-[10px]">⌘K</kbd>
         </button>
         <nav className="flex-1 overflow-y-auto px-2.5 pb-4 scroll-thin">
           {NAV.map((g, i) => {
@@ -193,17 +211,18 @@ export function Shell({ children }: { children: React.ReactNode }) {
               <div key={i} className={g.section ? "mt-1" : ""}>
                 {g.section && (
                   <button onClick={() => toggleSection(g.section!)}
-                    className={cn("flex w-full items-center rounded-md px-2.5 pb-1 pt-3 text-[10.5px] font-semibold uppercase tracking-[.08em] transition-colors hover:text-white",
-                      hasActive ? "text-[#c3cad6]" : "text-[#5f6879]")}>
+                    className={cn("flex w-full items-center rounded-md px-2.5 pb-1 pt-3 text-[10.5px] font-semibold uppercase tracking-[.08em] transition-colors hover:text-side-strong",
+                      hasActive ? "text-side-strong" : "text-side-muted")}>
                     {g.section}
                     <ChevronRight className={cn("ml-auto size-3.5 transition-transform", open && "rotate-90")} />
                   </button>
                 )}
                 {open && g.items.map((it) => (
                   <Link key={it.href} href={it.href}
-                    className={cn("mt-0.5 flex items-center gap-2.5 rounded-lg px-2.5 py-[6px] text-[13px] font-medium transition-colors",
-                      isActive(it.href) ? "bg-white/10 text-white" : "hover:bg-white/5 hover:text-white")}>
-                    <it.icon className="size-[16px] opacity-90" />
+                    className={cn("relative mt-0.5 flex items-center gap-2.5 rounded-lg px-2.5 py-[6px] text-[13px] font-medium transition-colors",
+                      isActive(it.href) ? "bg-side-active text-side-active-fg before:absolute before:-left-2.5 before:top-1.5 before:bottom-1.5 before:w-[3px] before:rounded-r before:bg-accent"
+                        : "hover:bg-side-hover hover:text-side-strong")}>
+                    <it.icon className={cn("size-[16px]", isActive(it.href) ? "text-accent" : "opacity-80")} />
                     {it.label}
                   </Link>
                 ))}
@@ -211,9 +230,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
             );
           })}
         </nav>
-        <div className="border-t border-white/10 p-3 text-[11.5px]">
+        <div className="border-t border-side-border p-3 text-[11.5px]">
           {status?.demo ? (
-            <div className="rounded-lg bg-white/5 px-2 py-1.5 text-center text-white/70">Sample data · syncing off</div>
+            <div className="rounded-lg bg-side-hover px-2 py-1.5 text-center text-side-fg">Sample data · syncing off</div>
           ) : status && !status.configured ? (
             <Link href="/settings/" className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] py-1.5 font-medium text-white hover:brightness-110">
               <PlugZap className="size-3.5" /> Connect CrowdStrike
@@ -226,9 +245,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
                   {status?.running ? status.stage : status?.runs?.[0]?.status === "error" ? "Last sync failed" : lastOk ? `Synced ${fmtRel(lastOk.finished_at)}` : "Never synced"}
                 </span>
               </div>
-              {!status?.running && <div className="mb-2 truncate text-[10.5px] text-[#6b7384]">{nextSyncLabel(status)}</div>}
+              {!status?.running && <div className="mb-2 truncate text-[10.5px] text-side-muted">{nextSyncLabel(status)}</div>}
               <button onClick={start} disabled={status?.running}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 py-1.5 font-medium text-white hover:bg-white/15 disabled:opacity-60">
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-side-border bg-side-hover py-1.5 font-medium text-side-strong hover:brightness-95 disabled:opacity-60">
                 <RefreshCw className={cn("size-3.5", status?.running && "animate-spin")} /> {status?.running ? "Syncing…" : "Sync now"}
               </button>
             </>
@@ -238,7 +257,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       {mobileNav && <div className="fixed inset-0 z-30 bg-black/40 lg:hidden" onClick={() => setMobileNav(false)} />}
 
       <main className="min-w-0 flex-1">
-        <header className="sticky top-0 z-20 flex h-13 print:hidden items-center gap-3 border-b border-border bg-surface/85 px-4 backdrop-blur lg:px-6">
+        <header className="sticky top-0 z-20 flex h-13 print:hidden items-center gap-3 border-b border-border bg-surface/80 px-4 backdrop-blur-md lg:px-6">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setMobileNav(true)}><Menu /></Button>
           {navHidden && <Button variant="ghost" size="icon" className="hidden lg:inline-flex" title="Show navigation (Ctrl/⌘ + B)" onClick={toggleNav}><PanelLeftOpen /></Button>}
           <button onClick={() => setPaletteOpen(true)} className="flex h-8.5 w-full max-w-md items-center gap-2 rounded-lg border border-border bg-surface-2 px-3 text-left text-[13px] text-muted hover:border-border-strong">
@@ -256,22 +275,61 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </header>
         <div className="mx-auto w-full max-w-[1720px] px-4 pb-16 pt-5 lg:px-6"><MirrorBanner />{children}</div>
       </main>
+      <React.Suspense fallback={null}><TabWatcher onTab={setCurrentTab} /></React.Suspense>
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
       <React.Suspense fallback={null}><ChatDock /></React.Suspense>
     </div>
   );
 }
 
+type ThemeChoice = "light" | "dark" | "system";
+function applyTheme(t: ThemeChoice) {
+  const dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  const el = document.documentElement;
+  el.classList.add("theme-anim");
+  el.classList.toggle("dark", dark);
+  window.setTimeout(() => el.classList.remove("theme-anim"), 250);
+}
 function ThemeToggle() {
+  const [choice, setChoice] = React.useState<ThemeChoice>("system");
   const [dark, setDark] = React.useState(false);
-  React.useEffect(() => setDark(document.documentElement.classList.contains("dark")), []);
-  const toggle = () => {
-    const d = !dark;
-    setDark(d);
-    document.documentElement.classList.toggle("dark", d);
-    try { localStorage.setItem("theme", d ? "dark" : "light"); } catch {}
+  React.useEffect(() => {
+    let t: ThemeChoice = "system";
+    try { const v = localStorage.getItem("theme"); if (v === "light" || v === "dark") t = v; } catch {}
+    setChoice(t);
+    setDark(document.documentElement.classList.contains("dark"));
+    const mq = matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => { if ((localStorage.getItem("theme") || "system") === "system") { applyTheme("system"); setDark(mq.matches); } };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  const pick = (t: ThemeChoice) => {
+    setChoice(t);
+    try { t === "system" ? localStorage.removeItem("theme") : localStorage.setItem("theme", t); } catch {}
+    applyTheme(t);
+    setDark(document.documentElement.classList.contains("dark"));
   };
-  return <Button variant="ghost" size="icon" onClick={toggle} title="Toggle theme">{dark ? <Sun /> : <Moon />}</Button>;
+  const opts: [ThemeChoice, string, React.ElementType][] = [["light", "Light", Sun], ["dark", "Dark", Moon], ["system", "System", Laptop]];
+  return (
+    <div className="hidden items-center rounded-lg border border-border bg-surface-2 p-0.5 sm:inline-flex" role="radiogroup" aria-label="Theme">
+      {opts.map(([v, label, Icon]) => (
+        <button key={v} role="radio" aria-checked={choice === v} title={`${label} theme`} onClick={() => pick(v)}
+          className={cn("inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors",
+            choice === v ? "bg-surface text-fg shadow-card" : "text-muted hover:text-fg")}>
+          <Icon className="size-3.5" /><span className="hidden xl:inline">{label}</span>
+        </button>
+      ))}
+      <span className="sr-only">{dark ? "Dark theme on" : "Light theme on"}</span>
+    </div>
+  );
+}
+
+/** Reports ?tab= of the current page (useSearchParams needs its own Suspense boundary in a static export). */
+function TabWatcher({ onTab }: { onTab: (t: string | null) => void }) {
+  const sp = useSearchParams();
+  const tab = sp.get("tab");
+  React.useEffect(() => onTab(tab), [tab, onTab]);
+  return null;
 }
 
 function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {

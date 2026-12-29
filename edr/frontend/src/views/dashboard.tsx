@@ -237,10 +237,10 @@ function ExposureSection() {
   ];
   return (
     <Card className="mt-4">
-      <CardHeader title="Internet exposed" hint="assets reachable from the internet (inventory, communication matrix or a VA scan of a public IP) · whitelisted and CGNAT addresses excluded"
+      <CardHeader title="Internet exposed" hint={<span title="Assets reachable from the internet: LOB inventory, communication matrix or a VA scan of a public IP. Whitelisted and CGNAT addresses are excluded.">reachable from the internet · whitelisted and CGNAT excluded</span>}
         right={<Link className="text-xs text-accent-fg hover:underline" href="/exposure/">Open internet exposed</Link>} />
       <div className="grid gap-4 px-4 pb-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {tiles.map(([l, n, href, c, foot]) => (
             <Link key={l} href={href} className="rounded-xl border border-border p-3 transition-colors hover:border-accent">
               <div className="text-[12px] font-medium text-fg-2">{l}</div>
@@ -292,7 +292,7 @@ function SodSection() {
   return (
     <Card className="mt-4">
       <CardHeader title="Exceptions (SOD)"
-        hint={up ? `risk acceptance register · last upload ${fmtRel(up.uploaded_at)} · ${fmtN(d.exceptions)} exceptions` : "no exception register uploaded yet"}
+        hint={up ? `risk acceptance register · uploaded ${fmtRel(up.uploaded_at)} · ${fmtN(d.exceptions)} exceptions` : "no exception register uploaded yet"}
         right={<Link className="text-xs text-accent-fg hover:underline" href="/exceptions/">Open exceptions (SOD)</Link>} />
       {d.exceptions ? (
         <div className="grid grid-cols-2 gap-3 px-4 pb-4 sm:grid-cols-3 xl:grid-cols-5">
@@ -422,7 +422,8 @@ export default function Overview() {
 
       <Card className="mt-4">
         <CardHeader title="EDR coverage by LOB"
-          hint="EDR applicable = EDR-feasible nodes (OS and node type) · Offline can be split into its three causes · To be decided = OS unknown or not in the support catalog · Not in inventory = EDR installed but not in the uploaded LOB inventory" />
+          hint={<span title="EDR applicable = EDR-feasible nodes (OS and node type) · Offline can be split into its three causes · To be decided = OS unknown or not in the support catalog · Tagged, not in inventory = EDR installed but not in the uploaded LOB inventory">applicable nodes per LOB · hover a header for its meaning</span>}
+          right={<Link className="text-xs text-accent-fg hover:underline" href="/coverage/">Open EDR coverage</Link>} />
         <LobCoverage rows={d.lobs} total={lobT} reg={reg} />
       </Card>
 
@@ -433,7 +434,7 @@ export default function Overview() {
       </Card>
 
       <Card className="mt-4">
-        <CardHeader title="Vulnerabilities by LOB" hint={hasVulns ? `${fmtN(v.assets.scanned)} scanned hosts · last scan ${fmtRel(v.assets.last_scan)} · scanned hosts not in inventory are listed separately` : "no scans uploaded"}
+        <CardHeader title="Vulnerabilities by LOB" hint={hasVulns ? `${fmtN(v.assets.scanned)} scanned hosts · last scan ${fmtRel(v.assets.last_scan)}` : "no scans uploaded"}
           right={<Link className="text-xs text-accent-fg hover:underline" href="/vulnerabilities/">Open vulnerabilities</Link>} />
         {hasVulns ? <VulnByLob rows={v.by_lob} notInInv={v.assets.not_in_inventory} /> : <div className="px-4 pb-5 text-[13px] text-muted">No vulnerability scans yet — <Link href="/upload/" className="text-accent-fg hover:underline">upload one</Link>.</div>}
       </Card>

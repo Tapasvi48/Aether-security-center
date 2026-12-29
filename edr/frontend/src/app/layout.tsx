@@ -4,7 +4,7 @@ import { Providers } from "@/components/providers";
 import { Shell } from "@/components/shell";
 
 export const metadata: Metadata = {
-  title: "EDR Asset Console",
+  title: "EDR Console · Aether Security Center",
   description: "CrowdStrike Falcon asset inventory, health and LOB coverage",
   icons: { icon: "/favicon.svg" },
 };

@@ -8,7 +8,7 @@ import { api, downloadExcel } from "@/lib/api";
 import { useMeta, useUrlState } from "@/lib/hooks";
 import { fmtN } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Card, CardHeader, Field, Input, Kpi, KpiGrid, Loading, Meter, Modal, PageHeader, Segmented, Select } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, Field, FilterSelect, Input, Kpi, KpiGrid, Loading, Meter, Modal, PageHeader, Segmented } from "@/components/ui";
 import { SimpleTable, type Column } from "@/components/data-table";
 import { COLORS, Sparkline, TrendLines } from "@/components/charts";
 
@@ -77,6 +77,9 @@ export default function Scorecards() {
   const { data, error, refetch } = useQuery({ queryKey: ["scorecards", lob], queryFn: () => api<any>("/api/scorecards", { params: lob ? { lob } : {} }) });
   const [open, setOpen] = React.useState<string | null>(null);
   const [edit, setEdit] = React.useState(false);
+  const trendRef = React.useRef<HTMLDivElement>(null);
+  // the trend card opens under a long table: bring it into view
+  React.useEffect(() => { if (open) trendRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }); }, [open]);
   if (!data) return <Loading error={error} retry={() => refetch()} />;
   const t = data.targets, rows: any[] = data.rows;
   const grades: Record<string, number> = rows.reduce((a: Record<string, number>, r) => ({ ...a, [r.grade]: (a[r.grade] || 0) + 1 }), {});
@@ -118,12 +121,13 @@ export default function Scorecards() {
       <PageHeader title="Scorecards"
         sub="Every MSP graded against the same targets — EDR coverage, offline agents, scan coverage, open critical vulnerabilities and critical-risk assets. A = all targets met, each missed target drops one grade."
         actions={<>
-          <Select className="w-48" value={lob} onChange={(v) => set({ lob: v || undefined })} placeholder="All LOBs" options={(meta?.lobs || []).map((l: any) => ({ value: String(l.id), label: l.name }))} />
+          <FilterSelect single label="LOB" value={lob} onChange={(v) => set({ lob: v || undefined })} any="All" options={(meta?.lobs || []).map((l: any) => ({ value: String(l.id), label: l.name }))} />
           <Button onClick={() => downloadExcel("/api/scorecards/export")}><Download /> Export</Button>
         </>} />
       <KpiGrid className="mb-4">
         <Kpi label="MSPs scored" value={rows.length} tone="info" foot={`${fmtN(allMet)} meet every target`} />
-        <Kpi label="Grades" value={<div className="flex gap-1 pt-1">{"ABCDE".split("").map((g) => <Badge key={g} tone={grades[g] ? GRADE_TONE[g] : "outline"}>{g} {fmtN(grades[g] || 0)}</Badge>)}</div>} />
+        <Kpi label="Grades" value={<div className="flex flex-wrap gap-1 pt-1.5">{"ABCDE".split("").map((g) => <Badge key={g} tone={grades[g] ? GRADE_TONE[g] : "outline"} className="tabular">{g} {fmtN(grades[g] || 0)}</Badge>)}</div>}
+          foot="A = every target met" />
         <Kpi label="EDR coverage (all MSPs)" value={pct(tot.applicable ? Math.round((1000 * tot.installed) / tot.applicable) / 10 : null)} tone={tot.applicable && (100 * tot.installed) / tot.applicable >= t.target_coverage ? "good" : "warn"}
           foot={`target ≥ ${t.target_coverage}% · ${fmtN(tot.pending)} pending`} />
         <Kpi label="Open critical vulns" value={tot.crit} tone="crit" foot={`${fmtN(tot.chne)} crit/high hosts without EDR`} />
@@ -135,7 +139,7 @@ export default function Scorecards() {
           <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setEdit(true)}>Change targets</Button>
         </div>
       </Card>
-      <div className="mb-3 flex items-center gap-3">
+      <div className="mb-3 flex flex-wrap items-center gap-3">
         <Segmented value={view} onChange={(v) => set({ view: v === "msp" ? undefined : v })} options={[["msp", "By MSP"], ["lob", "By LOB"]]} />
         <span className="text-[12px] text-muted">{view === "msp" ? "worst first · click a row for its 90-day trend" : "MSP scores rolled up per LOB"}</span>
       </div>
@@ -146,7 +150,7 @@ export default function Scorecards() {
       </Card>
       {edit && <TargetsModal t={t} onClose={() => setEdit(false)} />}
       {view === "msp" && sel && (
-        <Card className="mt-4">
+        <div ref={trendRef} className="scroll-mt-20"><Card className="mt-4">
           <CardHeader title={<span className="flex items-center gap-2">{sel.msp || "Unassigned"} <span className="text-[12px] font-normal text-muted">{sel.lob}</span> <Badge tone={GRADE_TONE[sel.grade]}>Grade {sel.grade}</Badge></span>}
             hint={`daily history · ${sel.trend?.length || 0} days`} right={<Button size="sm" variant="ghost" onClick={() => setOpen(null)}><X /></Button>} />
           {sel.trend?.length > 1 ? (
@@ -157,7 +161,7 @@ export default function Scorecards() {
                 <TrendLines data={sel.trend} height={220} series={[{ key: "crit", label: "Open critical", color: COLORS.crit }, { key: "pending", label: "Pending install", color: COLORS.warn }, { key: "offline", label: "Offline", color: COLORS.s5 }]} /></div>
             </div>
           ) : <div className="px-4 pb-4 text-[12.5px] text-muted">No history yet — one point is recorded per day.</div>}
-        </Card>
+        </Card></div>
       )}
     </div>
   );

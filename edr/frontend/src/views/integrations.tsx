@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
 import { fmtDt, fmtN, fmtRel } from "@/lib/format";
-import { Badge, Button, Card, CardHeader, Kpi, KpiGrid, Loading, PageHeader, SearchInput, Segmented, Select, useConfirm } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, FilterSelect, Kpi, KpiGrid, Loading, PageHeader, SearchInput, Segmented, useConfirm } from "@/components/ui";
 import { DataTable, SimpleTable } from "@/components/data-table";
 import { EdrBadge, HostLink, Mono, SevCounts } from "@/components/badges";
 import { MappedUpload } from "@/components/mapped-upload";
@@ -17,9 +17,9 @@ const EDR_OPTS: [string, string][] = [["Online", "EDR online"], ["Offline", "EDR
 
 /** Integrations that could be added next (shown as a roadmap under the live ones). */
 const IDEAS: { icon: React.ElementType; name: string; what: string }[] = [
-  { icon: Database, name: "CMDB (BMC Helix)", what: "Pull CIs with owner, app and criticality; flag assets in CMDB with no EDR and EDR agents with no CI. (ServiceNow CMDB is live under Inventory sources.)" },
+  { icon: Database, name: "CMDB (BMC Helix)", what: "Pull CIs with owner, app and criticality; flag assets in CMDB with no EDR and EDR agents with no CI. (ServiceNow CMDB is already live.)" },
   { icon: Users, name: "Active Directory / Entra ID", what: "Computer objects and last logon: machines in AD without EDR, stale AD objects still carrying agents." },
-  { icon: ScanSearch, name: "Tenable / Qualys API", what: "Pull scan results on a schedule instead of uploading Nessus exports." },
+  { icon: ScanSearch, name: "Qualys API", what: "Pull Qualys scan results on a schedule instead of uploading exports. (Tenable is already live under Connectors.)" },
   { icon: Cloud, name: "Cloud inventories (AWS / Azure / GCP)", what: "Running instances vs EDR: coverage of cloud workloads per account / subscription." },
   { icon: Server, name: "vCenter / Nutanix", what: "Every VM with power state: powered-on VMs with no sensor, orphaned agents of deleted VMs." },
   { icon: Network, name: "DHCP / IPAM (Infoblox)", what: "IP-to-MAC history to resolve IP reuse and match hosts that change address." },
@@ -46,7 +46,8 @@ export default function Integrations() {
 
   return (
     <div>
-      <PageHeader title="Integrations" sub="Extra data sources matched against LOB inventories, CrowdStrike and vulnerability scans. Every match works with IPv4 and IPv6 in any spelling." />
+      <PageHeader title="Integrations" sub="Extra data sources matched against LOB inventories, CrowdStrike and vulnerability scans (IPv4 and IPv6, any spelling)"
+        actions={<Link href="/connectors/"><Button>All connectors</Button></Link>} />
 
       <Card className="mb-4">
         <div className="flex flex-wrap items-center gap-4 p-5">
@@ -65,12 +66,12 @@ export default function Integrations() {
 
       {!s ? <Loading error={error} retry={() => refetch()} /> : s.nodes > 0 && (
         <>
-          <KpiGrid className="grid-cols-[repeat(auto-fill,minmax(150px,1fr))]">
+          <KpiGrid>
             <Kpi label="NIAM nodes" value={s.nodes} tone="info" foot={`${fmtN(s.ne_ids)} NE IDs`} onClick={() => replaceAll({})} />
             <Kpi label="EDR installed" value={s.online + s.offline} tone="good" foot={`${fmtN(s.online)} online · ${fmtN(s.offline)} offline`} onClick={() => pick({ edr_status: "Online|Offline" })} />
             <Kpi label="No EDR" value={s.no_edr} tone="crit" foot={`${fmtN(s.never_installed)} never · ${fmtN(s.edr_removed)} removed`} onClick={() => pick({ no_edr: "1" })} />
-            <Kpi label="Not in any inventory" value={s.not_in_inventory} tone="violet" onClick={() => pick({ in_inventory: "0" })} />
-            <Kpi label="Crit / high vulns" value={s.crit_high} tone="serious" onClick={() => pick({ crit_high: "1" })} />
+            <Kpi label="Not in any inventory" value={s.not_in_inventory} tone="violet" foot="no LOB owner" onClick={() => pick({ in_inventory: "0" })} />
+            <Kpi label="Crit / high vulns" value={s.crit_high} tone="serious" foot="nodes with open findings" onClick={() => pick({ crit_high: "1" })} />
             <Kpi label="Crit / high · no EDR" value={s.crit_high_no_edr} tone="crit" foot="highest risk" onClick={() => pick({ crit_high: "1", no_edr: "1" })} />
             {s.gone > 0 && <Kpi label="Dropped from NIAM" value={s.gone} foot="in an earlier dump only" onClick={() => pick({ present: "0" })} />}
           </KpiGrid>
@@ -146,7 +147,7 @@ function NiamNodes({ state, set, reset }: { state: Record<string, string>; set: 
         { key: "lobs", label: "LOB", render: (r: any) => r.lobs || <span className="text-violet-fg">Not in inventory</span> },
         { key: "msps", label: "MSP", sort: false },
         { key: "crit", label: "Crit / High / Med / Low", render: (r: any) => <SevCounts c={r.crit} h={r.high} m={r.med} l={r.low} /> },
-        { key: "last_scan", label: "Last scan", render: (r: any) => fmtDt(r.last_scan) },
+        { key: "last_scan", label: "Last scan", render: (r: any) => r.last_scan ? <span className="whitespace-nowrap tabular" title={fmtDt(r.last_scan)}>{fmtDt(r.last_scan).slice(0, 10)}</span> : <span className="text-muted">–</span> },
         { key: "edr_last_seen", label: "EDR last seen", hidden: true, render: (r: any) => fmtDt(r.edr_last_seen) },
         { key: "node_name", label: "Inventory node", sort: false, hidden: true },
         { key: "vendor", label: "Vendor", sort: false, hidden: true, render: (r: any) => r.extra?.Vendor || "" },
@@ -155,8 +156,8 @@ function NiamNodes({ state, set, reset }: { state: Record<string, string>; set: 
       ]}
       filters={<>
         <SearchInput className="w-72" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="NE ID, IP, CIDR, name… (paste many)" />
-        <Select value={state.edr_status} onChange={(v) => set({ edr_status: v })} placeholder="Any EDR status" options={EDR_OPTS} />
-        <Select value={state.present ?? ""} onChange={(v) => set({ present: v || undefined })} placeholder="In latest dump" options={[["0", "Dropped from NIAM"], ["all", "Latest + dropped"]]} />
+        <FilterSelect label="EDR" value={state.edr_status} onChange={(v) => set({ edr_status: v })} options={EDR_OPTS} />
+        <FilterSelect single label="Dump" value={state.present} onChange={(v) => set({ present: v || undefined })} any="Latest" options={[["0", "Dropped from NIAM"], ["all", "Latest + dropped"]]} />
         <ShowOnly state={state} set={set} flags={[["no_edr", "1", "No active EDR"], ["in_inventory", "0", "Not in any inventory"], ["crit_high", "1", "Crit / high vulns"], ["vulnerable", "1", "Any open vulns"]]} />
       </>} />
   );

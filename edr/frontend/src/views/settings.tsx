@@ -28,7 +28,7 @@ export default function SettingsPage() {
     <div>
       <PageHeader title="Sync & settings" sub="Connect the CrowdStrike Falcon API, control automatic syncing and review what every sync fetched." />
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <Connection info={conn.data} running={st.running} />
+        <Connection info={conn.data} running={st.running} demo={!!st.demo} />
         <Card>
           <CardHeader title={<span className="flex items-center gap-2"><RefreshCw className="size-4" /> Sync</span>}
             right={<Button variant="primary" size="sm" disabled={!st.configured || st.running} onClick={startSync}>
@@ -41,8 +41,8 @@ export default function SettingsPage() {
             <IntervalPicker value={String(st.interval_minutes)} />
             <PostureRefresh />
             {st.steps?.length ? <SyncProgress status={st} /> : (
-              <div className="rounded-xl border border-dashed border-border-strong p-6 text-center text-[13px] text-muted">
-                {st.configured ? "Live progress of the next sync appears here." : "Connect CrowdStrike to start the first sync."}
+              <div className="rounded-xl border border-dashed border-border-strong bg-surface-2/50 p-6 text-center text-[13px] text-muted">
+                {st.configured ? "Live progress of the next sync appears here." : st.demo ? "Sample data mode: CrowdStrike data is simulated, so there is no live sync to follow." : "Connect CrowdStrike to start the first sync."}
               </div>
             )}
           </div>
@@ -67,7 +67,7 @@ function Stat({ label, value }: { label: string; value: React.ReactNode }) {
   );
 }
 
-function Connection({ info, running }: { info: any; running: boolean }) {
+function Connection({ info, running, demo }: { info: any; running: boolean; demo?: boolean }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [f, setF] = React.useState({ client_id: info.client_id, client_secret: "", cloud: info.base_url in CLOUD_LABEL ? info.base_url : "custom", custom_url: info.base_url in CLOUD_LABEL ? "" : info.base_url, member_cid: info.member_cid });
@@ -101,7 +101,7 @@ function Connection({ info, running }: { info: any; running: boolean }) {
   return (
     <Card>
       <CardHeader title={<span className="flex items-center gap-2"><PlugZap className="size-4" /> CrowdStrike connection</span>}
-        right={info.configured ? <Badge tone="good"><CheckCircle2 className="size-3" /> Connected{info.source === "env" ? " (.env)" : ""}</Badge> : <Badge tone="warn">Not connected</Badge>} />
+        right={info.configured ? <Badge tone="good"><CheckCircle2 className="size-3" /> Connected{info.source === "env" ? " (.env)" : ""}</Badge> : demo ? <Badge tone="violet" title="Sample data mode: CrowdStrike data is simulated">Sample data</Badge> : <Badge tone="warn">Not connected</Badge>} />
       <div className="space-y-3 px-4 pb-4">
         <Callout>
           In Falcon go to <b>Support and resources → API clients and keys</b>, create a client with the <b>Hosts: Read</b> scope, and paste the client ID and secret here. The secret is kept in the local database only and is never shown again.
@@ -177,11 +177,11 @@ function PostureRefresh() {
   return (
     <div className="rounded-xl border border-border p-3 text-[12.5px]">
       <div className="mb-2 font-semibold">What each sync reads</div>
-      <div className="grid gap-1 text-fg-2 sm:grid-cols-3">
-        <span><b className="text-fg">Hosts</b> · every sync (changes since the last one, full read daily)</span>
-        <span><b className="text-fg">Detections</b> · only new / updated since the last sync</span>
-        <span><b className="text-fg">Policies · sensor OS support · Spotlight</b> · every {days} days{s?.posture_last_fetch ? ` (last ${fmtDt(s.posture_last_fetch).slice(0, 10)})` : ""}</span>
-      </div>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-fg-2">
+        <dt className="font-semibold text-fg">Hosts</dt><dd>every sync (changes since the last one, full read daily)</dd>
+        <dt className="font-semibold text-fg">Detections</dt><dd>only new / updated since the last sync</dd>
+        <dt className="font-semibold text-fg">Policies, sensor OS, Spotlight</dt><dd>every {days} days{s?.posture_last_fetch ? ` (last ${fmtDt(s.posture_last_fetch).slice(0, 10)})` : ""}</dd>
+      </dl>
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
         <span className="text-muted">Refresh policies, sensor OS and Spotlight every</span>
         <Select className="w-32" value={days} onChange={saveDays} options={[["7", "7 days"], ["14", "14 days"], ["30", "30 days"], ["60", "60 days"], ["90", "90 days"]].map(([v, l]) => ({ value: v, label: l }))} />
@@ -203,19 +203,19 @@ function History({ runs }: { runs: any[] }) {
   return (
     <Card className="mt-4">
       <CardHeader title="Sync history & logs" hint="click a run to see everything it fetched" />
-      {!runs.length ? <div className="px-4 pb-6 text-center text-muted">No syncs yet</div> : (
+      {!runs.length ? <div className="px-4 pb-6 text-center text-[13px] text-muted">No syncs yet: the first CrowdStrike sync shows here with its full log.</div> : (
         <div className="max-h-[560px] overflow-y-auto scroll-thin">
           {runs.map((r) => (
             <div key={r.id} className="border-t border-border">
               <button onClick={() => setOpen(open === r.id ? null : r.id)} className="grid w-full grid-cols-[18px_150px_90px_70px_minmax(0,1fr)] items-center gap-3 px-4 py-2.5 text-left text-[12.8px] hover:bg-surface-2">
                 <ChevronRight className={cn("size-4 text-muted transition-transform", open === r.id && "rotate-90")} />
-                <span>{fmtDt(r.started_at)}</span>
+                <span className="tabular">{fmtDt(r.started_at)}</span>
                 <Badge tone={r.status === "ok" ? "good" : r.status === "running" ? "info" : "crit"} className="justify-center">{r.status === "ok" ? "Success" : r.status === "running" ? "Running" : "Failed"}</Badge>
                 <span className="tabular text-muted">{dur(r)}</span>
                 <span className={cn("truncate", r.status === "error" ? "text-crit-fg" : "text-fg-2")}>{r.message || `${r.mode} sync`}</span>
               </button>
               {open === r.id && (
-                <div className="bg-[#0b0e14] px-4 py-3 font-mono text-[11.5px] leading-relaxed text-[#c9d1d9]">
+                <div className="mx-4 mb-3 max-h-80 overflow-y-auto rounded-lg border border-border-strong bg-[#0b0e14] px-3 py-2.5 font-mono text-[11.5px] leading-relaxed text-[#c9d1d9] shadow-inner scroll-thin">
                   {!log.data ? "Loading…" : !log.data.rows.length ? "No log lines for this run." : log.data.rows.map((l: any, i: number) => (
                     <div key={i} className={l.level === "error" ? "text-[#ff7b72]" : l.level === "warn" ? "text-[#e3b341]" : ""}>
                       <span className="text-[#6e7681]">{fmtDt(l.ts).slice(11)}</span> <span className="text-[#79c0ff]">[{l.step}]</span> {l.message}
@@ -265,7 +265,7 @@ function Detection() {
         </div>
         <Field label="Shared IPs — never treated as duplicates or routing conflicts" className="md:col-span-2 xl:col-span-4"
           hint="Comma separated, * for prefixes (NAT pools, VPN ranges, loopback). Applies to connection IP and local IP. Agents on these IPs are always counted as separate devices.">
-          <textarea rows={2} className="rounded-lg border border-border-strong bg-surface p-2.5 font-mono text-[12.5px]" value={f.dup_ip_exclude} onChange={(e) => setF({ ...f, dup_ip_exclude: e.target.value })} />
+          <textarea rows={2} className="rounded-lg border border-border-strong bg-surface p-2.5 font-mono text-[12.5px] text-fg placeholder:text-muted focus:outline-2 focus:outline-accent focus:-outline-offset-1" value={f.dup_ip_exclude} onChange={(e) => setF({ ...f, dup_ip_exclude: e.target.value })} />
         </Field>
       </div>
     </Card>
@@ -281,9 +281,9 @@ function Danger() {
     catch (e: any) { toast.error(e.message); }
   };
   return (
-    <Card className="mt-4 flex flex-wrap items-center gap-3 border-crit/30 p-4">
+    <Card className="mt-4 flex flex-wrap items-center gap-3 border-crit/30 bg-crit-soft/30 p-4">
       <div className="min-w-0 flex-1">
-        <div className="font-semibold">Clear synced data</div>
+        <div className="font-semibold text-crit-fg">Clear synced data</div>
         <div className="text-[12.5px] text-muted">Use after switching to a different Falcon tenant. LOB inventories are not affected.</div>
       </div>
       <Button variant="danger" onClick={clear}><Trash2 /> Clear Falcon data</Button>
@@ -304,7 +304,11 @@ export function SatelliteCard() {
     try { await api("/api/satellite/config", { method: "PUT", body: f }); toast.success("Satellite settings saved"); setF({ ...f, token: "" }); qc.invalidateQueries({ queryKey: ["satellite-config"] }); }
     catch (e: any) { toast.error(e.message); }
   };
-  const doTest = async () => { setTest({ running: true }); setTest(await api<any>("/api/satellite/test", { method: "POST" })); };
+  const doTest = async () => {
+    setTest({ running: true });
+    try { setTest(await api<any>("/api/satellite/test", { method: "POST" })); }
+    catch (e: any) { setTest({ ok: false, detail: e.message }); }
+  };
   const sync = async () => {
     try { await api("/api/satellite/sync", { method: "POST" }); qc.invalidateQueries({ queryKey: ["satellite-config"] }); }
     catch (e: any) { toast.error(e.message); }
@@ -325,7 +329,7 @@ export function SatelliteCard() {
           <Checkbox checked={f.verify_ssl} onChange={(v) => setF({ ...f, verify_ssl: v })} label="Verify the TLS certificate" />
           <div className="flex gap-2">
             <Button size="sm" onClick={save}><Save /> Save</Button>
-            <Button size="sm" variant="ghost" disabled={!cfg.url} onClick={doTest}>Test</Button>
+            <Button size="sm" disabled={!cfg.url || test?.running} loading={!!test?.running} onClick={doTest}><KeyRound /> Test</Button>
           </div>
         </div>
       </div>

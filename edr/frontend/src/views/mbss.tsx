@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
 import { fmtN } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Badge, Callout, Card, CardHeader, FilterSelect, Kpi, KpiGrid, Loading, Modal, PageHeader, SearchInput, Tabs } from "@/components/ui";
+import { Badge, Callout, Card, CardHeader, Empty, FilterSelect, Kpi, KpiGrid, Loading, Modal, PageHeader, SearchInput, Tabs } from "@/components/ui";
 import { DataTable, SimpleTable, type Column } from "@/components/data-table";
 import { Mono } from "@/components/badges";
 import { Bar, MbssReport } from "@/components/mbss-report";
@@ -26,8 +26,8 @@ export default function Mbss() {
     { key: "control", label: "Control", sort: false, render: (r) => <b>{r.control}</b> },
     { key: "title", label: "Rule", sort: false, wrap: true },
     { key: "severity", label: "Severity", sort: false, render: (r) => <Badge tone={r.severity === "High" ? "crit" : r.severity === "Medium" ? "warn" : "neutral"}>{r.severity || "–"}</Badge> },
-    { key: "passed", label: "Compliant on", sort: false, render: (r) => <span className="text-good-fg">{fmtN(r.passed ?? 0)}</span> },
-    { key: "hosts", label: "Failing on", sort: false, render: (r) => <button className="font-semibold text-accent-fg hover:underline" onClick={() => setRuleHosts(r)}>{fmtN(r.hosts)}</button> },
+    { key: "passed", label: "Compliant on", num: true, sort: false, render: (r) => <span className="text-good-fg">{fmtN(r.passed ?? 0)}</span> },
+    { key: "hosts", label: "Failing on", num: true, sort: false, render: (r) => <button className="font-semibold text-accent-fg hover:underline" onClick={() => setRuleHosts(r)}>{fmtN(r.hosts)}</button> },
     { key: "fix", label: "Remediation", sort: false, wrap: true, render: (r) => (
       <button className="text-left" onClick={() => setFix(fix === r.rule_id ? null : r.rule_id)}>
         <pre className={cn("whitespace-pre-wrap font-mono text-[11.5px] text-fg-2", fix !== r.rule_id && "line-clamp-2")}>{r.fix}</pre>
@@ -38,24 +38,25 @@ export default function Mbss() {
     { key: "name", label: "Asset", render: (r) => <b>{r.name}</b> },
     { key: "ip", label: "IP", sort: false, render: (r) => <Mono>{r.ip}</Mono> },
     { key: "lob", label: "LOB", sort: false },
-    { key: "os", label: "OS", sort: false },
+    { key: "os", label: "OS", sort: false, render: (r) => <span className="block max-w-[200px] truncate" title={r.os}>{r.os}</span> },
     { key: "compliance", label: "MBSS compliance", render: (r) => r.compliance_pct == null ? <span className="text-muted">no report</span> : (
       <span className="inline-flex items-center gap-2"><span className="h-1.5 w-20 overflow-hidden rounded-full bg-surface-3"><span className={cn("block h-full", r.compliance_pct >= 90 ? "bg-good" : r.compliance_pct >= 75 ? "bg-warn" : "bg-crit")} style={{ width: `${r.compliance_pct}%` }} /></span>
         <b className="tabular">{r.compliance_pct}%</b></span>) },
-    { key: "passed", label: "Passed", sort: false, render: (r) => fmtN(r.compliance_passed ?? 0) },
-    { key: "failed", label: "Failed points", sort: false, render: (r) => r.compliance_failed ? <b className="text-crit-fg">{fmtN(r.compliance_failed)}</b> : <span className="text-good-fg">0</span> },
+    { key: "passed", label: "Passed", num: true, sort: false, render: (r) => fmtN(r.compliance_passed ?? 0) },
+    { key: "failed", label: "Failed points", num: true, sort: false, render: (r) => r.compliance_failed ? <b className="text-crit-fg">{fmtN(r.compliance_failed)}</b> : <span className="text-good-fg">0</span> },
     { key: "policy", label: "Policy", sort: false, render: (r) => <span className="text-[12px]">{r.compliance_policy}</span> },
     { key: "compliance_at", label: "Report", sort: false, render: (r) => r.compliance_at ? fmtDt(r.compliance_at).slice(0, 10) : "–" },
   ];
   return (
     <div>
-      <PageHeader title="MBSS compliance" sub="Latest OpenSCAP report of each Satellite host against the MBSS policy. Click an asset for its full report: compliant and non-compliant points, and the fix for each." />
+      <PageHeader title="MBSS compliance" sub="Latest OpenSCAP report of each Satellite host against the MBSS policy · open an asset for its full report and the fix for each failed point" />
       {!s.configured && <Callout tone="warn" className="mb-4">Red Hat Satellite is not connected. Set it up under <Link className="underline" href="/connectors/">Integrations</Link>.</Callout>}
-      <KpiGrid className="mb-4 grid-cols-[repeat(auto-fill,minmax(170px,1fr))]">
-        <Kpi label="Compliance" value={s.compliance_pct == null ? "–" : `${s.compliance_pct}%`} tone="good" foot={`${fmtN(s.passed)} rule checks passed · ${fmtN(s.failed)} failed`} />
-        <Kpi label="Hosts with a report" value={s.reported} tone="info" foot={`of ${fmtN(s.hosts)} Satellite hosts`} />
-        <Kpi label="Hosts failing a rule" value={s.noncompliant} tone="crit" />
-        <Kpi label="Controls below 90%" value={ctl ? ctl.rows.filter((c: any) => c.pct != null && c.pct < 90).length : "–"} tone="warn" foot={ctl ? `of ${ctl.rows.length} controls` : ""} onClick={() => replaceAll({ tab: "controls" })} />
+      <KpiGrid className="mb-4">
+        <Kpi label="Compliance" value={s.compliance_pct == null ? "–" : `${s.compliance_pct}%`} tone={s.compliance_pct == null ? "neutral" : s.compliance_pct >= 90 ? "good" : s.compliance_pct >= 75 ? "warn" : "crit"} foot={`${fmtN(s.passed)} rule checks passed · ${fmtN(s.failed)} failed`} />
+        <Kpi label="Hosts with a report" value={s.reported} tone="info" foot={`of ${fmtN(s.hosts)} Satellite hosts`} active={tab === "assets" && !state.state} onClick={() => replaceAll({ tab: "assets" })} />
+        <Kpi label="Hosts failing a rule" value={s.noncompliant} tone={s.noncompliant ? "crit" : "good"} foot={s.reported ? `${Math.round((100 * (s.noncompliant || 0)) / s.reported)}% of reported hosts` : undefined}
+          active={tab === "assets" && state.state === "noncompliant"} onClick={() => replaceAll({ tab: "assets", state: "noncompliant" })} />
+        <Kpi label="Controls below 90%" value={ctl ? ctl.rows.filter((c: any) => c.pct != null && c.pct < 90).length : "–"} tone="warn" foot={ctl ? `of ${ctl.rows.length} controls` : ""} active={tab === "controls"} onClick={() => replaceAll({ tab: "controls" })} />
       </KpiGrid>
       <Tabs value={tab} onChange={(v) => replaceAll({ tab: v })} tabs={[{ id: "controls", label: "By control", count: ctl?.rows.length },
         { id: "rules", label: "Failed rules" }, { id: "assets", label: "By asset", count: s.reported }]} />
@@ -63,7 +64,7 @@ export default function Mbss() {
         <Card>
           <div className="grid grid-cols-[minmax(0,1fr)_minmax(120px,240px)_60px_90px_110px] gap-3 border-b border-border bg-surface-2 px-4 py-2 text-[11.5px] font-semibold text-fg-2">
             <span>Control</span><span>Compliance</span><span className="text-right">%</span><span className="text-right">Rule checks</span><span className="text-right">Hosts failing</span></div>
-          {!ctl ? <Loading /> : ctl.rows.map((c: any) => (
+          {!ctl ? <Loading /> : !ctl.rows.length ? <Empty>No OpenSCAP reports yet: compliance per control shows once Satellite returns a report.</Empty> : ctl.rows.map((c: any) => (
             <button key={c.control} onClick={() => replaceAll({ tab: "rules", q: c.control })}
               className="grid w-full grid-cols-[minmax(0,1fr)_minmax(120px,240px)_60px_90px_110px] items-center gap-3 border-b border-border px-4 py-2.5 text-left text-[12.5px] last:border-0 hover:bg-surface-2">
               <span className="truncate font-medium">{c.control}</span>

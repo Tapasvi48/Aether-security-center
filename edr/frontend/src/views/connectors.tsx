@@ -7,7 +7,7 @@ import { ArrowUpRight, Check, RefreshCw, Save } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { fmtRel } from "@/lib/format";
-import { Badge, Button, Callout, Checkbox, Field, Input, Loading, Modal, PageHeader } from "@/components/ui";
+import { Badge, Button, Callout, Checkbox, Chip, Field, Input, Loading, Modal, PageHeader, Select } from "@/components/ui";
 
 /** One Connectors page for every integration: configure CrowdStrike, Splunk, ServiceNow, Tenable and the rest
  *  over MCP or API, from branded cards. Credentials are entered here and never shown back. */
@@ -129,7 +129,7 @@ const CONNECTORS: Connector[] = [
   },
 ];
 
-const STATUS: Record<string, (ov: any) => { tone: any; label: string }> = {
+const STATUS: Record<string, (ov: any) => { tone: any; label: string; detail?: string }> = {
   crowdstrike: (o) => o.demo ? { tone: "good", label: "Sample data" } : o.crowdstrike?.connected ? { tone: "good", label: "Connected" } : { tone: "warn", label: "Not configured" },
   falcon_mcp: (o) => o.falcon_mcp?.connected ? { tone: "good", label: "Connected" } : o.falcon_mcp?.mode === "off" ? { tone: "neutral", label: "Off" } : { tone: "warn", label: "Not connected" },
   splunk: (o) => truthful(o.splunk),
@@ -160,29 +160,30 @@ function truthful(x: any): { tone: any; label: string; detail?: string } {
   return { tone: "warn", label: "Not tested", detail: "Saved — run Save & test to check the connection" };
 }
 
-const METHOD_TONE: Record<Method, string> = { MCP: "bg-[#7c5cff]/15 text-[#a78bfa]", API: "bg-accent-soft text-accent-fg", Webhook: "bg-[#2DB3A0]/15 text-[#2DB3A0]" };
+const METHOD_TONE: Record<Method, string> = { MCP: "bg-violet-soft text-violet-fg", API: "bg-accent-soft text-accent-fg", Webhook: "bg-good-soft text-good-fg" };
+const LIVE = ["Connected", "Configured", "Sample data", "Key saved", "Webhook ready", "Error", "Not tested", "Pull failed", "Test failed"];
 
 export default function Connectors() {
-  const { data: ov } = useQuery({ queryKey: ["connectors-overview"], queryFn: () => api<any>("/api/connectors/overview"), refetchInterval: 20_000 });
   const [open, setOpen] = React.useState<Connector | null>(null);
-  if (!ov) return <Loading />;
-  const connected = CONNECTORS.filter((c) => ["Connected", "Configured", "Sample data", "Key saved", "Webhook ready", "Error", "Not tested"].includes(STATUS[c.key](ov).label)).length;
+  const [cat, setCat] = React.useState("");
+  const { data: ov, error, refetch } = useQuery({ queryKey: ["connectors-overview"], queryFn: () => api<any>("/api/connectors/overview"), refetchInterval: 20_000 });
+  if (!ov) return <Loading error={error} retry={() => refetch()} />;
+  const statuses = Object.fromEntries(CONNECTORS.map((c) => [c.key, STATUS[c.key](ov)]));
+  const connected = CONNECTORS.filter((c) => LIVE.includes(statuses[c.key].label)).length;
+  const failing = CONNECTORS.filter((c) => statuses[c.key].tone === "crit").length;
+  const shown = CONNECTORS.filter((c) => !cat || c.category === cat);
   return (
     <div>
       <PageHeader title="Connectors"
-        sub={`One place to connect every source the console joins — over MCP or API. ${connected} of ${CONNECTORS.length} configured. Credentials are entered here and never shown back.`} />
-      {CATEGORIES.map((cat) => {
-        const items = CONNECTORS.filter((c) => c.category === cat);
-        if (!items.length) return null;
-        return (
-          <section key={cat} className="mb-7">
-            <h2 className="mb-3 text-[12px] font-semibold uppercase tracking-wider text-muted">{cat}</h2>
-            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-              {items.map((c) => <ConnectorCard key={c.key} c={c} ov={ov} onConfigure={() => setOpen(c)} />)}
-            </div>
-          </section>
-        );
-      })}
+        sub={<>Connect every source the console joins, over MCP or API · <b className="text-fg-2">{connected} of {CONNECTORS.length}</b> configured
+          {failing > 0 && <> · <span className="text-crit-fg">{failing} failing</span></>} · credentials are never shown back</>} />
+      <div className="mb-4 flex flex-wrap items-center gap-1.5">
+        <Chip on={!cat} count={CONNECTORS.length} onClick={() => setCat("")}>All</Chip>
+        {CATEGORIES.map((k) => { const n = CONNECTORS.filter((c) => c.category === k).length; return n ? <Chip key={k} on={cat === k} count={n} onClick={() => setCat(cat === k ? "" : k)}>{k}</Chip> : null; })}
+      </div>
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {shown.map((c) => <ConnectorCard key={c.key} c={c} st={statuses[c.key]} onConfigure={() => setOpen(c)} />)}
+      </div>
       {open && (open.custom === "seceon"
         ? <SeceonModal onClose={() => setOpen(null)} />
         : <ConfigModal c={open} onClose={() => setOpen(null)} />)}
@@ -190,30 +191,28 @@ export default function Connectors() {
   );
 }
 
-function ConnectorCard({ c, ov, onConfigure }: { c: Connector; ov: any; onConfigure: () => void }) {
-  const st = STATUS[c.key](ov);
-  const ok = ["good"].includes(st.tone);
+function ConnectorCard({ c, st, onConfigure }: { c: Connector; st: { tone: any; label: string; detail?: string }; onConfigure: () => void }) {
+  const ok = st.tone === "good";
   return (
-    <div className="group flex flex-col rounded-xl border border-border bg-surface p-5 transition-colors hover:border-border-strong">
+    <div className="group flex flex-col rounded-xl border border-border bg-surface p-5 shadow-card transition-colors hover:border-border-strong">
       <div className="flex items-start gap-3">
-        <span className="grid size-11 shrink-0 place-items-center rounded-xl ring-1 ring-inset ring-border" style={{ backgroundColor: c.color + "14" }}>
+        <span className="grid size-11 shrink-0 place-items-center rounded-xl ring-1 ring-inset ring-border" style={{ backgroundColor: c.color + "1a" }}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={c.logo} alt={`${c.vendor} logo`} className="size-6" />
+          <img src={c.logo} alt={`${c.vendor} logo`} className="size-7 object-contain" />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <div className="truncate text-[15px] font-semibold leading-tight">{c.vendor}{c.name && <span className="text-fg-2"> {c.name}</span>}</div>
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          <div className="text-[15px] font-semibold leading-tight" title={`${c.vendor} ${c.name}`.trim()}>{c.vendor}{c.name && <span className="text-fg-2"> {c.name}</span>}</div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {c.methods.map((m) => <span key={m} className={cn("rounded px-1.5 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide", METHOD_TONE[m])}>{m}</span>)}
+            <span className="text-[11px] text-muted">{c.category}</span>
           </div>
         </div>
-        <Badge tone={st.tone} className="shrink-0">{ok && <Check className="mr-0.5 size-3" />}{st.label}</Badge>
+        <Badge tone={st.tone} className="shrink-0">{ok && <Check className="size-3" />}{st.label}</Badge>
       </div>
       <p className="mt-3 flex-1 text-[12.5px] leading-relaxed text-fg-2">{c.blurb}</p>
-      {(st as any).detail && <p className={cn("mt-2 truncate text-[11.5px]", st.tone === "crit" ? "text-crit-fg" : "text-muted")} title={(st as any).detail}>{(st as any).detail}</p>}
-      <div className="mt-4 flex items-center gap-2">
-        <Button size="sm" onClick={onConfigure}>Configure</Button>
+      {st.detail && <p className={cn("mt-2 truncate text-[11.5px]", st.tone === "crit" ? "text-crit-fg" : "text-muted")} title={st.detail}>{st.detail}</p>}
+      <div className="mt-4 flex items-center gap-2 border-t border-border pt-3">
+        <Button size="sm" variant={st.tone === "neutral" ? "primary" : "default"} onClick={onConfigure}>{st.tone === "neutral" ? "Connect" : "Configure"}</Button>
         {c.link && <Link href={c.link.href}><Button size="sm" variant="ghost">{c.link.label} <ArrowUpRight className="size-3.5" /></Button></Link>}
       </div>
     </div>
@@ -251,10 +250,10 @@ function ConfigModal({ c, onClose }: { c: Connector; onClose: () => void }) {
           {(c.fields || []).map((f) => <FieldInput key={f.name} f={f} vals={vals} setVals={setVals} cur={cur} />)}
         </div>
       )}
-      <div className="flex items-center gap-2">
-        <Button onClick={() => save(false)} disabled={busy || !vals}><Save /> Save</Button>
-        {c.test && <Button variant="ghost" onClick={() => save(true)} disabled={busy || !vals}><RefreshCw /> Save & test</Button>}
-        {c.link && <Link href={c.link.href}><Button variant="ghost">Open full page <ArrowUpRight className="size-3.5" /></Button></Link>}
+      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+        {c.test && <Button variant="primary" loading={busy} onClick={() => save(true)} disabled={!vals}><RefreshCw /> Save &amp; test</Button>}
+        <Button variant={c.test ? "default" : "primary"} onClick={() => save(false)} disabled={busy || !vals}><Save /> Save</Button>
+        {c.link && <Link href={c.link.href} className="ml-auto"><Button variant="ghost">Open full page <ArrowUpRight className="size-3.5" /></Button></Link>}
       </div>
       {test && <Callout tone={test.ok ? "good" : "crit"} className="mt-3">{test.detail}</Callout>}
     </Modal>
@@ -269,9 +268,7 @@ function FieldInput({ f, vals, setVals, cur }: { f: FieldDef; vals: any; setVals
     return <div className="flex items-end pb-1"><Checkbox checked={!!vals[f.name]} onChange={set} label={f.label} /></div>;
   if (f.type === "select")
     return <Field label={f.label} hint={f.hint}>
-      <select value={vals[f.name] ?? ""} onChange={(e) => set(e.target.value)} className="h-9 w-full rounded-lg border border-border-strong bg-surface px-2.5 text-[13px]">
-        {(f.options || []).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-      </select></Field>;
+      <Select className="max-w-none" value={vals[f.name] ?? ""} onChange={set} options={f.options || []} /></Field>;
   return <Field label={f.label} hint={f.type === "password" && secretSaved ? "saved — leave blank to keep it" : f.hint}>
     <Input type={f.type === "password" ? "password" : f.type === "number" ? "number" : "text"} value={vals[f.name] ?? ""}
       autoComplete={f.type === "password" ? "new-password" : undefined}
@@ -284,7 +281,10 @@ function SeceonModal({ onClose }: { onClose: () => void }) {
   const { data: cfg } = useQuery({ queryKey: ["seceon-config"], queryFn: () => api<any>("/api/seceon/config") });
   const [tok, setTok] = React.useState<string | null>(null);
   const url = typeof window !== "undefined" && cfg ? `${window.location.origin}${cfg.path}` : cfg?.path || "";
-  const gen = async () => { const r = await api<any>("/api/seceon/token", { method: "POST" }); setTok(r.token); qc.invalidateQueries({ queryKey: ["seceon-config"] }); qc.invalidateQueries({ queryKey: ["connectors-overview"] }); };
+  const gen = async () => {
+    try { const r = await api<any>("/api/seceon/token", { method: "POST" }); setTok(r.token); qc.invalidateQueries({ queryKey: ["seceon-config"] }); qc.invalidateQueries({ queryKey: ["connectors-overview"] }); }
+    catch (e: any) { toast.error(e.message); }
+  };
   return (
     <Modal open onOpenChange={(o) => !o && onClose()} wide title={<span className="flex items-center gap-2">{/* eslint-disable-next-line @next/next/no-img-element */}<img src="/logos/seceon.svg" alt="" className="size-5" />Seceon aiXDR / OTM</span>}>
       <p className="text-[12.5px] text-fg-2">Pull alerts, incidents and NEDR data over Seceon's REST API, and / or let Seceon push alerts to the webhook below. Both are kept once per alert.</p>

@@ -52,24 +52,25 @@ export default function Matrix() {
   return (
     <div>
       <PageHeader title="Communication matrix"
-        sub="Firewall rules, public IP pools, NAT lists and exposure registers in one view. Every cell is split into its addresses; internet-facing rows expose the assets they point at."
+        sub={<span title="Firewall rules, public IP pools, NAT lists and exposure registers in one view. Every cell is split into its addresses; internet-facing rows expose the assets they point at.">
+          Firewall rules, public IP pools, NAT lists and exposure registers in one view</span>}
         actions={<>
           <Button onClick={() => downloadExcel("/api/comm/template")}><Download /> Template</Button>
           <Button variant="primary" onClick={() => setUpload(true)}><Upload /> Upload workbook</Button>
         </>} />
-      <KpiGrid className="grid-cols-[repeat(auto-fill,minmax(160px,1fr))]">
+      <KpiGrid>
         <Kpi label="Rows" value={s.rules} tone="info" foot={s.last_upload ? `last upload ${fmtRel(s.last_upload.uploaded_at)}` : "nothing uploaded"} active={tab === "rows" && !state.inbound} onClick={() => replaceAll({})} />
-        <Kpi label="Internet-facing rows" value={s.inbound} tone="crit" active={state.inbound === "1"} onClick={() => replaceAll({ inbound: "1" })} />
-        <Kpi label="Marked by hand" value={s.manual} tone="warn" foot="internet-facing set manually" active={state.manual === "1"} onClick={() => replaceAll({ manual: "1" })} />
+        <Kpi label="Internet-facing rows" value={s.inbound} tone="crit" foot={s.rules ? `${Math.round((100 * s.inbound) / s.rules)}% of rows` : undefined} active={state.inbound === "1"} onClick={() => replaceAll({ inbound: "1" })} />
+        <Kpi label="Marked by hand" value={s.manual} tone={s.manual ? "warn" : "neutral"} foot="internet-facing set manually" active={state.manual === "1"} onClick={() => replaceAll({ manual: "1" })} />
         <Kpi label="Assets exposed" value={s.exposed_assets} tone="serious" foot="through the matrix" href="/exposure/?exposure_src=matrix" />
-        <Kpi label="Sheets loaded" value={s.workbooks?.length || 0} foot={`${new Set((s.workbooks || []).map((w: any) => w[0])).size} workbook(s)`} active={tab === "sheets"} onClick={() => replaceAll({ tab: "sheets" })} />
+        <Kpi label="Sheets loaded" value={s.workbooks?.length || 0} tone="info" foot={`${new Set((s.workbooks || []).map((w: any) => w[0])).size} workbook(s)`} active={tab === "sheets"} onClick={() => replaceAll({ tab: "sheets" })} />
       </KpiGrid>
       <div className="mt-4">
         <Tabs value={tab} onChange={(v) => replaceAll(v === "rows" ? {} : { tab: v })} tabs={[
           { id: "rows", label: "Rows", count: s.rules }, { id: "ips", label: "Assets (private + public IP)" }, { id: "sheets", label: "Sheets", count: s.workbooks?.length || 0 }]} />
         {tab === "rows" && <RowsTab s={s} state={state} set={set} replaceAll={replaceAll} />}
         {tab === "ips" && <MatrixIpsPanel state={state} set={set} replaceAll={replaceAll} keep={{ tab: "ips" }} />}
-        {tab === "sheets" && <SheetsTab replaceAll={replaceAll} />}
+        {tab === "sheets" && <SheetsTab replaceAll={replaceAll} onUpload={() => setUpload(true)} />}
       </div>
       {upload && <MatrixUpload open onOpenChange={setUpload} />}
     </div>
@@ -130,7 +131,7 @@ function RowsTab({ s, state, set, replaceAll }: { s: any; state: Record<string, 
   );
 }
 
-function SheetsTab({ replaceAll }: { replaceAll: any }) {
+function SheetsTab({ replaceAll, onUpload }: { replaceAll: any; onUpload: () => void }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const { data, error, refetch } = useQuery({ queryKey: ["comm-sheets"], queryFn: () => api<any>("/api/comm/sheets") });
@@ -148,12 +149,17 @@ function SheetsTab({ replaceAll }: { replaceAll: any }) {
   const books = Array.from(new Set(data.rows.map((r: any) => r.workbook))) as string[];
   return (
     <div className="space-y-4">
-      {!books.length && <Card className="p-8 text-center text-muted">Nothing uploaded yet.</Card>}
+      {!books.length && (
+        <Card className="flex flex-col items-center gap-2 p-10 text-center text-[13px] text-fg-2">
+          <span className="grid size-10 place-items-center rounded-xl bg-surface-3 text-muted"><Upload className="size-5" /></span>
+          No communication matrix uploaded yet. Upload a workbook (or start from the template) to see rules, NAT and exposure.
+          <Button size="sm" variant="primary" className="mt-1" onClick={onUpload}><Upload /> Upload workbook</Button>
+        </Card>)}
       {books.map((b) => {
         const rows = data.rows.filter((r: any) => r.workbook === b);
         return (
           <Card key={b || "none"}>
-            <CardHeader title={<span className="flex items-center gap-2">{b || "(uploaded before workbooks were tracked)"}<span className="text-[12px] font-normal text-muted">{rows.length} sheet(s) · {fmtN(rows.reduce((a: number, r: any) => a + r.rows, 0))} rows</span></span>}
+            <CardHeader title={<span className="flex min-w-0 items-center gap-2"><span className="truncate" title={b}>{b || "(uploaded before workbooks were tracked)"}</span><span className="shrink-0 text-[12px] font-normal text-muted">{rows.length} sheet(s) · {fmtN(rows.reduce((a: number, r: any) => a + r.rows, 0))} rows</span></span>}
               right={<Button size="sm" variant="danger" onClick={() => del(b)}><Trash2 /> Delete workbook</Button>} />
             <SimpleTable rows={rows} columns={[
               { key: "sheet", label: "Sheet", render: (r: any) => <b>{r.sheet || "–"}</b> },

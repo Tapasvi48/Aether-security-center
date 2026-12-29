@@ -15,7 +15,7 @@ const DETAIL: [string, string][] = [["whois_name", "Name"], ["whois_descr", "Des
 
 /** WHOIS of a public IP: registered name, description, organisation; click for the full record (emails, contacts, address…). */
 export function WhoisCell({ r }: { r: any }) {
-  if (!r.whois_name && !r.whois_org) return <span className="text-[11.5px] text-muted" title={r.whois_error || ""}>{r.whois_error ? "no WHOIS answer" : "not looked up"}</span>;
+  if (!r.whois_name && !r.whois_org) return <span className="whitespace-nowrap text-[11.5px] text-muted" title={r.whois_error || ""}>{r.whois_error ? "no WHOIS answer" : "not looked up"}</span>;
   return (
     <Pop.Root>
       <Pop.Trigger asChild>
@@ -42,7 +42,7 @@ export function WhoisCell({ r }: { r: any }) {
 export function ClassBadge({ c }: { c?: string | null }) {
   if (c === "enterprise") return <Badge tone="good">enterprise</Badge>;
   if (c === "non-enterprise") return <Badge tone="neutral">non-enterprise</Badge>;
-  return <span className="text-[11.5px] text-muted">unmarked</span>;
+  return <span className="whitespace-nowrap text-[11.5px] text-muted">unmarked</span>;
 }
 
 /** WHOIS name / WHOIS text / enterprise filters for a DataTable. */

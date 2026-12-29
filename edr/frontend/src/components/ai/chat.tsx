@@ -124,7 +124,8 @@ export function ChatPanel({ docked, onClose, fill }: { docked?: boolean; onClose
   const taRef = React.useRef<HTMLTextAreaElement>(null);
   const { data: s } = useQuery({ queryKey: ["chat-session", c.sid], queryFn: () => api<any>(`/api/chat/sessions/${c.sid}`), enabled: !!c.sid, retry: false });
   const msgs: any[] = s?.messages || [];
-  React.useEffect(() => { const el = listRef.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }); }, [msgs.length, c.pending]);
+  // follow new messages; with no conversation yet keep the welcome screen at the top (it used to open scrolled past its header)
+  React.useEffect(() => { const el = listRef.current; if (el && (msgs.length || c.pending)) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }); }, [msgs.length, c.pending]);
   React.useEffect(() => { const t = taRef.current; if (t) { t.style.height = "0px"; t.style.height = Math.min(180, t.scrollHeight) + "px"; } }, [text]);
   const send = (t0?: string) => {
     const t = (t0 ?? text).trim();
@@ -256,13 +257,13 @@ const CAPS: [React.ElementType, string, string, string][] = [
 function Welcome({ onAsk, docked }: { onAsk: (q: string) => void; docked?: boolean }) {
   const h = new Date().getHours();
   return (
-    <div className="my-auto py-4 text-center">
-      <div className="mx-auto mb-4 w-fit"><Orb size={docked ? 44 : 56} /></div>
+    <div className="my-auto py-2 text-center">
+      <div className="mx-auto mb-3 w-fit"><Orb size={docked ? 40 : 48} /></div>
       <div className={cn("bg-[linear-gradient(90deg,var(--violet),var(--accent),#0891b2)] bg-clip-text font-semibold tracking-tight text-transparent", docked ? "text-[22px]" : "text-[30px]")}>
         Good {h < 12 ? "morning" : h < 17 ? "afternoon" : "evening"}, analyst
       </div>
       <p className="mx-auto mt-1 max-w-lg text-[13px] text-fg-2">What should we look into? I hunt across CrowdStrike, reason over the data fabric and quote your knowledge base — and I remember the thread.</p>
-      <div className={cn("mx-auto mt-6 grid gap-2.5 text-left", docked ? "grid-cols-1 sm:grid-cols-2" : "sm:grid-cols-2 lg:grid-cols-3")}>
+      <div className={cn("mx-auto mt-5 grid gap-2.5 text-left", docked ? "grid-cols-1 sm:grid-cols-2" : "sm:grid-cols-2 lg:grid-cols-3")}>
         {CAPS.map(([Icon, t, d, q]) => (
           <button key={t} onClick={() => onAsk(q)} className="group rounded-2xl border border-border bg-surface p-3 text-left shadow-card transition hover:-translate-y-0.5 hover:border-violet/50 hover:shadow-lg">
             <div className="flex items-center gap-2"><span className="flex size-7 items-center justify-center rounded-lg bg-violet-soft text-violet-fg"><Icon className="size-4" /></span><b className="text-[12.5px]">{t}</b></div>

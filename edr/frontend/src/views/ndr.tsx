@@ -3,12 +3,11 @@ import * as React from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Activity, AlertTriangle, ArrowRightLeft, CheckCircle2, Copy, Gauge, KeyRound, Network, PlugZap, Radar, RefreshCw, Save, Settings2, ShieldAlert, Siren, Unplug, XCircle } from "lucide-react";
+import { Activity, AlertTriangle, CheckCircle2, Copy, KeyRound, PlugZap, RefreshCw, Save, Settings2, Unplug, XCircle } from "lucide-react";
 import { api } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
 import { fmtDt, fmtN, fmtRel } from "@/lib/format";
-import { cn } from "@/lib/utils";
-import { Badge, Button, Callout, Card, CardHeader, Checkbox, Chip, Empty, Field, Input, Kpi, KpiGrid, Loading, PageHeader, SearchInput, Select } from "@/components/ui";
+import { Badge, Button, Callout, Card, CardHeader, Checkbox, Chip, Empty, Field, FilterSelect, Input, Kpi, KpiGrid, Loading, PageHeader, SearchInput, Select, Tabs } from "@/components/ui";
 import { DataTable, SimpleTable, type Column } from "@/components/data-table";
 import { COLORS, DayBars, HBars, TrendLines } from "@/components/charts";
 import { SyncProgress } from "@/components/sync-progress";
@@ -16,8 +15,8 @@ import { SyncProgress } from "@/components/sync-progress";
 /** Seceon aiXDR / OTM + NEDR: alerts, incidents, the network assets NEDR sees (and the gaps against the inventory and the EDR),
  *  threat indicators, top talkers and collector health — pulled over Seceon's API (or pushed by its webhook). */
 
-const TABS = [["overview", "Overview", Gauge], ["alerts", "Alerts", Siren], ["incidents", "Incidents", ShieldAlert], ["assets", "Network assets", Network],
-  ["indicators", "Indicators", Radar], ["traffic", "Traffic", ArrowRightLeft], ["settings", "Settings", Settings2]] as const;
+const TABS = [["overview", "Overview"], ["alerts", "Alerts"], ["incidents", "Incidents"], ["assets", "Network assets"],
+  ["indicators", "Indicators"], ["traffic", "Traffic"], ["settings", "Settings"]] as const;
 const SEVS = ["Critical", "High", "Medium", "Low", "Informational"];
 const SEV_TONE: Record<string, any> = { Critical: "crit", High: "serious", Medium: "warn", Low: "info", Informational: "neutral" };
 const SEV_COLOR: Record<string, string> = { Critical: COLORS.crit, High: COLORS.serious, Medium: COLORS.warn, Low: COLORS.s1, Informational: COLORS.muted };
@@ -60,14 +59,12 @@ export default function NdrView() {
   const go = (t: string, extra: Record<string, string> = {}) => replaceAll(t === "overview" ? extra : { tab: t, ...extra });
   return (
     <div>
-      <PageHeader title="Seceon NDR"
-        sub={<>Network detections, incidents and what NEDR sees on the network — joined with the inventory and the EDR to show who is on the network
-          but not in the inventory, and who has no EDR agent.{s.last_pull ? ` Last pull ${fmtRel(s.last_pull)}.` : ""}{s.simulated ? " Sample data: Seceon is simulated." : ""}</>}
+      <PageHeader title={<span className="flex items-center gap-2.5">Seceon NDR <ConnBadge hub={s.hub} /></span>}
+        sub={<span title="Network detections, incidents and what NEDR sees on the network — joined with the inventory and the EDR to show who is on the network but not in the inventory, and who has no EDR agent.">
+          Network detections, incidents and NEDR assets vs. the inventory and the EDR{s.last_pull ? <> · last pull {fmtRel(s.last_pull)}</> : null}</span>}
         actions={<>
-          {st?.running ? <Badge tone="info"><RefreshCw className="mr-1 inline size-3 animate-spin" />Pulling…</Badge> : null}
-          <ConnBadge hub={s.hub} />
-          <Button onClick={() => go("settings")}><Settings2 /> Settings</Button>
-          <Button variant="primary" disabled={st?.running || (!s.configured && !s.demo)} onClick={() => sync(false)}><RefreshCw className={st?.running ? "animate-spin" : ""} /> Pull now</Button>
+          {tab !== "settings" && <Button onClick={() => go("settings")}><Settings2 /> Settings</Button>}
+          <Button variant="primary" disabled={st?.running || (!s.configured && !s.demo)} onClick={() => sync(false)}><RefreshCw className={st?.running ? "animate-spin" : ""} /> {st?.running ? "Pulling…" : "Pull now"}</Button>
         </>} />
       {!s.configured && !s.demo && tab !== "settings" && (
         <Callout tone="warn" className="mb-4"><Unplug className="mr-1 inline size-4" /> The Seceon API is not connected{s.hub?.webhook_ready ? " (alerts still arrive by webhook)" : ""}.
@@ -77,13 +74,8 @@ export default function NdrView() {
         <Callout tone="crit" className="mb-4"><AlertTriangle className="mr-1 inline size-4" /> Last pull had errors: {s.last_message}</Callout>
       )}
       {st?.running && <div className="mb-4"><SyncProgress status={st} compact /></div>}
-      <div className="mb-4 flex flex-wrap gap-1 rounded-2xl border border-border bg-surface p-1 shadow-card">
-        {TABS.map(([id, label, Icon]) => (
-          <button key={id} onClick={() => go(id)}
-            className={cn("flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-[12.5px] font-medium transition",
-              tab === id ? "bg-accent text-white shadow" : "text-fg-2 hover:bg-surface-2 hover:text-fg")}><Icon className="size-3.5" />{label}</button>
-        ))}
-      </div>
+      <Tabs value={tab} onChange={go} tabs={TABS.map(([id, label]) => ({ id, label,
+        count: id === "incidents" ? s.incidents?.open || undefined : id === "assets" ? s.gaps?.total || undefined : undefined }))} />
       {tab === "overview" && <Overview s={s} go={go} />}
       {tab === "alerts" && <Alerts state={state} set={set} replaceAll={replaceAll} />}
       {tab === "incidents" && <Incidents state={state} set={set} replaceAll={replaceAll} />}
@@ -97,8 +89,9 @@ export default function NdrView() {
 
 function ConnBadge({ hub }: { hub: any }) {
   if (!hub) return null;
-  return <Badge tone={hub.connected ? "good" : hub.configured ? "warn" : "neutral"} title={hub.detail}>
-    {hub.connected ? <CheckCircle2 className="mr-1 inline size-3" /> : <XCircle className="mr-1 inline size-3" />}{hub.detail}</Badge>;
+  const sample = hub.detail === "Sample data";
+  return <Badge tone={sample ? "violet" : hub.connected ? "good" : hub.configured ? "warn" : "neutral"} title={hub.detail} className="text-[11px] font-semibold">
+    {hub.connected ? <CheckCircle2 className="size-3" /> : <XCircle className="size-3" />}{hub.detail}</Badge>;
 }
 
 /* ---------------- Overview ---------------- */
@@ -111,20 +104,28 @@ function Overview({ s, go }: { s: any; go: (t: string, extra?: Record<string, st
   const sevSeries = ["Critical", "High", "Medium", "Low"].map((k) => ({ key: k, label: k, color: SEV_COLOR[k] }));
   return (
     <div className="space-y-4">
-      <KpiGrid className="grid-cols-[repeat(auto-fill,minmax(168px,1fr))]">
+      <div>
+      <div className="mb-2 text-[11.5px] font-semibold uppercase tracking-wider text-muted">Detections</div>
+      <KpiGrid>
         <Kpi label="Alerts · 24 h" value={sum(a24)} tone={ch(a24) ? "crit" : "neutral"} foot={`${fmtN(ch(a24))} critical / high`} onClick={() => go("alerts", { hours: "24" })} />
         <Kpi label="Alerts · 7 days" value={sum(a7)} tone="info" foot={`${fmtN(s.alerts.open_7d)} still open`} onClick={() => go("alerts", { days: "7" })} />
         <Kpi label="Open incidents" value={s.incidents.open} tone={s.incidents.open_by_severity.Critical ? "crit" : s.incidents.open ? "warn" : "good"}
           foot={`${fmtN(s.incidents.unassigned)} unassigned`} onClick={() => go("incidents", { open: "1" })} />
         <Kpi label="Collectors" value={`${fmtN(col.counts.healthy)} / ${fmtN(col.rows.length)}`} tone={colBad ? "crit" : col.counts.degraded ? "warn" : col.rows.length ? "good" : "neutral"}
           foot={colBad ? `${fmtN(colBad)} down or silent` : col.rows.length ? "all sending data" : "no collector data"} />
+        <Kpi label="Indicators hit" value={s.indicators.touched} tone={s.indicators.touched ? "serious" : "good"} foot={`of ${fmtN(s.indicators.total)} known · ${fmtN(s.indicators.recent)} in 24 h`} onClick={() => go("indicators", { touched: "1" })} />
+      </KpiGrid>
+      </div>
+      <div>
+      <div className="mb-2 text-[11.5px] font-semibold uppercase tracking-wider text-muted">Network vs. inventory and EDR</div>
+      <KpiGrid>
         <Kpi label="NEDR assets" value={g.total} tone="info" foot={`${fmtN(g.seen_recent)} seen in 24 h`} onClick={() => go("assets")} />
         <Kpi label="Not in inventory" value={g.not_in_inventory} tone={g.not_in_inventory ? "warn" : "good"} foot="on the network, in no inventory" onClick={() => go("assets", { gap: "not_in_inventory" })} />
         <Kpi label="No EDR agent" value={g.no_edr} tone={g.no_edr ? "crit" : "good"} foot="seen by NDR, no CrowdStrike agent" onClick={() => go("assets", { gap: "no_edr" })} />
         <Kpi label={`Not seen · ${g.unseen_days} d`} value={g.inventory_not_seen} tone={g.inventory_not_seen ? "warn" : "good"} foot="inventory assets NEDR has not seen" onClick={() => go("assets", { gap: "inventory_not_seen" })} />
-        <Kpi label="Indicators hit" value={s.indicators.touched} tone={s.indicators.touched ? "serious" : "good"} foot={`of ${fmtN(s.indicators.total)} known · ${fmtN(s.indicators.recent)} in 24 h`} onClick={() => go("indicators", { touched: "1" })} />
       </KpiGrid>
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+      </div>
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
         <Card>
           <CardHeader title="Alerts per day" hint="last 14 days, by severity" right={<Button size="sm" variant="ghost" onClick={() => go("alerts")}>All alerts</Button>} />
           <div className="px-3 pb-3">{s.alerts.trend.length ? <DayBars data={s.alerts.trend} series={sevSeries} height={230} /> : <Empty>No alerts in the last 14 days</Empty>}</div>
@@ -136,7 +137,7 @@ function Overview({ s, go }: { s: any; go: (t: string, extra?: Record<string, st
             { key: "inventory_not_seen", label: "Inventory not seen", color: COLORS.s2 }]} /> : <Empty>The trend builds up with each day of pulls</Empty>}</div>
         </Card>
       </div>
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Card>
           <CardHeader title="Open incidents" hint="most severe first" right={<Button size="sm" variant="ghost" onClick={() => go("incidents", { open: "1" })}>All incidents</Button>} />
           <div className="px-1 pb-2"><SimpleTable rows={s.incidents.recent} empty="No open incident" columns={[
@@ -155,7 +156,7 @@ function Overview({ s, go }: { s: any; go: (t: string, extra?: Record<string, st
             { key: "last", label: "Last", render: (r: any) => when(r.last) }]} /></div>
         </Card>
       </div>
-      <div className="grid gap-4 xl:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <Card>
           <CardHeader title="Collector health" hint="down = reported down; silent = no data for 30 min" />
           <div className="px-1 pb-2"><SimpleTable rows={col.rows} empty="No collector data" columns={[
@@ -201,11 +202,11 @@ function Alerts({ state, set, replaceAll }: any) {
       renderExpanded={(r: any) => <div className="px-4 py-3 text-[12.5px] text-fg-2">{r.description || "No description"}<div className="mt-1 text-[11px] text-muted">Alert {r.id.replace(/^seceon:/, "")} · received {fmtDt(r.received_at)}</div></div>}
       filters={<>
         <SearchInput className="w-56" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="Alert, IP, host, tactic" />
-        <Select className="w-36" value={state.severity || ""} onChange={(v) => set({ severity: v })} placeholder="Any severity" options={SEVS} />
-        <Select className="w-36" value={state.open || ""} onChange={(v) => set({ open: v })} placeholder="Open or closed" options={[["1", "Open only"]]} />
-        <Select className="w-36" value={state.hours ? `h${state.hours}` : state.days || ""} onChange={(v) => set(v.startsWith("h") ? { hours: v.slice(1), days: "" } : { days: v, hours: "" })} placeholder="Any time"
+        <FilterSelect single label="Severity" value={state.severity} onChange={(v) => set({ severity: v })} options={SEVS} />
+        <FilterSelect single label="Status" value={state.open} onChange={(v) => set({ open: v })} any="Open + closed" options={[["1", "Open only"]]} />
+        <FilterSelect single label="Time" value={state.hours ? `h${state.hours}` : state.days || ""} onChange={(v) => set(v.startsWith("h") ? { hours: v.slice(1), days: "" } : { days: v, hours: "" })} any="Any time"
           options={[["h24", "Last 24 h"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"]]} />
-        <Select className="w-36" value={state.source || ""} onChange={(v) => set({ source: v })} placeholder="Any source" options={[["api", "API pull"], ["webhook", "Webhook"], ["upload", "Upload"]]} />
+        <FilterSelect single label="Received via" value={state.source} onChange={(v) => set({ source: v })} options={[["api", "API pull"], ["webhook", "Webhook"], ["upload", "Upload"]]} />
       </>} />
   );
 }
@@ -230,10 +231,10 @@ function Incidents({ state, set, replaceAll }: any) {
       renderExpanded={(r: any) => <IncidentDetail id={r.id} />}
       filters={<>
         <SearchInput className="w-56" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="Title, tactic, owner, IP" />
-        <Select className="w-36" value={state.severity || ""} onChange={(v) => set({ severity: v })} placeholder="Any severity" options={SEVS} />
-        <Select className="w-36" value={state.open || ""} onChange={(v) => set({ open: v })} placeholder="Open or closed" options={[["1", "Open only"]]} />
-        <Select className="w-40" value={state.owner || ""} onChange={(v) => set({ owner: v })} placeholder="Any owner" options={[["none", "Unassigned"], ...owners.map((o) => [o, o] as [string, string])]} />
-        <Select className="w-36" value={state.days || ""} onChange={(v) => set({ days: v })} placeholder="Any time" options={[["1", "Updated 24 h"], ["7", "Updated 7 days"], ["30", "Updated 30 days"]]} />
+        <FilterSelect single label="Severity" value={state.severity} onChange={(v) => set({ severity: v })} options={SEVS} />
+        <FilterSelect single label="Status" value={state.open} onChange={(v) => set({ open: v })} any="Open + closed" options={[["1", "Open only"]]} />
+        <FilterSelect single label="Owner" value={state.owner} onChange={(v) => set({ owner: v })} options={[["none", "Unassigned"], ...owners.map((o) => [o, o] as [string, string])]} />
+        <FilterSelect single label="Updated" value={state.days} onChange={(v) => set({ days: v })} any="Any time" options={[["1", "Last 24 h"], ["7", "Last 7 days"], ["30", "Last 30 days"]]} />
       </>} />
   );
 }
@@ -291,7 +292,7 @@ function Assets({ state, set, replaceAll }: any) {
       <div className="flex flex-wrap items-center gap-2">
         {gapChips.map(([k, l, n]) => <Chip key={k} on={gap === k} count={n} onClick={() => replaceAll(k ? { tab: "assets", gap: k } : { tab: "assets" })}>{l}</Chip>)}
       </div>
-      {gap && <div className="text-[12px] text-muted">{{
+      {gap && <div className="text-[12.5px] text-fg-2">{{
         not_in_inventory: "Internal devices NEDR sees on the network that match no inventory row (by IP, else host name) — shadow IT, new builds, rogue devices.",
         no_edr: "Internal devices NEDR sees that have no CrowdStrike agent — in the inventory or not.",
         risky: "Devices NEDR scores at 70 or more.",
@@ -302,10 +303,10 @@ function Assets({ state, set, replaceAll }: any) {
         onReset={() => replaceAll({ tab: "assets", ...(gap ? { gap } : {}) })} onData={setMeta}
         filters={<>
           <SearchInput className="w-56" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder={reg ? "IP, name, LOB" : "IP, host, MAC, OS, vendor"} />
-          {reg ? <Select className="w-36" value={state.unseen_days || ""} onChange={(v) => set({ unseen_days: v })} placeholder={`${g?.unseen_days ?? 7} days`}
+          {reg ? <FilterSelect single label="Not seen for" value={state.unseen_days} onChange={(v) => set({ unseen_days: v })} any={`${g?.unseen_days ?? 7} days`}
             options={[["1", "1 day"], ["3", "3 days"], ["7", "7 days"], ["14", "14 days"], ["30", "30 days"]]} /> : <>
-            <Select className="w-40" value={state.device_type || ""} onChange={(v) => set({ device_type: v })} placeholder="Any device type" options={meta?.device_types || []} />
-            <Select className="w-36" value={state.days || ""} onChange={(v) => set({ days: v })} placeholder="Seen any time" options={[["1", "Seen in 24 h"], ["7", "Seen in 7 days"], ["30", "Seen in 30 days"]]} />
+            <FilterSelect single label="Device type" value={state.device_type} onChange={(v) => set({ device_type: v })} options={meta?.device_types || []} />
+            <FilterSelect single label="Seen" value={state.days} onChange={(v) => set({ days: v })} any="Any time" options={[["1", "In 24 h"], ["7", "In 7 days"], ["30", "In 30 days"]]} />
           </>}
         </>} />
     </div>
@@ -332,9 +333,9 @@ function Indicators({ state, set, replaceAll }: any) {
       onReset={() => replaceAll({ tab: "indicators" })} onData={(d) => setTypes(d.types || [])}
       filters={<>
         <SearchInput className="w-56" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="Indicator, threat, asset IP" />
-        <Select className="w-36" value={state.type || ""} onChange={(v) => set({ type: v })} placeholder="Any type" options={types.map((t) => [t.type, `${t.type} (${fmtN(t.n)})`] as [string, string])} />
-        <Select className="w-48" value={state.touched || ""} onChange={(v) => set({ touched: v })} placeholder="Touched or not" options={[["1", "Touched by an internal asset"]]} />
-        <Select className="w-36" value={state.days || ""} onChange={(v) => set({ days: v })} placeholder="Any time" options={[["1", "Last 24 h"], ["7", "Last 7 days"], ["30", "Last 30 days"]]} />
+        <FilterSelect single label="Type" value={state.type} onChange={(v) => set({ type: v })} options={types.map((t) => [t.type, `${t.type} (${fmtN(t.n)})`] as [string, string])} />
+        <FilterSelect single label="Touched" value={state.touched} onChange={(v) => set({ touched: v })} any="Any" options={[["1", "By an internal asset"]]} />
+        <FilterSelect single label="Seen" value={state.days} onChange={(v) => set({ days: v })} any="Any time" options={[["1", "Last 24 h"], ["7", "Last 7 days"], ["30", "Last 30 days"]]} />
       </>} />
   );
 }
@@ -354,10 +355,10 @@ function Traffic({ state, set, replaceAll }: any) {
   const snaps: string[] = meta?.snapshots || [];
   return (
     <div className="space-y-4">
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Card>
           <CardHeader title="Traffic by direction" hint={meta?.at ? `snapshot ${fmtDt(meta.at)}` : undefined} />
-          <div className="px-4 pb-4"><HBars items={(meta?.by_direction || []).map((r: any) => ({ label: r.direction, n: r.bytes, title: `${r.direction}: ${bytes(r.bytes)} in ${fmtN(r.n)} conversations` }))} color={COLORS.s3} /></div>
+          <div className="px-4 pb-4">{!meta ? <Loading /> : <HBars items={(meta?.by_direction || []).map((r: any) => ({ label: r.direction, n: r.bytes, title: `${r.direction}: ${bytes(r.bytes)} in ${fmtN(r.n)} conversations` }))} color={COLORS.s3} />}</div>
         </Card>
         <Card>
           <CardHeader title="Busiest internal hosts" hint="bytes, outbound + internal" />
@@ -370,8 +371,8 @@ function Traffic({ state, set, replaceAll }: any) {
         onReset={() => replaceAll({ tab: "traffic" })} emptyText="No traffic data — switch on the Top talkers dataset in Settings if Seceon exposes it"
         filters={<>
           <SearchInput className="w-56" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="IP, port, protocol, country" />
-          <Select className="w-36" value={state.direction || ""} onChange={(v) => set({ direction: v })} placeholder="Any direction" options={[["outbound", "Outbound"], ["inbound", "Inbound"], ["internal", "Internal"], ["external", "External"]]} />
-          <Select className="w-48" value={state.at || ""} onChange={(v) => set({ at: v })} placeholder="Latest snapshot" options={snaps.map((t) => [t, fmtDt(t)] as [string, string])} />
+          <FilterSelect single label="Direction" value={state.direction} onChange={(v) => set({ direction: v })} options={[["outbound", "Outbound"], ["inbound", "Inbound"], ["internal", "Internal"], ["external", "External"]]} />
+          <FilterSelect single label="Snapshot" value={state.at} onChange={(v) => set({ at: v })} any="Latest" options={snaps.map((t) => [t, fmtDt(t)] as [string, string])} />
         </>} />
     </div>
   );
@@ -419,10 +420,10 @@ function SettingsTab({ st, sync }: { st: any; sync: (full?: boolean) => void }) 
   );
   const setD = (i: number, patch: Partial<Ds>) => setDs(ds.map((d, j) => (j === i ? { ...d, ...patch } : d)));
   return (
-    <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_400px]">
-      <div className="space-y-4">
+    <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_400px]">
+      <div className="min-w-0 space-y-4">
         <Card className="p-4">
-          <div className="mb-1 flex items-center gap-2 text-[14px] font-semibold"><PlugZap className="size-4 text-accent" /> Seceon API connection
+          <div className="mb-1 flex items-center gap-2 text-[14px] font-semibold"><PlugZap className="size-4 text-accent-fg" /> Seceon API connection
             {a.configured ? <Badge tone="good">configured</Badge> : a.simulated ? <Badge tone="info">sample data</Badge> : <Badge tone="warn">not configured</Badge>}</div>
           <p className="mb-3 text-[12px] text-muted">Nothing is called except this URL (and the OAuth token URL when chosen). Secrets are stored on the console's server and never shown again.</p>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -456,7 +457,7 @@ function SettingsTab({ st, sync }: { st: any; sync: (full?: boolean) => void }) 
           <CardHeader title="Datasets" hint="each can be switched off — the paths are defaults to check against your Seceon API guide" />
           <div className="overflow-x-auto px-4 pb-4">
             <table className="w-full text-[12.5px]">
-              <thead><tr className="text-left text-xs text-fg-2"><th className="py-1.5 pr-2">On</th><th className="pr-2">Dataset</th><th className="pr-2">Endpoint path</th>
+              <thead><tr className="text-left text-xs font-medium text-fg-2"><th className="py-1.5 pr-2">On</th><th className="pr-2">Dataset</th><th className="pr-2">Endpoint path</th>
                 <th className="pr-2">List at (JSON path)</th><th className="pr-2">"Since" parameter</th><th>Extra query</th></tr></thead>
               <tbody>
                 {ds.map((d, i) => (
@@ -477,7 +478,7 @@ function SettingsTab({ st, sync }: { st: any; sync: (full?: boolean) => void }) 
         </Card>
 
         <Card className="p-4">
-          <div className="mb-3 text-[13px] font-semibold">Schedule & paging</div>
+          <div className="mb-3 text-[14px] font-semibold">Schedule &amp; paging</div>
           <div className="grid gap-3 sm:grid-cols-3">
             <Field label="Pull every" hint="0 = manual only"><Select className="max-w-none" value={String(v.minutes)} onChange={(x) => upd({ minutes: x })}
               options={[["0", "Manual only"], ["5", "5 minutes"], ["15", "15 minutes"], ["30", "30 minutes"], ["60", "1 hour"], ["180", "3 hours"], ["1440", "1 day"]]} /></Field>
@@ -517,7 +518,7 @@ function SettingsTab({ st, sync }: { st: any; sync: (full?: boolean) => void }) 
           </Card>
         )}
       </div>
-      <div className="space-y-4">
+      <div className="min-w-0 space-y-4">
         {st?.steps?.length ? <SyncProgress status={st} /> : null}
         <Card>
           <CardHeader title="Pull log" hint={st?.next ? `next ${fmtRel(st.next)}` : st?.minutes === 0 ? "manual only" : undefined} />
@@ -545,7 +546,7 @@ function WebhookCard() {
   const copy = (t: string) => { navigator.clipboard?.writeText(t).then(() => toast.success("Copied")); };
   return (
     <Card className="p-4 text-[12.5px]">
-      <div className="mb-1 flex items-center gap-2 text-[13px] font-semibold"><KeyRound className="size-4 text-accent" /> Webhook (push)
+      <div className="mb-1 flex items-center gap-2 text-[13px] font-semibold"><KeyRound className="size-4 text-accent-fg" /> Webhook (push)
         {cfg.token_set ? <Badge tone="good">token set</Badge> : <Badge>off</Badge>}</div>
       <p className="mb-3 text-fg-2">Seceon can also push alerts as they fire. Pushed and pulled copies of an alert are kept once (same alert ID).
         {cfg.api?.last_webhook ? ` Last pushed alert ${fmtRel(cfg.api.last_webhook)}.` : ""} {fmtN(cfg.via_webhook)} of {fmtN(cfg.alerts)} stored alerts came by webhook.</p>

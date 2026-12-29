@@ -71,19 +71,19 @@ export default function Lobs() {
     <div>
       <PageHeader
         title="LOB inventory"
-        sub="Each line of business (and its MSPs) uploads an asset inventory. Every upload is an immutable version; the current version is matched to Falcon to measure real EDR coverage."
+        sub="Each line of business and its MSPs upload an inventory; the current version is matched to CrowdStrike, NIAM and scans."
         actions={<>
           <Link href="/coverage/"><Button>Coverage gaps</Button></Link>
           <Button variant="primary" onClick={() => setCreating(true)}><Plus /> New LOB</Button>
         </>}
       />
       {rows.length > 0 && (
-        <KpiGrid className="mb-5 grid-cols-[repeat(auto-fill,minmax(160px,1fr))]">
-          <Kpi label="LOBs" value={rows.length} foot={`${fmtN(meta?.msps.length || 0)} MSPs`} />
-          <Kpi label="Inventory nodes" value={t.nodes} tone="info" href="/inventory/" />
+        <KpiGrid className="mb-4">
+          <Kpi label="LOBs" value={rows.length} tone="info" foot={`${fmtN(meta?.msps.length || 0)} MSPs`} />
+          <Kpi label="Inventory nodes" value={t.nodes} tone="info" foot={`${fmtN(t.live_nodes)} live`} href="/inventory/" />
           <Kpi label="EDR coverage" value={t.applicable ? `${pct(t.installed, t.applicable)}%` : "–"} tone="good" foot={`${fmtN(t.installed)} of ${fmtN(t.applicable)} EDR applicable`} href="/inventory/?gap=edr" />
-          <Kpi label="NIAM coverage" value={t.nodes ? `${pct(t.in_niam, t.nodes)}%` : "–"} tone="info" foot={`${fmtN(t.in_niam)} of ${fmtN(t.nodes)} nodes NIAM integrated`} href="/inventory/?gap=niam" />
-          <Kpi label="Scan coverage" value={t.live_nodes ? `${pct(t.scanned_live, t.live_nodes)}%` : "–"} tone="violet" foot={`${fmtN(t.scanned_live)} of ${fmtN(t.live_nodes)} live nodes scanned`} href="/inventory/?gap=scan" />
+          <Kpi label="NIAM coverage" value={t.nodes ? `${pct(t.in_niam, t.nodes)}%` : "–"} tone="violet" foot={`${fmtN(t.in_niam)} of ${fmtN(t.nodes)} nodes NIAM integrated`} href="/inventory/?gap=niam" />
+          <Kpi label="Scan coverage" value={t.live_nodes ? `${pct(t.scanned_live, t.live_nodes)}%` : "–"} tone="info" foot={`${fmtN(t.scanned_live)} of ${fmtN(t.live_nodes)} live nodes scanned`} href="/inventory/?gap=scan" />
           <Kpi label="Open crit + high" value={vulnTot} tone="crit" foot="vulnerabilities" href="/vulnerabilities/" />
         </KpiGrid>
       )}
@@ -99,7 +99,7 @@ export default function Lobs() {
         {rows.map((l: any) => {
           const msps = (meta?.msps || []).filter((m) => m.lob_id === l.id);
           return (
-            <Card key={l.id} className="cursor-pointer p-4 transition-all hover:-translate-y-px hover:border-accent" onClick={() => router.push(`/lob/?id=${l.id}`)}>
+            <Card key={l.id} className="flex cursor-pointer flex-col p-4 transition-all hover:-translate-y-px hover:border-accent hover:shadow-pop" onClick={() => router.push(`/lob/?id=${l.id}`)}>
               <div className="flex items-start gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[16px] font-semibold">{l.name}</div>
@@ -117,13 +117,13 @@ export default function Lobs() {
                 <Metric label="Scan coverage" pctv={l.scan_coverage} sub={`${fmtN(l.scanned_live)} of ${fmtN(l.live_nodes)} live nodes scanned`}
                   parts={[{ label: "Scanned", n: l.scanned_live, color: "var(--s1)" }, { label: "Never scanned", n: l.never_scanned, color: "var(--border-strong)" }]} />
               </div>
-              <div className="mt-4 grid grid-cols-4 gap-2 text-center">
+              <div className="mb-4 mt-4 grid grid-cols-4 gap-2 text-center">
                 <Cell label="Nodes" value={fmtN(l.nodes)} />
                 <Cell label="Critical" value={fmtN(vByLob[l.id]?.crit || 0)} tone={vByLob[l.id]?.crit ? "crit" : undefined} />
                 <Cell label="High" value={fmtN(vByLob[l.id]?.high || 0)} tone={vByLob[l.id]?.high ? "serious" : undefined} />
                 <Cell label="Not in inventory" value={fmtN(l.unlisted)} tone={l.unlisted ? "violet" : undefined} />
               </div>
-              <div className="mt-4 flex items-center gap-2 border-t border-border pt-3 text-xs text-muted">
+              <div className="mt-auto flex items-center gap-2 border-t border-border pt-3 text-xs text-muted">
                 {l.uploaded_at ? `Updated ${fmtRel(l.uploaded_at)}` : "Never uploaded"}
                 <Button size="sm" className="ml-auto" onClick={(e) => { e.stopPropagation(); setUploadFor(l); }}><Upload /> Upload</Button>
               </div>

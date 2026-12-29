@@ -8,7 +8,7 @@ import { api } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
 import { fmtN, fmtRel } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Callout, Card, CardHeader, FilterSelect, Input, Kpi, KpiGrid, Loading, Modal, PageHeader, SearchInput, Spinner, Tabs } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, FilterSelect, Input, Kpi, KpiGrid, Loading, Modal, PageHeader, SearchInput, Spinner, Tabs } from "@/components/ui";
 import { DataTable, SimpleTable, type Column } from "@/components/data-table";
 import { EdrBadge, Mono } from "@/components/badges";
 import { CveChips, PortChips } from "./passive-scan";
@@ -33,7 +33,6 @@ export default function Surface() {
   const [cfg, setCfg] = React.useState(false);
   const [how, setHow] = React.useState(false);
   const [sel, setSel] = React.useState<Set<string>>(new Set());
-  const [total, setTotal] = React.useState(0);
   const bits = state.bits || "24";
   const { data, error, refetch } = useQuery({ queryKey: ["surface", bits], queryFn: () => api<any>("/api/surface", { params: { bits } }),
     refetchInterval: (q) => ((q.state.data as any)?.job?.running ? 1500 : false) });
@@ -53,12 +52,12 @@ export default function Surface() {
   };
   const ipCols: Column[] = [
     { key: "ip", label: "Public IP", render: (r) => <span className="flex items-center gap-1.5"><Link className="font-mono text-[12.5px] text-accent-fg hover:underline" href={`/ip-search/?q=${encodeURIComponent(r.asset_ip || r.ip)}`}>{r.ip}</Link>
-      <a className="text-[10.5px] text-muted hover:text-accent-fg" href={LINK(r.ip)} target="_blank" rel="noopener noreferrer" title="Open in Shodan">Shodan↗</a></span> },
+      <a className="whitespace-nowrap text-[10.5px] text-muted hover:text-accent-fg" href={LINK(r.ip)} target="_blank" rel="noopener noreferrer" title="Open in Shodan">Shodan↗</a></span> },
     { key: "name", label: "Asset", render: (r) => <span>{r.name || <span className="text-muted">unknown</span>}{r.asset_ip && <span className="block font-mono text-[11px] text-muted">behind NAT: {r.asset_ip}</span>}</span> },
     { key: "lobs", label: "LOB", render: (r) => r.lobs || <span className="text-muted">–</span> },
     { key: "sources", label: "Known from", render: (r) => <span className="flex flex-wrap gap-1">{r.sources.map((x: string) => <Badge key={x} tone="neutral" title={SOURCE_HELP[x]}>{x}</Badge>)}</span> },
     { key: "prefix", label: "Advertised prefix", render: (r) => r.prefix ? <span><Mono>{r.prefix}</Mono>{r.asn && <span className="block text-[11px] text-muted">AS{r.asn} {r.holder}</span>}</span> : <span className="text-muted">–</span> },
-    { key: "ports", label: "Open ports", wrap: true, render: (r) => r.scanned ? <PortChips ports={r.ports} /> : <span className="text-muted">not scanned</span> },
+    { key: "ports", label: "Open ports", wrap: true, render: (r) => r.scanned ? <PortChips ports={r.ports} /> : <span className="whitespace-nowrap text-muted">not scanned</span> },
     { key: "vulns", label: "CVEs", wrap: true, render: (r) => r.scanned ? <CveChips vulns={r.vulns} /> : <span className="text-muted">–</span> },
     { key: "whois", label: "WHOIS", wrap: true, render: (r) => <WhoisCell r={r} /> },
     { key: "cls", label: "Class", render: (r) => <ClassBadge c={r.cls} /> },
@@ -84,13 +83,13 @@ export default function Surface() {
   return (
     <div>
       <PageHeader title="Attack surface"
-        sub="Every public IP the console knows (inventory, communication matrix, CrowdStrike, VA scans, passive scans and your own ranges), grouped by /24 and by the BGP prefix that advertises it, with what the internet sees on each."
+        sub={<span title="Every public IP the console knows (inventory, communication matrix, CrowdStrike, VA scans, passive scans and your own ranges), grouped by /24 and by the BGP prefix that advertises it, with what the internet sees on each.">
+          Every public IP you own, by /24 and BGP prefix, with what the internet sees{data.demo ? <> · <span className="text-violet-fg">sample data</span></> : null}</span>}
         actions={<>
           <Button onClick={() => setCfg(true)}><Settings2 /> Your ranges & ASNs</Button>
           <Button onClick={() => run("/api/surface/enrich", { only_new: true }, "Looking up prefixes and GreyNoise")} disabled={job.running}><Globe2 /> Look up prefixes & WHOIS</Button>
           <Button variant="primary" onClick={() => run("/api/surface/scan", { scope: "known" }, "Internet DB scan started")} disabled={pjob?.running}><Radar /> Scan all public IPs</Button>
         </>} />
-      {data.demo && <Callout tone="info" className="mb-4">Sample data mode: InternetDB, RIPEstat and GreyNoise answers are simulated.</Callout>}
       {(job.running || pjob?.running) && (
         <Card className="mb-4 flex items-center gap-3 p-3 text-[12.5px]">
           <Spinner className="size-4" />
@@ -98,18 +97,20 @@ export default function Surface() {
           <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-3"><div className="h-full bg-accent transition-all" style={{ width: `${(100 * (pjob?.running ? pjob.done / Math.max(1, pjob.total) : job.done / Math.max(1, job.total)))}%` }} /></div>
         </Card>
       )}
-      <KpiGrid className="mb-3 grid-cols-[repeat(auto-fill,minmax(160px,1fr))]">
+      <KpiGrid className="mb-4">
         <Kpi label="Public IPs known" value={s.ips} tone="info" foot={`${fmtN(s.subnets)} /24 subnets · ${fmtN(s.prefixes)} advertised prefixes`} active={!state.show} onClick={() => replaceAll({ tab: "ips" })} />
         <Kpi label="Not scanned yet" value={s.ips - s.scanned} tone="warn" foot="no Internet DB lookup" active={state.show === "unscanned"} onClick={() => replaceAll({ tab: "ips", show: "unscanned" })} />
         <Kpi label="Open ports seen" value={s.with_ports} tone="crit" foot="by the internet (InternetDB)" active={state.show === "ports"} onClick={() => replaceAll({ tab: "ips", show: "ports" })} />
-        <Kpi label="With known CVEs" value={s.with_cves} tone="serious" active={state.show === "cves"} onClick={() => replaceAll({ tab: "ips", show: "cves" })} />
-        <Kpi label="Seen scanning the internet" value={s.noisy} tone="crit" foot="GreyNoise" active={state.show === "noisy"} onClick={() => replaceAll({ tab: "ips", show: "noisy" })} />
+        <Kpi label="With known CVEs" value={s.with_cves} tone="serious" foot="reported by InternetDB" active={state.show === "cves"} onClick={() => replaceAll({ tab: "ips", show: "cves" })} />
+        <Kpi label="Seen scanning" value={s.noisy} tone="crit" foot="the internet (GreyNoise)" active={state.show === "noisy"} onClick={() => replaceAll({ tab: "ips", show: "noisy" })} />
         <Kpi label="Enterprise" value={s.enterprise} tone="good" foot={`${fmtN(s.non_enterprise)} non-enterprise · ${fmtN(s.ips - s.enterprise - s.non_enterprise)} unmarked`} active={state.cls === "enterprise"} onClick={() => replaceAll({ tab: "ips", cls: "enterprise" })} />
         <Kpi label="Advertised, unknown" value={s.adv_unknown} tone="violet" foot={`of ${fmtN(s.adv_prefixes)} prefixes your ASNs announce`} active={tab === "advertised"} onClick={() => replaceAll({ tab: "advertised" })} />
       </KpiGrid>
       <Card className="mb-4">
         <button className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-[12.5px] font-medium" onClick={() => setHow(!how)}>
-          <Info className="size-4 text-accent-fg" /> How the surface is built and scanned <span className="ml-auto text-muted">{how ? "hide" : "show"}</span></button>
+          <Info className="size-4 text-accent-fg" /> How the surface is built and scanned
+          {data.demo && <span className="text-[11.5px] font-normal text-muted">· sample data mode: InternetDB, RIPEstat and GreyNoise answers are simulated</span>}
+          <span className="ml-auto text-muted">{how ? "hide" : "show"}</span></button>
         {how && (
           <div className="grid gap-4 border-t border-border px-4 py-3 text-[12.5px] text-fg-2 md:grid-cols-3">
             <div><b className="text-fg">Known public IPs</b> come from inventory (own IP or Public / NAT IP column), the communication matrix (NAT, pool, register, public destinations),
@@ -130,7 +131,6 @@ export default function Surface() {
         <ClassifyBar universe="surface" selected={sel} onDone={() => setSel(new Set())} />
         <DataTable endpoint="/api/surface/ips" exportPath="/api/surface/ips/export" state={state} setState={set} omit={["tab"]} noun="public IPs" storageKey="surface"
           rowKey={(r: any) => r.ip} onReset={() => replaceAll({ tab })} sortable={false} columns={ipCols} selected={sel} onSelectedChange={setSel}
-          onData={(d: any) => setTotal(d.total)}
           filters={<>
             <SearchInput className="w-72" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="IP, asset, LOB, holder, CVE…" />
             <FilterSelect single label="Show" value={state.show} onChange={(v) => set({ show: v })} any="All"
@@ -148,9 +148,10 @@ export default function Surface() {
           <span className="text-muted">Registered block = the WHOIS record that holds the subnet (looked up with “Look up prefixes & WHOIS”); WHOIS of its IPs = what its known IPs are registered as.</span>
         </div>
         <SimpleTable rows={data.subnets} maxHeight="65vh" columns={groupCols(`/${data.bits} subnet`, (k) => replaceAll({ tab: "ips", subnet: k }), true)} /></Card>}
-      {tab === "prefixes" && <Card>{!s.looked_up ? <div className="p-6 text-[13px] text-muted">Prefixes are not looked up yet: use <b>Look up prefixes</b>.</div>
+      {tab === "prefixes" && <Card>{!s.looked_up ? <EmptyState icon={Globe2} text="Prefixes are not looked up yet."
+          action={<Button size="sm" variant="primary" disabled={job.running} onClick={() => run("/api/surface/enrich", { only_new: true }, "Looking up prefixes and GreyNoise")}><Globe2 /> Look up prefixes &amp; WHOIS</Button>} />
         : <SimpleTable rows={data.prefixes} maxHeight="65vh" columns={groupCols("Advertised prefix", (k) => replaceAll({ tab: "ips", prefix: k }), true)} />}</Card>}
-      {tab === "asns" && <Card><SimpleTable rows={data.asns} empty="Look up prefixes first" columns={[
+      {tab === "asns" && <Card><SimpleTable rows={data.asns} empty="No ASN yet: use Look up prefixes & WHOIS first" columns={[
         { key: "asn", label: "ASN", render: (a: any) => <button className="font-mono text-accent-fg hover:underline" onClick={() => replaceAll({ tab: "ips", asn: a.asn })}>AS{a.asn}</button> },
         { key: "holder", label: "Holder" }, { key: "ips", label: "Known public IPs", num: true },
         { key: "ours", label: "Yours?", render: (a: any) => a.ours ? <Badge tone="good">yours</Badge> : <span className="text-muted">mark under Your ranges & ASNs</span> },
@@ -158,8 +159,9 @@ export default function Surface() {
       {tab === "advertised" && (
         <Card>
           <CardHeader title="Prefixes your ASNs announce"
-            hint={data.our_asns.length ? `ASNs: ${data.our_asns.map((a: string) => `AS${a}`).join(", ")} · fetched from RIPEstat automatically when you add an ASN, refreshed weekly` : "mark your ASNs first"}
-            right={<Button size="sm" variant="ghost" disabled={!data.our_asns.length || job.running} onClick={() => run("/api/surface/advertised", {}, "Refreshing advertised prefixes")}>Refresh now</Button>} />
+            hint={data.our_asns.length ? `ASNs: ${data.our_asns.map((a: string) => `AS${a}`).join(", ")} · fetched from RIPEstat when you add an ASN, refreshed weekly` : "mark your ASNs first"}
+            right={data.our_asns.length ? <Button size="sm" variant="ghost" disabled={job.running} onClick={() => run("/api/surface/advertised", {}, "Refreshing advertised prefixes")}>Refresh now</Button>
+              : <Button size="sm" onClick={() => setCfg(true)}><Settings2 /> Your ranges &amp; ASNs</Button>} />
           <SimpleTable rows={data.advertised} maxHeight="60vh" empty={data.our_asns.length ? "Not fetched yet: Refresh from RIPEstat" : "Mark the ASNs that are yours (Your ranges & ASNs)"} columns={[
             { key: "prefix", label: "Prefix", render: (a: any) => <Mono>{a.prefix}</Mono> }, { key: "asn", label: "ASN", render: (a: any) => `AS${a.asn}` },
             { key: "whois_name", label: "WHOIS", wrap: true, render: (a: any) => a.whois_name ? <span className="flex max-w-[260px] flex-col"><b className="text-[12px]">{a.whois_name}</b>
@@ -173,6 +175,15 @@ export default function Surface() {
         </Card>
       )}
       {cfg && <SurfaceSettings data={data} onClose={(fetching?: boolean) => { setCfg(false); refetch(); if (fetching) replaceAll({ tab: "advertised" }); }} />}
+    </div>
+  );
+}
+
+function EmptyState({ icon: Icon, text, action }: { icon: React.ElementType; text: React.ReactNode; action?: React.ReactNode }) {
+  return (
+    <div className="flex flex-col items-center gap-2 px-6 py-10 text-center text-[13px] text-fg-2">
+      <span className="grid size-10 place-items-center rounded-xl bg-surface-3 text-muted"><Icon className="size-5" /></span>
+      {text}{action && <div className="mt-1">{action}</div>}
     </div>
   );
 }
@@ -202,7 +213,7 @@ function SurfaceSettings({ data, onClose }: { data: any; onClose: (fetching?: bo
         </label>
         <label className="block">
           <div className="mb-1 font-medium">Your public ranges (one per line, optional “# note”)</div>
-          <textarea className="h-36 w-full rounded-lg border border-border-strong bg-surface p-2 font-mono text-[12.5px]" value={ranges} onChange={(e) => setRanges(e.target.value)}
+          <textarea className="h-36 w-full rounded-lg border border-border-strong bg-surface p-2 font-mono text-[12.5px] text-fg placeholder:text-muted focus:outline-2 focus:outline-accent" value={ranges} onChange={(e) => setRanges(e.target.value)}
             placeholder={"203.0.113.0/26 # DC-1 internet edge\n198.51.100.10-20"} />
           <div className="mt-1 text-[11.5px] text-muted">Each address in a range of up to 256 IPs becomes a known public IP (bigger ranges: scan them as a prefix).</div>
         </label>

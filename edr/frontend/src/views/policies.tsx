@@ -20,17 +20,17 @@ export default function Policies() {
   const off = rows.filter((r) => r.agents && (!r.enabled || r.settings_on === 0));
   return (
     <div>
-      <PageHeader title="Prevention policies" sub="The prevention policies in your CrowdStrike console (fetched on each sync), what each one turns on, and how many agents run it. Click a policy for its settings; click a number to list the agents." />
+      <PageHeader title="Prevention policies" sub="Prevention policies from the CrowdStrike console: what each turns on and how many agents run it. Click a policy for its settings." />
       {!rows.length && <Callout tone="warn" className="mb-4">No prevention policies fetched yet. The API client needs the <b>Prevention policies: Read</b> scope; they arrive with the next sync.</Callout>}
-      <KpiGrid className="mb-4 grid-cols-[repeat(auto-fill,minmax(180px,1fr))]">
+      <KpiGrid className="mb-4">
         <Kpi label="Policies" value={rows.length} tone="info" foot={`${fmtN(rows.filter((r) => r.enabled).length)} enabled`} />
-        <Kpi label="Agents on a policy" value={agents} tone="good" />
-        <Kpi label="Policy not applied yet" value={pending} tone="warn" foot="assigned, waiting for the agent" href="/assets/?prevention_applied=0" />
-        <Kpi label="Agents with no policy" value={data.no_policy} tone="crit" href="/assets/?prevention_policy=none" />
-        <Kpi label="Detection-only / disabled" value={off.reduce((a, r) => a + r.agents, 0)} tone="serious" foot={`${off.length} policies with prevention off`} />
+        <Kpi label="Agents on a policy" value={agents} tone="good" foot={`${fmtN(rows.reduce((a, r) => a + (r.online || 0), 0))} online`} />
+        <Kpi label="Policy not applied yet" value={pending} tone={pending ? "warn" : "good"} foot="assigned, waiting for the agent" href="/assets/?prevention_applied=0" />
+        <Kpi label="Agents with no policy" value={data.no_policy} tone={data.no_policy ? "crit" : "good"} foot={data.no_policy ? "not protected by any policy" : "every agent has a policy"} href="/assets/?prevention_policy=none" />
+        <Kpi label="Detection-only / disabled" value={off.reduce((a, r) => a + r.agents, 0)} tone="serious" foot={off.length ? `${off.length} ${off.length === 1 ? "policy" : "policies"} with prevention off` : "every policy prevents"} />
       </KpiGrid>
       <Card>
-        <CardHeader title="Policies" hint={data.fetched_at ? `last changed ${fmtDt(data.fetched_at)}` : undefined} />
+        <CardHeader title="Policies" hint={data.fetched_at ? `last changed ${fmtDt(data.fetched_at)} · click a number to list the agents` : "click a number to list the agents"} />
         <SimpleTable rows={rows} maxHeight="65vh" empty="No policies" onRowClick={(r: any) => replaceAll({ id: r.id })} columns={[
           { key: "name", label: "Policy", render: (r: any) => <span className="flex flex-col"><b>{r.name}</b>{r.description && <span className="text-[11.5px] text-muted">{r.description}</span>}</span> },
           { key: "platform", label: "Platform" },
@@ -38,11 +38,11 @@ export default function Policies() {
           { key: "settings", label: "Settings on", render: (r: any) => r.settings_total ? (
             <span className="flex items-center gap-2"><span className="h-1.5 w-20 overflow-hidden rounded-full bg-surface-3">
               <span className={cn("block h-full", r.settings_on / r.settings_total >= 0.8 ? "bg-good" : r.settings_on / r.settings_total >= 0.4 ? "bg-warn" : "bg-crit")} style={{ width: `${(100 * r.settings_on) / r.settings_total}%` }} /></span>
-              <span className="text-[12px]">{r.settings_on} / {r.settings_total}</span></span>) : <span className="text-muted">–</span> },
+              <span className="tabular text-[12px]">{r.settings_on} / {r.settings_total}</span></span>) : <span className="text-muted">–</span> },
           { key: "agents", label: "Agents", num: true, render: (r: any) => <Link onClick={(e) => e.stopPropagation()} className="font-semibold text-accent-fg hover:underline" href={`/assets/?prevention_policy=${encodeURIComponent(r.id)}`}>{fmtN(r.agents)}</Link> },
           { key: "online", label: "Online", num: true },
           { key: "pending", label: "Not applied yet", num: true, render: (r: any) => r.pending ? <Link onClick={(e) => e.stopPropagation()} className="text-warn-fg hover:underline" href={`/assets/?prevention_policy=${encodeURIComponent(r.id)}&prevention_applied=0`}>{fmtN(r.pending)}</Link> : "0" },
-          { key: "groups", label: "Host groups", wrap: true, render: (r: any) => <span className="text-[12px] text-fg-2">{r.groups || "–"}</span> },
+          { key: "groups", label: "Host groups", render: (r: any) => <span className="block max-w-[320px] truncate text-[12px] text-fg-2" title={r.groups}>{r.groups || "–"}</span> },
         ]} />
       </Card>
       <PolicySheet id={state.id || null} onClose={() => replaceAll({})} />

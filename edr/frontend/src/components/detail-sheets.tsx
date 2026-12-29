@@ -12,6 +12,8 @@ import { ExplainButton } from "./ai/brief";
 const SEV_TONE: Record<string, any> = { critical: "crit", high: "serious", medium: "warn", low: "info", informational: "neutral" };
 const sevTone = (s?: string) => SEV_TONE[(s || "").toLowerCase()] || "neutral";
 const isUrl = (v: any) => typeof v === "string" && /^https?:\/\//.test(v.split(" ")[0]);
+/** raw ISO timestamps from the API ("2026-11-06T01:23:34Z") read as local date + time */
+const isIso = (v: any) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/.test(v);
 
 /** Label / value grid; long values wrap, links open in a new tab. */
 export function KV({ data, cols = 1 }: { data: Record<string, any>; cols?: 1 | 2 }) {
@@ -24,7 +26,8 @@ export function KV({ data, cols = 1 }: { data: Record<string, any>; cols?: 1 | 2
           <dt className="text-muted">{k}</dt>
           <dd className="min-w-0 break-words">
             {isUrl(v) ? <a className="inline-flex items-center gap-1 text-accent-fg hover:underline" href={String(v).split(" ")[0]} target="_blank" rel="noopener noreferrer">{String(v)} <ExternalLink className="size-3" /></a>
-              : /command line|sha256|md5|path|vector/i.test(k) ? <code className="break-all font-mono text-[11.5px]">{String(v)}</code> : String(v)}
+              : /command line|sha256|md5|path|vector/i.test(k) ? <code className="break-all font-mono text-[11.5px]">{String(v)}</code>
+              : isIso(v) ? <span title={String(v)}>{fmtDt(String(v))} <span className="text-[11.5px] text-muted">{fmtRel(String(v))}</span></span> : String(v)}
           </dd>
         </React.Fragment>
       ))}

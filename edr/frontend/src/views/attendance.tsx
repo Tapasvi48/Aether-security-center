@@ -2,12 +2,12 @@
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { CalendarClock, CalendarX, Coffee, Download, GraduationCap, Link2, LogOut, Pencil, Plane, Siren, Users, UserCheck, Video } from "lucide-react";
+import { CalendarClock, CalendarX, Coffee, Download, GraduationCap, Link2, LogOut, Pencil, Plane, Siren, UserCheck, Users, Video } from "lucide-react";
 import { api, downloadExcel } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
 import { fmtDt, fmtN, today as todayStr } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Callout, Card, CardHeader, Field, FilterSelect, Input, Kpi, KpiGrid, Loading, Modal, PageHeader, Segmented, Select, Tabs } from "@/components/ui";
+import { Badge, Button, Callout, Card, CardHeader, Field, FilterSelect, Input, Kpi, KpiGrid, Loading, Modal, PageHeader, Segmented, Select, Tabs, useConfirm } from "@/components/ui";
 import { DateRange } from "@/components/date-range";
 import { SimpleTable } from "@/components/data-table";
 
@@ -49,15 +49,14 @@ export default function Attendance() {
         </>} />
       {data.read_only && <Callout tone="info" className="mb-4">Read-only copy: statuses are set on the main console.</Callout>}
       <MyStatus data={data} M={M} meta={meta} />
-      <KpiGrid className="mb-4 grid-cols-[repeat(auto-fill,minmax(150px,1fr))]">
-        <Kpi label="Active now" value={c.available} tone="good" icon={<UserCheck className="size-3.5" />} foot={`${fmtN(c.allocatable)} can take work`} />
+      <KpiGrid className="mb-4">
+        <Kpi label="Active now" value={c.available} tone="good" icon={<UserCheck className="size-3.5" />} foot={`${fmtN(c.allocatable)} can take work · ${fmtN(c.total)} on roster`} />
         <Kpi label="Busy (incident)" value={c.busy} tone="serious" icon={<Siren className="size-3.5" />} />
         <Kpi label="On break" value={c.break} tone="warn" icon={<Coffee className="size-3.5" />} foot={c.overdue ? `${c.overdue} overdue` : undefined} />
         <Kpi label="In meeting" value={c.meeting} tone="info" icon={<Video className="size-3.5" />} />
         <Kpi label="Training" value={c.training} tone="violet" icon={<GraduationCap className="size-3.5" />} />
         <Kpi label="On leave" value={c.leave} icon={<Plane className="size-3.5" />} />
         <Kpi label="Off shift" value={c.offline} icon={<LogOut className="size-3.5" />} />
-        <Kpi label="Analysts" value={c.total} icon={<Users className="size-3.5" />} foot="active on the roster" />
       </KpiGrid>
       <Board data={data} M={M} meta={meta} />
       <div className="mt-5">
@@ -193,7 +192,7 @@ function Board({ data, M, meta }: { data: any; M: Record<string, Meta>; meta: Me
   const rows = data.analysts.filter((a: any) => a.active);
   return (
     <Card>
-      <CardHeader title="Live board" hint={`${data.day} · bars show today's statuses`} />
+      <CardHeader title={<span className="flex items-center gap-2"><Users className="size-4 text-muted" /> Live board</span>} hint={`${data.day} · ${fmtN(rows.length)} analysts · bars show today's statuses`} />
       {!rows.length ? <div className="px-4 pb-4 text-[12.5px] text-muted">No analysts on the roster yet — add your SOC team under Splunk → SOC operations.</div> : (
         <div className="grid gap-3 px-4 pb-4 [grid-template-columns:repeat(auto-fill,minmax(260px,1fr))]">
           {rows.map((a: any) => {
@@ -208,7 +207,7 @@ function Board({ data, M, meta }: { data: any; M: Record<string, Meta>; meta: Me
                     <div className="truncate text-[11.5px] text-muted">{a.shift || "no shift set"}{a.login ? ` · ${a.login}` : ""}</div>
                   </div>
                   {admin && !data.read_only && (
-                    <Select className="h-7 w-[112px] text-xs" value={a.status} onChange={(v) => setFor(a.id, v)} options={meta.map((x) => [x.key, x.label] as [string, string])} />
+                    <Select className="h-7 w-[124px] shrink-0 px-2 text-xs" value={a.status} onChange={(v) => setFor(a.id, v)} options={meta.map((x) => [x.key, x.label] as [string, string])} />
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -224,10 +223,13 @@ function Board({ data, M, meta }: { data: any; M: Record<string, Meta>; meta: Me
                   <span className="tabular font-medium">{fmtN(a.open_load)} / {fmtN(a.max_load)}</span>
                 </div>
                 <DayBar segs={a.today} start={data.day_start} end={data.day_end} M={M} />
-                <div className="flex items-center gap-1.5 text-[11px]">
-                  {a.allocatable ? <span className="text-good-fg">Can take new detections</span> : <span className="text-muted" title="Why SOAR / manual allocation skips this analyst">Skipped: {a.reason}</span>}
-                  {a.leave?.length > 0 && !a.leave[0].current && a.status !== "leave" && <span className="ml-auto text-muted" title={a.leave[0].note}>Leave {a.leave[0].from_date}</span>}
-                  {admin && !data.read_only && <button className="ml-auto rounded p-0.5 text-muted hover:bg-surface-2 hover:text-fg" title="Link to a sign-in" onClick={() => setEdit(a)}><Link2 className="size-3.5" /></button>}
+                <div className="mt-auto flex items-center gap-1.5 border-t border-border pt-2 text-[11px]">
+                  {a.allocatable ? <span className="text-good-fg">Can take new detections</span>
+                    : <span className="min-w-0 truncate text-muted" title={`Why SOAR / manual allocation skips this analyst: ${a.reason}`}>Skipped: {a.reason}</span>}
+                  <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                    {a.leave?.length > 0 && !a.leave[0].current && a.status !== "leave" && <Badge tone="outline" title={a.leave[0].note}>Leave {a.leave[0].from_date}</Badge>}
+                    {admin && !data.read_only && <button className="rounded p-0.5 text-muted hover:bg-surface-2 hover:text-fg" title="Link to a sign-in" aria-label={`Link ${a.name} to a sign-in`} onClick={() => setEdit(a)}><Link2 className="size-3.5" /></button>}
+                  </span>
                 </div>
               </div>
             );
@@ -381,10 +383,11 @@ function Summary({ board, state, set }: { board: any; state: any; set: any }) {
 /* ------------------------------------------------------------------ Planned leave */
 function LeaveList({ board }: { board: any }) {
   const inval = useInval();
+  const confirm = useConfirm();
   const { data, error, refetch } = useQuery({ queryKey: ["attendance-leave"], queryFn: () => api<any>("/api/attendance/leave") });
   const me = board.me;
   const cancel = async (r: any) => {
-    if (!confirm(`Cancel ${r.analyst}'s leave ${r.from_date} → ${r.to_date}?`)) return;
+    if (!(await confirm({ title: "Cancel leave?", body: `${r.analyst}'s leave ${r.from_date} → ${r.to_date} will be removed from the board.`, ok: "Cancel leave", danger: true }))) return;
     try {
       if (me.can_admin) await api(`/api/attendance/leave/${r.id}`, { method: "DELETE" });
       else await api("/api/attendance/me", { method: "POST", body: { cancel_leave: r.id } });

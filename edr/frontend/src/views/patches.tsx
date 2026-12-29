@@ -21,11 +21,11 @@ export default function Patches() {
     { key: "name", label: "Host", render: (r) => <Link className="font-medium hover:underline" href={`/ip-search/?q=${encodeURIComponent(r.ip || r.name)}`}>{r.name}</Link> },
     { key: "ip", label: "IP", sort: false, render: (r) => <Mono>{r.ip}</Mono> },
     { key: "lob", label: "LOB", sort: false },
-    { key: "os", label: "OS", sort: false },
-    { key: "packages", label: "Packages", render: (r) => fmtN(r.packages ?? 0) },
-    { key: "upgradable", label: "Upgradable", render: (r) => r.upgradable ? <b className="text-warn-fg">{fmtN(r.upgradable)}</b> : <span className="text-muted">0</span> },
-    { key: "errata_security", label: "Security errata", render: (r) => fmtN(r.errata_security ?? 0) },
-    { key: "installable_security", label: "Fix available now", render: (r) => r.installable_security ? <Badge tone="crit">{fmtN(r.installable_security)}</Badge> : <span className="text-good-fg">0</span> },
+    { key: "os", label: "OS", sort: false, render: (r) => <span className="block max-w-[200px] truncate" title={r.os}>{r.os}</span> },
+    { key: "packages", num: true, label: "Packages", render: (r) => fmtN(r.packages ?? 0) },
+    { key: "upgradable", num: true, label: "Upgradable", render: (r) => r.upgradable ? <b className="text-warn-fg">{fmtN(r.upgradable)}</b> : <span className="text-muted">0</span> },
+    { key: "errata_security", num: true, label: "Security errata", render: (r) => fmtN(r.errata_security ?? 0) },
+    { key: "installable_security", num: true, label: "Fix available now", render: (r) => r.installable_security ? <Badge tone="crit">{fmtN(r.installable_security)}</Badge> : <span className="text-good-fg">0</span> },
     { key: "compliance", label: "MBSS", render: (r) => r.compliance_pct == null ? <span className="text-muted">no report</span>
       : <b className={r.compliance_pct >= 90 ? "text-good-fg" : r.compliance_pct >= 75 ? "text-warn-fg" : "text-crit-fg"}>{r.compliance_pct}%</b> },
     { key: "last_checkin", label: "Checked in", sort: false, render: (r) => r.last_checkin ? fmtRel(r.last_checkin) : "–" },
@@ -35,20 +35,20 @@ export default function Patches() {
     { key: "severity", label: "Severity", sort: false, render: (r) => r.severity ? <Badge tone={SEV_TONE[r.severity] || "neutral"}>{r.severity}</Badge> : <span className="text-muted">{r.type}</span> },
     { key: "title", label: "Title", sort: false, wrap: true },
     { key: "cves", label: "CVEs", sort: false, wrap: true, render: (r) => <span className="text-[12px]">{r.cves}</span> },
-    { key: "hosts", label: "Hosts affected", sort: false, render: (r) => fmtN(r.hosts) },
-    { key: "installable", label: "Installable now on", sort: false, render: (r) => <span className={r.installable ? "font-semibold text-good-fg" : "text-muted"}>{fmtN(r.installable)} hosts</span> },
+    { key: "hosts", num: true, label: "Hosts affected", sort: false, render: (r) => fmtN(r.hosts) },
+    { key: "installable", num: true, label: "Installable now on", sort: false, render: (r) => <span className={r.installable ? "font-semibold text-good-fg" : "text-muted"}>{fmtN(r.installable)} hosts</span> },
     { key: "issued", label: "Issued", sort: false },
   ];
   return (
     <div>
-      <PageHeader title="Patches & errata" sub="From Red Hat Satellite: packages and security errata per Linux host, and which fixes can be installed right now (remediation available). Findings on Vulnerabilities and Asset 360 show the erratum that fixes them." />
+      <PageHeader title="Patches & errata" sub={`Red Hat Satellite packages and security errata per Linux host, and which fixes can be installed now${s.fetched_at ? ` · data from ${fmtDt(s.fetched_at)}` : ""}`} />
       {!s.configured && <Callout tone="warn" className="mb-4">Red Hat Satellite is not connected. Set it up under <Link className="underline" href="/connectors/">Integrations</Link>.</Callout>}
-      <KpiGrid className="mb-4 grid-cols-[repeat(auto-fill,minmax(160px,1fr))]">
+      <KpiGrid className="mb-4">
         <Kpi label="Satellite hosts" value={s.hosts} tone="info" foot={`of ${fmtN(s.rhel_family_nodes)} RHEL-family inventory nodes`} onClick={() => replaceAll({ tab: "hosts" })} active={tab === "hosts" && !state.state} />
         <Kpi label="Fix available now" value={s.fix_now_hosts} tone="crit" foot={`${fmtN(s.fix_now)} security errata installable`} active={on("state", "fix_now")} onClick={() => replaceAll({ tab: "hosts", state: "fix_now" })} />
         <Kpi label="Security errata" value={s.security} foot="applicable, fleet-wide" onClick={() => replaceAll({ tab: "errata", type: "security" })} active={tab === "errata"} />
         <Kpi label="Upgradable packages" value={s.upgradable_hosts} tone="warn" foot="hosts with updates pending" active={on("state", "upgradable")} onClick={() => replaceAll({ tab: "hosts", state: "upgradable" })} />
-        <Kpi label="MBSS compliance" value={s.compliance_pct == null ? "–" : `${s.compliance_pct}%`} tone="good" foot={<Link className="hover:underline" href="/mbss/">{fmtN(s.noncompliant)} hosts with failed rules</Link>} />
+        <Kpi label="MBSS compliance" value={s.compliance_pct == null ? "–" : `${s.compliance_pct}%`} tone={s.compliance_pct == null ? "neutral" : s.compliance_pct >= 90 ? "good" : s.compliance_pct >= 75 ? "warn" : "crit"} href="/mbss/" foot={<span>{fmtN(s.noncompliant)} hosts with failed rules</span>} />
       </KpiGrid>
       <Tabs value={tab} onChange={(v) => replaceAll({ tab: v })} tabs={[{ id: "hosts", label: "Hosts", count: s.hosts }, { id: "errata", label: "Errata" }]} />
       {tab === "hosts" ? (
@@ -68,7 +68,6 @@ export default function Patches() {
             <FilterSelect label="Severity" value={state.severity} onChange={(v) => set({ severity: v })} any="All" options={["Critical", "Important", "Moderate", "Low"]} />
           </>} />
       )}
-      {s.fetched_at && <div className="mt-2 text-[11.5px] text-muted">Satellite data from {fmtDt(s.fetched_at)}</div>}
     </div>
   );
 }

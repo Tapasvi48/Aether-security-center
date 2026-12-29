@@ -118,13 +118,15 @@ function Landing({ onPick }: { onPick: (v: string) => void }) {
         <Card className="p-4">
           <div className="mb-2 text-[12px] font-medium text-muted">Tags in use</div>
           <div className="flex flex-wrap gap-1.5">
-            {tg.tags.map((t: any) => <span key={t.tag} className="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2 py-0.5 text-[12px]">{t.tag}<span className="text-muted">{t.n}</span></span>)}
+            {tg.tags.map((t: any) => <span key={t.tag} className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[12px] text-fg-2">{t.tag}<span className="tabular text-muted">{t.n}</span></span>)}
           </div>
         </Card>
       )}
-      <Card className="p-8 text-center text-muted">
-        <Search className="mx-auto mb-2 size-8 opacity-60" />
-        Search combines Falcon (live, removed and old EDR imports), every LOB inventory, vulnerability scans and the NIAM dump.
+      <Card className="flex flex-col items-center gap-2 px-6 py-10 text-center">
+        <span className="grid size-12 place-items-center rounded-xl bg-accent-soft text-accent-fg"><Search className="size-6" /></span>
+        <div className="text-[14px] font-semibold">Look up any asset</div>
+        <div className="max-w-xl text-[12.5px] text-muted">One search combines CrowdStrike (live, removed and old EDR imports), every LOB inventory, vulnerability scans, Tenable, the NIAM dump and the communication matrix.
+          Type a full IP or hostname for one asset, or a prefix / CIDR for a list.</div>
       </Card>
     </div>
   );
@@ -143,11 +145,16 @@ function AssetMetaCard({ s }: { s: any }) {
   const [tag, setTag] = React.useState("");
   const [note, setNote] = React.useState("");
   const set = (d: any) => qc.setQueryData(["asset-meta", key], d);
-  const addTag = async () => { const t = tag.trim(); if (!t) return; setTag(""); set(await api("/api/asset/tags", { method: "POST", body: { key, tag: t } })); };
-  const delTag = async (t: string) => set(await api("/api/asset/tags", { method: "DELETE", params: { key, tag: t } }));
-  const addNote = async () => { const b = note.trim(); if (!b) return; setNote(""); set(await api("/api/asset/notes", { method: "POST", body: { key, label, body: b } })); };
-  const delNote = async (id: number) => set(await api(`/api/asset/notes/${id}`, { method: "DELETE" }));
-  const watch = async (on: boolean) => { set(await api("/api/asset/watch", { method: "PUT", body: { key, label, on } })); if (on) toast.success("Added to your watchlist"); };
+  // writes fail for viewers / the read-only VM copy: say so instead of failing silently
+  const run = async (f: () => Promise<any>, ok?: string) => {
+    try { set(await f()); if (ok) toast.success(ok); qc.invalidateQueries({ queryKey: ["watchlist"] }); qc.invalidateQueries({ queryKey: ["tags-all"] }); }
+    catch (e: any) { toast.error(e.message); }
+  };
+  const addTag = async () => { const t = tag.trim(); if (!t) return; setTag(""); await run(() => api("/api/asset/tags", { method: "POST", body: { key, tag: t } })); };
+  const delTag = (t: string) => run(() => api("/api/asset/tags", { method: "DELETE", params: { key, tag: t } }));
+  const addNote = async () => { const b = note.trim(); if (!b) return; setNote(""); await run(() => api("/api/asset/notes", { method: "POST", body: { key, label, body: b } })); };
+  const delNote = (id: number) => run(() => api(`/api/asset/notes/${id}`, { method: "DELETE" }));
+  const watch = (on: boolean) => run(() => api("/api/asset/watch", { method: "PUT", body: { key, label, on } }), on ? "Added to your watchlist" : undefined);
   const watched = !!data?.watched;
   return (
     <Card>
@@ -179,7 +186,7 @@ function AssetMetaCard({ s }: { s: any }) {
           ))}
           <div className="flex items-start gap-2">
             <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} placeholder="Add a note for this asset…"
-              className="min-h-[38px] w-full resize-y rounded-lg border border-border-strong bg-surface px-3 py-2 text-[12.5px] outline-none focus:border-accent" />
+              className="min-h-[38px] w-full resize-y rounded-lg border border-border-strong bg-surface px-3 py-2 text-[12.5px] text-fg outline-none placeholder:text-muted focus:border-accent" />
             <Button size="sm" disabled={!note.trim()} onClick={addNote}>Add</Button>
           </div>
         </div>
@@ -216,17 +223,17 @@ function Profile({ r }: { r: any }) {
   return (
     <div className="mt-4 space-y-4">
       <Hero s={s} r={r} />
-      <nav className="sticky top-13 z-10 flex gap-0.5 overflow-x-auto border-b border-border bg-bg/90 backdrop-blur scroll-thin print:hidden">
+      <nav className="sticky top-13 z-10 flex flex-wrap gap-1 rounded-xl border border-border bg-surface/95 p-1 shadow-card backdrop-blur print:hidden" aria-label="Asset sections">
         {VIEWS.map(({ id, label, icon: Icon }) => (
-          <button key={id} onClick={() => go(id)}
-            className={cn("relative flex shrink-0 items-center gap-1.5 px-3 py-2.5 text-[13px] font-medium transition-colors",
-              view === id ? "text-accent-fg after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full after:bg-accent" : "text-fg-2 hover:text-fg")}>
-            <Icon className="size-4" />{label}{badge[id]}
+          <button key={id} onClick={() => go(id)} aria-current={view === id ? "page" : undefined}
+            className={cn("flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium transition-colors",
+              view === id ? "bg-accent-soft text-accent-fg" : "text-fg-2 hover:bg-surface-2 hover:text-fg")}>
+            <Icon className="size-3.5" />{label}{badge[id]}
           </button>
         ))}
       </nav>
       {view === "overview" && <div className="space-y-4"><PostureTiles s={s} r={r} go={go} />
-        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_340px]"><AssetMetaCard s={s} /><LastGoodCard s={s} agents={r.agents} /></div></div>}
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_380px]"><AssetMetaCard s={s} /><LastGoodCard s={s} agents={r.agents} /></div></div>}
       {view === "inventory" && <InventoryView s={s} r={r} />}
       {view === "internet" && <InternetScanView s={s} r={r} />}
       {view === "exposure" && <div className="space-y-4"><InternetSection i={r.internet} /><AssetIntelCard ips={publicIps(r)} />
@@ -424,7 +431,7 @@ const TL_KIND: Record<string, { icon: React.ElementType; tone: string; label: st
   analyst: { icon: UserPen, tone: "good", label: "Analyst" },
   agent: { icon: Server, tone: "neutral", label: "Agent event" },
 };
-const TL_DOT: Record<string, string> = { crit: "bg-crit", warn: "bg-warn", info: "bg-accent", violet: "bg-violet", good: "bg-good", neutral: "bg-fg-3" };
+const TL_DOT: Record<string, string> = { crit: "bg-crit", warn: "bg-warn", info: "bg-accent", violet: "bg-violet", good: "bg-good", neutral: "bg-muted" };
 const TL_CHIP: Record<string, string> = { crit: "bg-crit-soft text-crit-fg", warn: "bg-warn-soft text-warn-fg", info: "bg-accent-soft text-accent-fg",
   violet: "bg-violet-soft text-violet-fg", good: "bg-good-soft text-good-fg", neutral: "bg-surface-3 text-fg-2" };
 const TL_ICON: Record<string, string> = { crit: "text-crit-fg", warn: "text-warn-fg", info: "text-accent-fg", violet: "text-violet-fg", good: "text-good-fg", neutral: "text-muted" };
@@ -948,11 +955,20 @@ function PostureTiles({ s, r, go }: { s: any; r: any; go: (v: string) => void })
     { key: "blast", icon: Route, label: "Blast radius", value: !p ? "…" : b ? `${b.reach} reachable` : "–",
       sub: b ? `${b.weak} weak · reachable from ${b.reached_by} exposed` : "no matrix data", tone: b?.weak ? "crit" : b?.reach ? "warn" : "good", go: () => go("attack") },
   ];
+  // fill every row: 5 or 6 columns on wide screens, and the last tile stretches over any gap left in its row
+  const xlCols = tiles.length > 10 ? 6 : 5;
+  const spanOf = (cols: number) => { const rem = tiles.length % cols; return rem ? cols - rem + 1 : 1; };
+  const SPAN: Record<string, Record<number, string>> = {
+    sm: { 1: "", 2: "col-span-2" }, md: { 1: "md:col-span-1", 2: "md:col-span-2", 3: "md:col-span-3" },
+    xl: { 1: "xl:col-span-1", 2: "xl:col-span-2", 3: "xl:col-span-3", 4: "xl:col-span-4", 5: "xl:col-span-5" },
+  };
+  const lastCls = cn(SPAN.sm[spanOf(2)], SPAN.md[spanOf(3)], SPAN.xl[spanOf(xlCols)]);
   return (
-    <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-5">
-      {tiles.map((t) => (
+    <div className={cn("grid grid-cols-2 gap-2.5 md:grid-cols-3", xlCols === 6 ? "xl:grid-cols-6" : "xl:grid-cols-5")}>
+      {tiles.map((t, idx) => (
         <button key={t.key} onClick={t.go}
-          className="group flex flex-col gap-1.5 rounded-xl border border-border bg-surface p-3 text-left shadow-card transition-all hover:-translate-y-px hover:border-accent">
+          className={cn("group flex flex-col gap-1.5 rounded-xl border border-border bg-surface p-3 text-left shadow-card transition-all hover:-translate-y-px hover:border-accent",
+            idx === tiles.length - 1 && lastCls)}>
           <div className="flex items-center gap-2">
             <span className={cn("grid size-7 place-items-center rounded-lg", TILE_TONE[t.tone])}><t.icon className="size-3.5" /></span>
             <span className="text-[11.5px] font-medium text-muted">{t.label}</span>

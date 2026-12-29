@@ -37,16 +37,16 @@ export default function Health() {
   return (
     <div>
       <PageHeader title="Offline"
-        sub={`Devices whose CrowdStrike agent is not checking in: offline in the console, removed from it (auto-removed after ${days} days offline, or deleted), or known only from an uploaded old EDR inventory. One row per device.`}
+        sub={`Agents not checking in: offline in the console, removed (auto after ${days} days, or deleted) or only in an old EDR export.`}
         actions={<>
-          <Button onClick={() => setLookup(true)}><FileSearch /> EDR lookup (match a list)</Button>
+          <Button onClick={() => setLookup(true)} title="Match a list of hosts / IPs against CrowdStrike and EDR history"><FileSearch /> EDR lookup</Button>
           <Button onClick={() => setUpload(true)}><Upload /> Upload old EDR inventory</Button>
         </>} />
-      <KpiGrid className="mb-4 grid-cols-[repeat(auto-fill,minmax(180px,1fr))]">
+      <KpiGrid className="mb-4">
         <Kpi label="All offline" value={k.offline + (h?.devices ?? 0)} tone="crit" foot="console + EDR history" active={view === "all"} onClick={() => pick("all")} />
         <Kpi label="Offline in the console" value={k.offline} tone="serious" foot={`${fmtN(k.offline_lt24h)} today · ${fmtN(k.offline_gt30d)} > 30 days`} active={view === "console"} onClick={() => pick("console")} />
         <Kpi label="Removed from console" value={h?.from_console ?? "–"} tone="warn" foot={h ? `${fmtN(h.auto)} auto-removed · ${fmtN(h.deleted)} deleted` : undefined} active={view === "removed"} onClick={() => pick("removed")} />
-        <Kpi label="Old EDR import only" value={h?.import_only ?? "–"} foot="known only from an old inventory" active={view === "import"} onClick={() => pick("import")} />
+        <Kpi label="Old EDR import only" value={h?.import_only ?? "–"} tone="violet" foot="known only from an old inventory" active={view === "import"} onClick={() => pick("import")} />
       </KpiGrid>
       {(view === "all" || view === "console") && (
         <Card className="mb-4">

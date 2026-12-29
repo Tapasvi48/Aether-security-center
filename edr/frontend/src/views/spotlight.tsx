@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useMeta, useUrlState } from "@/lib/hooks";
-import { fmtDt, fmtN, fmtRel } from "@/lib/format";
+import { fmtDt, fmtN, fmtRel, pct } from "@/lib/format";
 import { Badge, Callout, FilterSelect, Kpi, KpiGrid, Loading, PageHeader, SearchInput, Tabs } from "@/components/ui";
 import { DataTable, type Column } from "@/components/data-table";
 import { Mono } from "@/components/badges";
@@ -26,28 +26,28 @@ export default function Spotlight() {
   const host = (r: any) => <Link className="font-medium hover:underline" href={`/ip-search/?q=${encodeURIComponent(r.ip || r.hostname)}&view=edr`}>{r.hostname || r.aid}</Link>;
   const findingCols: Column[] = [
     { key: "severity", label: "Severity", render: (r) => sev(r.severity) },
-    { key: "cve", label: "Vulnerability", wrap: true, render: (r) => <span className="flex max-w-[360px] flex-col">
-      <span className="font-medium">{r.title || r.cve}</span>
+    { key: "cve", label: "Vulnerability", render: (r) => <span className="flex max-w-[260px] flex-col">
+      <span className="truncate font-medium" title={r.title || r.cve}>{r.title || r.cve}</span>
       <span className="flex items-center gap-1.5 font-mono text-[11px] text-muted">{r.cve}{r.kev ? <Badge tone="crit">CISA KEV</Badge> : null}</span></span> },
     { key: "score", label: "CVSS", num: true },
     { key: "exprt", label: "ExPRT", render: (r) => r.exprt ? sev(r.exprt) : <span className="text-muted">–</span> },
     { key: "exploit_status", label: "Exploit", render: (r) => r.exploit_status ? <Badge tone={exploitTone(r.exploit_status) as any}>{r.exploit_status}</Badge> : "–" },
     { key: "hostname", label: "Host", render: (r) => <span className="flex flex-col">{host(r)}<span className="font-mono text-[11px] text-muted">{r.ip}</span></span> },
     { key: "lob", label: "LOB", render: (r) => r.lob || <span className="text-muted">Not in inventory</span> },
-    { key: "product", label: "Product", wrap: true, render: (r) => <span className="text-[12px]">{r.product || "–"}</span> },
-    { key: "remediation", label: "Remediation", wrap: true, render: (r) => <span className="text-[12px] text-fg-2">{r.remediation || "–"}</span> },
-    { key: "in_scanner", label: "In VA scan", render: (r) => r.in_scanner ? <Badge tone="good">yes</Badge> : <Badge tone="warn">Spotlight only</Badge> },
+    { key: "product", label: "Product", hidden: true, render: (r) => <span className="block max-w-[180px] truncate text-[12px]" title={r.product}>{r.product || "–"}</span> },
+    { key: "remediation", label: "Remediation", render: (r) => <span className="block max-w-[160px] truncate text-[12px] text-fg-2" title={r.remediation}>{r.remediation || "–"}</span> },
+    { key: "in_scanner", label: "In VA scan", render: (r) => r.in_scanner ? <Badge tone="good">yes</Badge> : <Badge tone="warn" title="Spotlight only: the VA scan does not report it">no</Badge> },
     { key: "updated_at", label: "Updated", hidden: true, render: (r) => fmtDt(r.updated_at) },
   ];
   const cveCols: Column[] = [
-    { key: "cve", label: "Vulnerability", wrap: true, render: (r) => <button className="flex max-w-[360px] flex-col text-left" onClick={() => replaceAll({ cve: r.cve })}>
-      <span className="font-medium hover:underline">{r.title || r.cve}</span><span className="flex items-center gap-1.5 font-mono text-[11px] text-accent-fg">{r.cve}{r.kev ? <Badge tone="crit">CISA KEV</Badge> : null}</span></button> },
+    { key: "cve", label: "Vulnerability", render: (r) => <button className="flex max-w-[340px] flex-col text-left" onClick={() => replaceAll({ cve: r.cve })}>
+      <span className="truncate font-medium hover:underline" title={r.title || r.cve}>{r.title || r.cve}</span><span className="flex items-center gap-1.5 font-mono text-[11px] text-accent-fg">{r.cve}{r.kev ? <Badge tone="crit">CISA KEV</Badge> : null}</span></button> },
     { key: "severity", label: "Severity", render: (r) => sev(r.severity) }, { key: "score", label: "CVSS", num: true },
     { key: "exprt", label: "ExPRT", render: (r) => r.exprt ? sev(r.exprt) : "–" },
     { key: "exploit_status", label: "Exploit", sort: false, render: (r) => r.exploit_status ? <Badge tone={exploitTone(r.exploit_status) as any}>{r.exploit_status}</Badge> : "–" },
     { key: "hosts", label: "Hosts", num: true, render: (r) => <b>{fmtN(r.hosts)}</b> },
-    { key: "product", label: "Product", wrap: true, sort: false, render: (r) => <span className="text-[12px]">{r.product}</span> },
-    { key: "remediation", label: "Remediation", wrap: true, sort: false, render: (r) => <span className="text-[12px] text-fg-2">{r.remediation}</span> },
+    { key: "product", label: "Product", sort: false, render: (r) => <span className="block max-w-[180px] truncate text-[12px]" title={r.product}>{r.product || "–"}</span> },
+    { key: "remediation", label: "Remediation", sort: false, render: (r) => <span className="block max-w-[280px] truncate text-[12px] text-fg-2" title={r.remediation}>{r.remediation || "–"}</span> },
   ];
   const hostCols: Column[] = [
     { key: "hostname", label: "Host", render: (r) => <span className="flex flex-col">{host(r)}<Mono>{r.ip}</Mono></span> },
@@ -70,15 +70,14 @@ export default function Spotlight() {
   return (
     <div>
       <PageHeader title="Spotlight vulnerabilities"
-        sub="Vulnerabilities CrowdStrike's own agent reports (Spotlight). Kept separate from the VA-scan vulnerabilities: these findings do not change vulnerability counts, risk scores or the Overview." />
+        sub="What CrowdStrike's own agent reports (Spotlight). Kept apart from VA-scan vulnerabilities: these do not change vulnerability counts, risk scores or the Overview." />
       {!s.findings && <Callout tone="warn" className="mb-4">No Spotlight data yet. The CrowdStrike API client needs the <b>Vulnerabilities: Read</b> scope; findings arrive with the next sync
         (check <Link className="underline" href="/settings/">Sync &amp; settings → CrowdStrike API features</Link>).</Callout>}
-      {s.demo && <Callout tone="info" className="mb-4">Sample data mode.</Callout>}
-      <KpiGrid className="mb-4 grid-cols-[repeat(auto-fill,minmax(155px,1fr))]">
+      <KpiGrid className="mb-4">
         <Kpi label="Open findings" value={s.findings} tone="info" foot={`${fmtN(s.hosts)} hosts · ${fmtN(s.cves)} CVEs`} active={!state.severity && !state.exploit && !state.in_scanner} onClick={() => only({})} />
-        <Kpi label="Critical" value={s.critical} tone="crit" active={state.severity === "CRITICAL"} onClick={() => only({ severity: "CRITICAL" })} />
-        <Kpi label="High" value={s.high} tone="serious" active={state.severity === "HIGH"} onClick={() => only({ severity: "HIGH" })} />
-        <Kpi label="Exploit available" value={s.exploitable} tone="crit" active={state.exploit === "1"} onClick={() => only({ exploit: "1" })} />
+        <Kpi label="Critical" value={s.critical} tone="crit" foot={s.findings ? `${pct(s.critical, s.findings)}% of findings` : undefined} active={state.severity === "CRITICAL"} onClick={() => only({ severity: "CRITICAL" })} />
+        <Kpi label="High" value={s.high} tone="serious" foot={s.findings ? `${pct(s.high, s.findings)}% of findings` : undefined} active={state.severity === "HIGH"} onClick={() => only({ severity: "HIGH" })} />
+        <Kpi label="Exploit available" value={s.exploitable} tone="crit" foot="public exploit exists" active={state.exploit === "1"} onClick={() => only({ exploit: "1" })} />
         <Kpi label="ExPRT critical / high" value={s.exprt_high} tone="serious" foot="CrowdStrike's own risk rating" active={state.exprt === "CRITICAL|HIGH"} onClick={() => only({ exprt: "CRITICAL|HIGH" })} />
         <Kpi label="Spotlight only" value={s.spotlight_only} tone="warn" foot={`${fmtN(s.in_scanner)} also in the VA scan`} active={state.in_scanner === "0"} onClick={() => replaceAll({ in_scanner: "0" })} />
       </KpiGrid>

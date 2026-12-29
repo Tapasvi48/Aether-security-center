@@ -37,7 +37,7 @@ STATUS_META = {
     "available": ("Active", "good", "bg-good"),
     "busy": ("Busy (incident)", "serious", "bg-serious"),
     "break": ("On break", "warn", "bg-warn"),
-    "offline": ("Off shift", "neutral", "bg-surface-3"),
+    "offline": ("Off shift", "neutral", "bg-border-strong"),
     "meeting": ("In meeting", "info", "bg-accent"),
     "training": ("Training", "violet", "bg-violet"),
     "leave": ("On leave", "neutral", "bg-muted"),

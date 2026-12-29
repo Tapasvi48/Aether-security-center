@@ -185,7 +185,7 @@ export function Segmented<T extends string>({ value, onChange, options }: { valu
 }
 export function Tabs({ value, onChange, tabs }: { value: string; onChange: (v: string) => void; tabs: { id: string; label: React.ReactNode; count?: number }[] }) {
   return (
-    <div className="flex gap-1 border-b border-border mb-4 overflow-x-auto">
+    <div className="mb-4 flex gap-1 overflow-x-auto border-b border-border scroll-thin">
       {tabs.map((t) => (
         <button
           key={t.id}
@@ -219,7 +219,7 @@ export function Kpi({ label, value, foot, tone = "neutral", href, onClick, icon,
         "before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[3px]",
         KPI_TONE[tone] || "",
         active ? "border-accent ring-2 ring-accent/20" : "border-border",
-        (href || onClick) && "cursor-pointer hover:border-accent hover:-translate-y-px"
+        (href || onClick) && "cursor-pointer hover:border-accent hover:shadow-pop hover:-translate-y-px"
       )}
     >
       <div className="flex items-center gap-1.5 text-xs font-medium text-fg-2">
@@ -233,15 +233,21 @@ export function Kpi({ label, value, foot, tone = "neutral", href, onClick, icon,
   return href ? <Link href={href} className="block">{inner}</Link> : inner;
 }
 export function KpiGrid({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={cn("grid gap-3 grid-cols-[repeat(auto-fill,minmax(180px,1fr))]", className)}>{children}</div>;
+  return <div className={cn("grid gap-3 grid-cols-[repeat(auto-fit,minmax(150px,1fr))]", className)}>{children}</div>;
 }
 
 /* ---------------- misc ---------------- */
 export function Spinner({ className }: { className?: string }) {
   return <Loader2 className={cn("size-5 animate-spin text-muted", className)} />;
 }
-export function Empty({ children = "No matching records", className }: { children?: React.ReactNode; className?: string }) {
-  return <div className={cn("py-10 text-center text-muted text-[13px]", className)}>{children}</div>;
+export function Empty({ children = "No matching records", className, icon, action }: { children?: React.ReactNode; className?: string; icon?: React.ReactNode; action?: React.ReactNode }) {
+  return (
+    <div className={cn("flex flex-col items-center gap-2 py-10 text-center text-muted text-[13px]", className)}>
+      {icon && <div className="grid size-10 place-items-center rounded-xl bg-surface-2 text-muted [&_svg]:size-5">{icon}</div>}
+      <div className="max-w-md">{children}</div>
+      {action && <div className="mt-1">{action}</div>}
+    </div>
+  );
 }
 /** Spinner while a query loads; a clear message + retry once it fails (instead of spinning forever). */
 export function Loading({ error, retry }: { error?: unknown; retry?: () => void }) {
@@ -277,21 +283,21 @@ export function Callout({ tone = "info", children, className }: { tone?: "info" 
   return <div className={cn("rounded-lg px-3 py-2.5 text-[12.5px]", cls, className)}>{children}</div>;
 }
 export function PageHeader({ title, sub, actions }: { title: React.ReactNode; sub?: React.ReactNode; actions?: React.ReactNode }) {
-  // long descriptions stay to one line; "more" shows the rest
+  // long descriptions stay to one line; "more" (right after the text) shows the rest. Actions stay on the title row.
   const [more, setMore] = React.useState(false);
   const long = typeof sub === "string" && sub.length > 150;
   return (
-    <div className="mb-5 flex flex-wrap items-end gap-3">
-      <div className="min-w-0 max-w-4xl">
-        <h1 className="text-[21px] font-semibold tracking-tight">{title}</h1>
+    <div className="mb-5 flex flex-wrap items-start gap-x-4 gap-y-3 lg:flex-nowrap">
+      <div className="min-w-0 flex-1">
+        <h1 className="text-[22px] font-semibold tracking-tight text-fg">{title}</h1>
         {sub && (long ? (
-          <div className="mt-1 flex items-start gap-1.5 text-[12.5px] text-muted">
-            <span className={more ? "" : "line-clamp-1"}>{sub}</span>
-            <button className="shrink-0 text-accent-fg hover:underline" onClick={() => setMore(!more)}>{more ? "less" : "more"}</button>
+          <div className={cn("mt-1 max-w-4xl text-[12.5px] text-muted", more ? "" : "flex items-baseline gap-1.5")}>
+            <span className={more ? "" : "min-w-0 truncate"} title={more ? undefined : (sub as string)}>{sub}</span>
+            <button className={cn("shrink-0 text-accent-fg hover:underline", more && "ml-1.5")} onClick={() => setMore(!more)}>{more ? "less" : "more"}</button>
           </div>
-        ) : <div className="mt-1 text-[12.5px] text-muted">{sub}</div>)}
+        ) : <div className="mt-1 max-w-4xl text-[12.5px] text-muted">{sub}</div>)}
       </div>
-      {actions && <div className="ml-auto flex flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2 pt-0.5 lg:max-w-[60%]">{actions}</div>}
     </div>
   );
 }
@@ -355,7 +361,7 @@ export function Sheet({ open, onOpenChange, title, sub, actions, children, width
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40 anim-fade" />
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] anim-fade" />
         <Dialog.Content
           aria-describedby={undefined}
           className="fixed right-0 top-0 bottom-0 z-50 flex flex-col bg-bg shadow-2xl anim-slide outline-none"
@@ -383,7 +389,7 @@ export function Modal({ open, onOpenChange, title, children, footer, wide }: {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40 anim-fade" />
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] anim-fade" />
         <Dialog.Content
           aria-describedby={undefined}
           className="fixed left-1/2 top-1/2 z-50 flex max-h-[92vh] flex-col rounded-2xl bg-surface shadow-2xl anim-pop outline-none"

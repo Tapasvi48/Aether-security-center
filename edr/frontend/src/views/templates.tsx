@@ -86,6 +86,11 @@ function FileTemplates() {
   const byKind = Object.fromEntries((data?.rows || []).map((t: any) => [t.kind, t]));
   return (
     <div className="space-y-6">
+      <div className="-mt-2 flex flex-wrap items-center gap-2 text-[11.5px] text-muted">
+        <span className="rounded-md border border-accent/50 bg-accent-soft px-1.5 py-0.5 text-accent-fg">Required</span>
+        <span className="rounded-md border border-border px-1.5 py-0.5">Optional</span>
+        Edited column names are recognised automatically when you upload a file.
+      </div>
       {GROUPS.map(([g, kinds]) => (
         <div key={g}>
           <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted">{g}</div>
@@ -102,7 +107,7 @@ function FileTemplates() {
                       {t.edited && <Badge tone="violet">edited</Badge>}
                       <span className="text-[11.5px] text-muted">{t.columns.length} columns · {t.required.length} required</span>
                     </div>
-                    <div className="mt-0.5 text-[12px] text-muted">{t.description}</div>
+                    <div className="mt-0.5 line-clamp-2 max-w-4xl text-[12px] text-muted" title={t.description}>{t.description}</div>
                     <div className="mt-2 flex flex-wrap gap-1">
                       {t.columns.map((c: string) => (
                         <span key={c} className={cn("rounded-md border px-1.5 py-0.5 text-[11px]", t.required.includes(c) ? "border-accent/50 bg-accent-soft text-accent-fg" : "border-border text-fg-2")}>{c}</span>
@@ -120,11 +125,6 @@ function FileTemplates() {
           </Card>
         </div>
       ))}
-      <div className="flex items-center gap-2 text-[11.5px] text-muted">
-        <span className="rounded-md border border-accent/50 bg-accent-soft px-1.5 py-0.5 text-accent-fg">Required</span>
-        <span className="rounded-md border border-border px-1.5 py-0.5">Optional</span>
-        Edited column names are recognised automatically when you upload a file.
-      </div>
       {editing && <TemplateEditor kind={editing} onClose={() => setEditing(null)} />}
     </div>
   );
@@ -228,7 +228,7 @@ export default function Templates() {
   };
   return (
     <div>
-      <PageHeader title="Templates" sub="A ready-to-fill Excel file for every upload (example rows and a column guide). Edit any template to use your own column names — uploads recognise them." />
+      <PageHeader title="Templates" sub="A ready-to-fill Excel file for every upload, with example rows and a column guide. Rename columns to match your own sheets." />
       <FileTemplates />
       <div className="mb-3 mt-6 flex flex-wrap items-end gap-3">
         <div className="min-w-0 flex-1">

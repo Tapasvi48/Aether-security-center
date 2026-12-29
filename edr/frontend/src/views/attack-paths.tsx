@@ -6,7 +6,7 @@ import { ArrowUpRight, Crosshair, GitMerge, ListFilter, Route, ShieldAlert, Slid
 import { api } from "@/lib/api";
 import { useMeta, useUrlState } from "@/lib/hooks";
 import { fmtN } from "@/lib/format";
-import { Badge, Button, Callout, Card, CardHeader, Checkbox, Input, Kpi, KpiGrid, Loading, PageHeader, Segmented, Select, Tabs } from "@/components/ui";
+import { Badge, Button, Callout, Card, CardHeader, Checkbox, FilterSelect, Input, Kpi, KpiGrid, Loading, PageHeader, Segmented, Select, Tabs } from "@/components/ui";
 import { SimpleTable } from "@/components/data-table";
 import { EdrBadge, SevCounts } from "@/components/badges";
 import { GraphLegend, PathGraph, PathSteps, buildPathGraph, worstPath, type GNode } from "@/components/path-graph";
@@ -27,9 +27,9 @@ export default function AttackPaths() {
     <div>
       <PageHeader title="Attack paths"
         sub="How an attacker who lands on an internet-exposed asset could move inside, following the active Allow rules of the communication matrix. Weak assets (critical vulnerability or no EDR) on the way are highlighted. Choke points and rules to tighten show where one fix cuts the most paths." />
-      <KpiGrid className="mb-4 grid-cols-[repeat(auto-fill,minmax(170px,1fr))]">
-        <Kpi label="Entry points" value={data.rows.length} tone="info" icon={<Crosshair className="size-3.5" />} foot="internet-exposed assets" onClick={() => set({ tab: undefined, weak: undefined })} active={tab === "paths" && !state.weak} />
-        <Kpi label="With a path inside" value={data.with_paths} tone="warn" icon={<Route className="size-3.5" />} foot="matrix lets them move on" onClick={() => set({ tab: undefined, weak: undefined })} />
+      <KpiGrid className="mb-4">
+        <Kpi label="Entry points" value={data.rows.length} tone="info" icon={<Crosshair className="size-3.5" />} foot="internet-exposed assets" onClick={() => set({ tab: undefined, weak: undefined, all: "1" })} active={tab === "paths" && !state.weak && state.all === "1"} />
+        <Kpi label="With a path inside" value={data.with_paths} tone="warn" icon={<Route className="size-3.5" />} foot="matrix lets them move on" onClick={() => set({ tab: undefined, weak: undefined, all: undefined })} active={tab === "paths" && !state.weak && state.all !== "1"} />
         <Kpi label="Reach a weak asset" value={data.weak_paths} tone="crit" icon={<ShieldAlert className="size-3.5" />} foot="critical vuln or no EDR on the way" onClick={() => set({ tab: undefined, weak: "1" })} active={tab === "paths" && state.weak === "1"} />
         <Kpi label="Choke points" value={data.choke_total ?? chokes.length} tone="serious" icon={<GitMerge className="size-3.5" />} foot="internal assets on paths from 2+ entries" onClick={() => set({ tab: "choke" })} active={tab === "choke"} />
         <Kpi label="Rules to tighten" value={tighten.length} tone="violet" icon={<SlidersHorizontal className="size-3.5" />} foot={`of ${data.rules.internal} internal matrix rules`} onClick={() => set({ tab: "rules" })} active={tab === "rules"} />
@@ -39,7 +39,7 @@ export default function AttackPaths() {
         <Tabs value={tab} onChange={(v) => set({ tab: v === "paths" ? undefined : v })} tabs={[
           { id: "paths", label: "Paths", count: data.with_paths }, { id: "choke", label: "Choke points", count: data.choke_total ?? chokes.length }, { id: "rules", label: "Rules to tighten", count: tighten.length }]} />
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <Select value={state.lob} onChange={(v) => set({ lob: v })} placeholder="All LOBs" options={(meta?.lobs || []).map((l: any) => ({ value: l.id, label: l.name }))} />
+          <FilterSelect single label="LOB" value={state.lob} onChange={(v) => set({ lob: v || undefined, ip: undefined })} any="All" options={(meta?.lobs || []).map((l: any) => ({ value: String(l.id), label: l.name }))} />
           <Segmented value={depth} onChange={(v) => set({ depth: v === "2" ? undefined : v })} options={[["1", "1 hop"], ["2", "2 hops"]]} />
           {isFetching && <span className="text-xs text-muted">Updating…</span>}
         </div>
@@ -70,7 +70,15 @@ function PathsTab({ data, state, set, depth }: { data: any; state: Record<string
           </div>
         </div>
         <div className="flex-1 overflow-auto scroll-thin p-1.5">
-          {!rows.length && <div className="p-4 text-center text-[12.5px] text-muted">No entry point matches</div>}
+          {!rows.length && (
+            <div className="flex flex-col items-center gap-2 p-5 text-center text-[12.5px] text-muted">
+              <Route className="size-6 text-muted" />
+              {q ? "No entry point matches the filter."
+                : state.all !== "1" && data.rows.length ? `None of the ${fmtN(data.rows.length)} entry points has a path inside${state.weak === "1" ? " to a weak asset" : ""}.`
+                  : "No internet-exposed asset in this selection."}
+              {!q && state.all !== "1" && data.rows.length > 0 && <Button size="sm" onClick={() => set({ all: "1", weak: undefined })}>Show all entry points</Button>}
+            </div>
+          )}
           {rows.map((r: any) => {
             const tot = r.hop1 + r.hop2;
             return (
@@ -94,7 +102,13 @@ function PathsTab({ data, state, set, depth }: { data: any; state: Record<string
         </div>
         <div className="border-t border-border px-3 py-2 text-[11px] text-muted">{fmtN(rows.length)} entry points · bar = assets reachable, red = weak</div>
       </Card>
-      {sel ? <PathView ip={sel} depth={depth} set={set} /> : <Card className="grid place-items-center p-10 text-muted">No entry point selected</Card>}
+      {sel ? <PathView ip={sel} depth={depth} set={set} /> : (
+        <Card className="flex flex-col items-center justify-center gap-1.5 p-10 text-center">
+          <Crosshair className="size-7 text-muted" />
+          <div className="text-[13.5px] font-medium">Pick an entry point</div>
+          <div className="max-w-sm text-[12.5px] text-muted">Choose an internet-exposed asset on the left to draw where an attacker could move from it.</div>
+        </Card>
+      )}
     </div>
   );
 }

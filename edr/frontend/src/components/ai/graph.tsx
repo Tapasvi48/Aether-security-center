@@ -10,21 +10,29 @@ import { cn } from "@/lib/utils";
 import { Badge, Button } from "../ui";
 import { ExplainButton } from "./brief";
 
-/* Entity types: colour + short tag */
-export const TYPE: Record<string, { c: string; tag: string; label: string }> = {
-  asset: { c: "#2a78d6", tag: "AS", label: "Asset" }, agent: { c: "#0ca30c", tag: "AG", label: "CrowdStrike agent" }, ip: { c: "#0891b2", tag: "IP", label: "IP address" },
-  subnet: { c: "#64748b", tag: "SN", label: "Subnet" }, lob: { c: "#7c3aed", tag: "LB", label: "Line of business" }, msp: { c: "#a855f7", tag: "MS", label: "MSP" },
-  user: { c: "#db2777", tag: "US", label: "User" }, detection: { c: "#dc2626", tag: "DT", label: "Detection" }, tactic: { c: "#ea580c", tag: "TA", label: "MITRE tactic" },
-  file: { c: "#b45309", tag: "FL", label: "Process / file" }, cve: { c: "#e11d48", tag: "CV", label: "Vulnerability" }, policy: { c: "#16a34a", tag: "PL", label: "Policy" },
-  ndr: { c: "#f97316", tag: "ND", label: "NDR alert" }, rule: { c: "#475569", tag: "RL", label: "Matrix rule" }, netblock: { c: "#0f766e", tag: "NB", label: "Network block" },
-  ioc: { c: "#be123c", tag: "IO", label: "Checked IOC" },
-  scan: { c: "#9333ea", tag: "SC", label: "VA scan" }, vapub: { c: "#c2410c", tag: "VP", label: "VA public entry" },
-  satellite: { c: "#ca8a04", tag: "ST", label: "Satellite host" }, niam: { c: "#0d9488", tag: "NE", label: "NIAM node" },
-  exception: { c: "#4d7c0f", tag: "EX", label: "Risk exception" }, service: { c: "#b91c1c", tag: "PT", label: "Internet service" },
-  sensor: { c: "#15803d", tag: "SV", label: "Sensor build" },
-  loghost: { c: "#65a30d", tag: "SP", label: "Splunk log host" }, notable: { c: "#e11d48", tag: "NT", label: "Splunk notable" },
+/* Entity types: colour + short tag. `c` = light theme, `d` = dark theme; both read through CSS variables (see GraphVars) so
+   every node, tag and legend dot works in either theme: light shades carry white tag text (>= 4.5:1), dark shades carry dark text. */
+export const TYPE: Record<string, { c: string; d: string; tag: string; label: string }> = {
+  asset: { c: "#1d4ed8", d: "#60a5fa", tag: "AS", label: "Asset" }, agent: { c: "#15803d", d: "#4ade80", tag: "AG", label: "CrowdStrike agent" }, ip: { c: "#0e7490", d: "#22d3ee", tag: "IP", label: "IP address" },
+  subnet: { c: "#475569", d: "#94a3b8", tag: "SN", label: "Subnet" }, lob: { c: "#7c3aed", d: "#a78bfa", tag: "LB", label: "Line of business" }, msp: { c: "#9333ea", d: "#c084fc", tag: "MS", label: "MSP" },
+  user: { c: "#be185d", d: "#f472b6", tag: "US", label: "User" }, detection: { c: "#dc2626", d: "#f87171", tag: "DT", label: "Detection" }, tactic: { c: "#c2410c", d: "#fb923c", tag: "TA", label: "MITRE tactic" },
+  file: { c: "#b45309", d: "#fbbf24", tag: "FL", label: "Process / file" }, cve: { c: "#e11d48", d: "#fb7185", tag: "CV", label: "Vulnerability" }, policy: { c: "#047857", d: "#34d399", tag: "PL", label: "Policy" },
+  ndr: { c: "#9a3412", d: "#fdba74", tag: "ND", label: "NDR alert" }, rule: { c: "#334155", d: "#cbd5e1", tag: "RL", label: "Matrix rule" }, netblock: { c: "#0f766e", d: "#2dd4bf", tag: "NB", label: "Network block" },
+  ioc: { c: "#9f1239", d: "#fda4af", tag: "IO", label: "Checked IOC" },
+  scan: { c: "#7e22ce", d: "#d8b4fe", tag: "SC", label: "VA scan" }, vapub: { c: "#92400e", d: "#fcd34d", tag: "VP", label: "VA public entry" },
+  satellite: { c: "#a16207", d: "#facc15", tag: "ST", label: "Satellite host" }, niam: { c: "#0369a1", d: "#38bdf8", tag: "NE", label: "NIAM node" },
+  exception: { c: "#4d7c0f", d: "#a3e635", tag: "EX", label: "Risk exception" }, service: { c: "#b91c1c", d: "#ef4444", tag: "PT", label: "Internet service" },
+  sensor: { c: "#166534", d: "#86efac", tag: "SV", label: "Sensor build" },
+  loghost: { c: "#3f6212", d: "#bef264", tag: "SP", label: "Splunk log host" }, notable: { c: "#a21caf", d: "#e879f9", tag: "NT", label: "Splunk notable" },
 };
-const color = (t: string) => TYPE[t]?.c || "#94a3b8";
+const GRAPH_CSS = `:root{--g-default:#64748b;--g-tag:#fff;${Object.entries(TYPE).map(([k, v]) => `--g-${k}:${v.c}`).join(";")}}`
+  + `.dark{--g-default:#94a3b8;--g-tag:#0b0e14;${Object.entries(TYPE).map(([k, v]) => `--g-${k}:${v.d}`).join(";")}}`;
+/** Theme-aware colour variables for the graph (React dedupes the style by href). */
+export function GraphVars() {
+  return <style href="ai-graph-vars" precedence="default">{GRAPH_CSS}</style>;
+}
+const color = (t: string) => (TYPE[t] ? `var(--g-${t})` : "var(--g-default)");
+const TAG = "var(--g-tag)";
 
 /* ---------------- ontology: the schema of the fabric ---------------- */
 const POS: Record<string, [number, number]> = {
@@ -46,6 +54,7 @@ export function OntologyView({ onPick }: { onPick: (type: string) => void }) {
   const lit = (r: any) => !hover || r.from === hover || r.to === hover;
   return (
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_300px]">
+      <GraphVars />
       <div className="relative overflow-hidden rounded-2xl border border-border bg-[radial-gradient(circle_at_30%_20%,var(--violet-soft),transparent_45%),radial-gradient(circle_at_80%_80%,var(--accent-soft),transparent_45%)]">
         <svg viewBox="0 0 1260 710" className="h-auto w-full">
           <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" className="fill-muted" /></marker></defs>
@@ -76,7 +85,7 @@ export function OntologyView({ onPick }: { onPick: (type: string) => void }) {
                 <rect x={-58} y={-26} width={116} height={52} rx={14} fill="var(--surface)" stroke={color(id)} strokeWidth={hover === id ? 2.5 : 1.5}
                   style={{ filter: "drop-shadow(0 4px 10px rgba(0,0,0,.08))" }} />
                 <circle cx={-38} cy={0} r={12} fill={color(id)} />
-                <text x={-38} y={3.5} fontSize={9} fontWeight={700} textAnchor="middle" fill="white">{TYPE[id]?.tag}</text>
+                <text x={-38} y={3.5} fontSize={9} fontWeight={700} textAnchor="middle" fill={TAG}>{TYPE[id]?.tag}</text>
                 <text x={-20} y={-4} fontSize={11.5} fontWeight={600} className="fill-fg">{SHORT[id] || t.label}</text>
                 <text x={-20} y={12} fontSize={10.5} className="fill-muted">{fmtN(t.count)}</text>
               </g>
@@ -228,6 +237,7 @@ export function GraphExplorer({ start, typeHint }: { start?: string; typeHint?: 
 
   return (
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+      <GraphVars />
       <div className="overflow-hidden rounded-2xl border border-border bg-surface shadow-card">
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
           {!pathMode ? (
@@ -239,7 +249,7 @@ export function GraphExplorer({ start, typeHint }: { start?: string; typeHint?: 
                 <div className="absolute left-0 right-0 top-10 z-20 max-h-80 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl scroll-thin">
                   {hits.rows.filter((h: any) => !typeHint || h.type === typeHint || true).map((h: any) => (
                     <button key={h.id} onClick={() => { setQ(""); setPath([]); expand(h.id, true); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-surface-2">
-                      <span className="flex size-6 items-center justify-center rounded-md text-[9px] font-bold text-white" style={{ background: color(h.type) }}>{TYPE[h.type]?.tag}</span>
+                      <span className="flex size-6 items-center justify-center rounded-md text-[9px] font-bold" style={{ background: color(h.type), color: TAG }}>{TYPE[h.type]?.tag}</span>
                       <span className="min-w-0 flex-1 truncate text-[12.5px]">{h.label}</span><span className="truncate text-[11px] text-muted">{h.sub || TYPE[h.type]?.label}</span>
                     </button>))}
                   {!hits.rows.length && <div className="p-2 text-[12px] text-muted">Nothing found</div>}
@@ -293,7 +303,7 @@ export function GraphExplorer({ start, typeHint }: { start?: string; typeHint?: 
                     onClick={(e) => { e.stopPropagation(); if (drag.current && false) return; expanded ? setSel(n.id) : expand(n.id); }}>
                     {isSel && <circle r={24} fill={color(n.type)} opacity={0.18} />}
                     <circle r={isSel ? 17 : 14} fill={color(n.type)} stroke={n.tone === "crit" ? "var(--crit)" : n.tone === "warn" ? "var(--warn)" : n.tone === "good" ? "var(--good)" : "var(--surface)"} strokeWidth={n.tone ? 3 : 2} />
-                    <text y={3.5} fontSize={8.5} fontWeight={700} textAnchor="middle" fill="white">{TYPE[n.type]?.tag}</text>
+                    <text y={3.5} fontSize={8.5} fontWeight={700} textAnchor="middle" fill={TAG}>{TYPE[n.type]?.tag}</text>
                     {!expanded && <circle cx={11} cy={-11} r={5} fill="var(--surface)" stroke={color(n.type)} />}
                     {!expanded && <text x={11} y={-8.3} fontSize={8} textAnchor="middle" fill={color(n.type)} fontWeight={700}>+</text>}
                     <text y={isSel ? 31 : 27} fontSize={10} textAnchor="middle" className="fill-fg" fontWeight={isSel ? 600 : 400} style={{ paintOrder: "stroke", stroke: "var(--surface)", strokeWidth: 3 }}>
@@ -341,7 +351,7 @@ function NodePanel({ cur, onExpand, onClose }: { cur: any; onExpand: (id: string
     <div className="max-h-[620px] overflow-y-auto rounded-2xl border border-border bg-surface shadow-card scroll-thin">
       <div className="sticky top-0 z-10 border-b border-border bg-surface/95 p-3 backdrop-blur">
         <div className="flex items-start gap-2">
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg text-[10px] font-bold text-white" style={{ background: color(n.type) }}>{TYPE[n.type]?.tag}</span>
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg text-[10px] font-bold" style={{ background: color(n.type), color: TAG }}>{TYPE[n.type]?.tag}</span>
           <div className="min-w-0 flex-1"><div className="break-words text-[13.5px] font-semibold leading-tight">{n.label}</div><div className="text-[11px] text-muted">{TYPE[n.type]?.label}</div></div>
           <button onClick={onClose} className="text-muted hover:text-fg"><X className="size-4" /></button>
         </div>

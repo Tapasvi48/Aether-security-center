@@ -8,7 +8,7 @@ import { api } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
 import { fmtDt, fmtN, fmtRel, pct } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Callout, Card, CardHeader, Checkbox, Field, Input, Kpi, KpiGrid, KV, Loading, PageHeader, SearchInput, Segmented, Select, Sheet } from "@/components/ui";
+import { Badge, Button, Callout, Card, CardHeader, Checkbox, Field, Input, Kpi, KpiGrid, KV, Loading, PageHeader, SearchInput, Segmented, Select, Sheet, Tabs } from "@/components/ui";
 import { DataTable, SimpleTable, type Column } from "@/components/data-table";
 import { Mono, SeverityBadge, SevCounts, When } from "@/components/badges";
 import { SyncProgress } from "@/components/sync-progress";
@@ -45,12 +45,10 @@ export default function TenableView() {
   return (
     <div>
       <PageHeader title="Tenable"
-        sub={<>{cfg.platform_label || "Tenable"} scans, new scan results (imported into Vulnerabilities like an uploaded scan), and Tenable assets matched to the LOB inventories.
-          {cfg.last_pull ? ` Last pull ${fmtRel(cfg.last_pull)}.` : ""}{cfg.demo ? " Sample data: a simulated Security Center." : ""}</>}
+        sub={`${cfg.platform_label || "Tenable"} scans, new results (imported into Vulnerabilities) and assets matched to the LOB inventories${cfg.last_pull ? ` · last pull ${fmtRel(cfg.last_pull)}` : ""}`}
         actions={<>
-          <Badge tone={cfg.connected ? "good" : cfg.configured ? "warn" : "neutral"}>{cfg.detail}</Badge>
+          {!cfg.demo && <Badge tone={cfg.connected ? "good" : cfg.configured ? "warn" : "neutral"}>{cfg.detail}</Badge>}
           {st?.running ? <Badge tone="info"><RefreshCw className="mr-1 inline size-3 animate-spin" />Pulling…</Badge> : null}
-          <Button onClick={() => replaceAll({ tab: "settings" })}><Settings2 /> Settings</Button>
           <Button variant="primary" disabled={st?.running || !cfg.configured} onClick={sync}><RefreshCw className={st?.running ? "animate-spin" : ""} /> Sync now</Button>
         </>} />
       {!cfg.configured && (
@@ -58,13 +56,8 @@ export default function TenableView() {
           {" "}<button className="underline" onClick={() => replaceAll({ tab: "settings" })}>Settings</button>, test, then sync.</Callout>
       )}
       {st?.running && <div className="mb-4"><SyncProgress status={st} compact /></div>}
-      <div className="mb-4 flex flex-wrap gap-1 rounded-2xl border border-border bg-surface p-1 shadow-card">
-        {TABS.map(([id, label, Icon]) => (
-          <button key={id} onClick={() => replaceAll(id === "overview" ? {} : { tab: id })}
-            className={cn("flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-[12.5px] font-medium transition",
-              tab === id ? "bg-accent text-white shadow" : "text-fg-2 hover:bg-surface-2 hover:text-fg")}><Icon className="size-3.5" />{label}</button>
-        ))}
-      </div>
+      <Tabs value={tab} onChange={(id) => replaceAll(id === "overview" ? {} : { tab: id })}
+        tabs={TABS.map(([id, label, Icon]) => ({ id, label: <span className="inline-flex items-center gap-1.5"><Icon className="size-3.5" />{label}</span> }))} />
       {tab === "overview" && <Overview s={s} go={(t, extra = {}) => replaceAll({ tab: t, ...extra })} />}
       {tab === "scans" && <Scans state={state} set={set} />}
       {tab === "assets" && <Assets state={state} set={set} replaceAll={replaceAll} staleDays={s.stale_days} />}
@@ -105,25 +98,24 @@ function Overview({ s, go }: { s: any; go: (t: string, extra?: Record<string, st
         </div>
       </Card>
       <KpiGrid>
-        <Kpi label="Scan results · 7 days" value={w7.results ?? 0} foot={`${fmtN(w7.hosts)} hosts scanned · ${fmtN(w7.new_findings)} new findings`} onClick={() => go("scans", { days: "7" })} tone="info" />
-        <Kpi label="Scan results · 30 days" value={w30.results ?? 0} foot={`${fmtN(w30.scans)} scans · ${fmtN(w30.hosts)} hosts`} onClick={() => go("scans", { days: "30" })} />
+        <Kpi label="Results · 7 days" value={w7.results ?? 0} foot={`${fmtN(w7.hosts)} hosts scanned · ${fmtN(w7.new_findings)} new findings`} onClick={() => go("scans", { days: "7" })} tone="info" />
+        <Kpi label="Results · 30 days" value={w30.results ?? 0} foot={`${fmtN(w30.scans)} scans · ${fmtN(w30.hosts)} hosts`} onClick={() => go("scans", { days: "30" })} />
         <Kpi label="Running now" value={s.running ?? 0} foot="running / queued / importing" onClick={() => go("scans", { status: "running" })} />
         <Kpi label="Inventory scanned" value={`${pct(cov.recent || 0, cov.total || 0)}%`} tone={pct(cov.recent || 0, cov.total || 0) >= 90 ? "good" : "warn"}
           foot={`${fmtN(cov.recent)} of ${fmtN(cov.total)} assets in ${s.stale_days} days`} onClick={() => go("assets", { view: "inv_stale" })} />
-        <Kpi label="Never scanned" value={cov.never ?? 0} tone={cov.never ? "crit" : "good"} foot="inventory assets Tenable never covered" onClick={() => go("assets", { view: "inv_never" })} />
+        <Kpi label="Never scanned" value={cov.never ?? 0} tone={cov.never ? "crit" : "good"} foot="inventory assets never covered" onClick={() => go("assets", { view: "inv_never" })} />
         <Kpi label="Not in inventory" value={a.not_in_inventory ?? 0} tone={a.not_in_inventory ? "warn" : "good"} foot={`of ${fmtN(a.total)} Tenable assets`} onClick={() => go("assets", { view: "not_in_inventory" })} />
         <Kpi label="Critical findings" value={sev.critical ?? 0} tone="crit" foot={`${fmtN(sev.high)} high · ${fmtN(sev.hosts_crit_high)} hosts crit/high`} />
       </KpiGrid>
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <Card>
           <CardHeader title="Recent scan results" right={<Button size="sm" variant="ghost" onClick={() => go("scans")}>All scans <ArrowUpRight className="size-3.5" /></Button>} />
           <SimpleTable rows={s.recent || []} empty="No scan results yet" onRowClick={(r: any) => go("scans", { scan: r.result_key })} columns={[
-            { key: "name", label: "Scan", render: (r: any) => <span className="font-medium">{r.name}</span> },
+            { key: "name", label: "Scan", render: (r: any) => <span className="block max-w-[260px] truncate font-medium" title={`${r.name}${r.imported === 1 ? " · imported into Vulnerabilities" : ""}`}>{r.name}</span> },
             { key: "status", label: "Status", render: (r: any) => <ScanStatus s={r.status} /> },
             { key: "finished_at", label: "Finished", render: (r: any) => r.finished_at ? <span title={r.finished_at}>{fmtRel(r.finished_at)}</span> : <span className="text-muted">–</span> },
             { key: "host_count", label: "Hosts", num: true, render: (r: any) => fmtN(r.host_count) },
             { key: "sev", label: "C / H / M / L", render: (r: any) => <SevCounts c={r.crit || 0} h={r.high || 0} m={r.med || 0} l={r.low || 0} /> },
-            { key: "imported", label: "VA", render: (r: any) => <Imported r={r} /> },
           ]} />
         </Card>
         <Card>
@@ -148,7 +140,7 @@ function Overview({ s, go }: { s: any; go: (t: string, extra?: Record<string, st
         <CardHeader title="Top critical / high findings" hint="latest Tenable result per host" />
         <SimpleTable rows={s.top || []} empty="No critical or high findings" columns={[
           { key: "severity", label: "Severity", render: (r: any) => <SeverityBadge s={r.severity} /> },
-          { key: "name", label: "Plugin", render: (r: any) => <span>{r.name} <span className="text-muted">#{r.plugin_id}</span></span> },
+          { key: "name", label: "Plugin", wrap: true, render: (r: any) => <span>{r.name} <span className="text-muted">#{r.plugin_id}</span></span> },
           { key: "vpr", label: "VPR", num: true, render: (r: any) => r.vpr ?? "–" },
           { key: "hosts", label: "Hosts", num: true, render: (r: any) => fmtN(r.hosts) },
         ]} />
@@ -167,7 +159,7 @@ function Imported({ r }: { r: any }) {
 /* ---------------- Scans ---------------- */
 function Scans({ state, set }: { state: Record<string, string>; set: (p: Record<string, any>, o?: any) => void }) {
   const cols: Column[] = [
-    { key: "name", label: "Scan", sort: "name", render: (r) => <span className="font-medium">{r.name}</span> },
+    { key: "name", label: "Scan", sort: "name", render: (r) => <span className="block max-w-[320px] truncate font-medium" title={r.name}>{r.name}</span> },
     { key: "status", label: "Status", sort: "status", render: (r) => <ScanStatus s={r.status} /> },
     { key: "finished_at", label: "Finished", sort: "finished_at", render: (r) => r.finished_at ? <When ts={r.finished_at} /> : <span className="text-muted">started {fmtRel(r.started_at)}</span> },
     { key: "policy", label: "Policy" },
@@ -217,7 +209,7 @@ function ScanDetail({ id, onClose }: { id: string; onClose: () => void }) {
             <CardHeader title="Imported as VA jobs" hint={r.import_note || undefined} />
             {(r.va_jobs || []).length ? (
               <SimpleTable rows={r.va_jobs} columns={[
-                { key: "lob", label: "LOB", render: (j: any) => <Link className="font-medium text-accent-fg hover:underline" href={`/vulnerabilities/?lob=${j.lob_id}&tab=scans`}>{j.lob} <ArrowUpRight className="inline size-3" /></Link> },
+                { key: "lob", label: "LOB", render: (j: any) => <Link className="font-medium text-accent-fg hover:underline" href={`/vulnerabilities/?lob=${j.lob_id}&vtab=scans`}>{j.lob} <ArrowUpRight className="inline size-3" /></Link> },
                 { key: "scan_id", label: "VA scan", render: (j: any) => <Mono>#{j.scan_id}</Mono> },
                 { key: "hosts", label: "Hosts", num: true, render: (j: any) => fmtN(j.hosts) },
                 { key: "new", label: "New", num: true, render: (j: any) => fmtN(j.new) },
@@ -244,7 +236,7 @@ function ScanDetail({ id, onClose }: { id: string; onClose: () => void }) {
                 <Segmented value={hs.in_inventory === "0" ? "0" : "all"} onChange={(v) => setH({ in_inventory: v === "0" ? "0" : undefined })} options={[["all", "All"], ["0", "Not in inventory"]]} />
               </>}
               columns={[
-                { key: "ip", label: "IP", sort: "ip", render: (x) => <Link className="font-mono text-[12px] text-accent-fg hover:underline" href={`/lookup/?q=${encodeURIComponent(x.ip)}`}>{x.ip}</Link> },
+                { key: "ip", label: "IP", sort: "ip", render: (x) => <Link className="font-mono text-[12px] text-accent-fg hover:underline" href={`/ip-search/?q=${encodeURIComponent(x.ip)}`}>{x.ip}</Link> },
                 { key: "hostname", label: "Host name", sort: "hostname" },
                 { key: "lob", label: "Inventory", render: (x) => x.lob ? <span>{x.lob} · <span className="text-fg-2">{x.node_name}</span></span> : <Badge tone="warn">Not in inventory</Badge> },
                 { key: "sev", label: "C / H / M / L", sort: "crit", render: (x) => <SevCounts c={x.crit || 0} h={x.high || 0} m={x.med || 0} l={x.low || 0} /> },
@@ -267,7 +259,7 @@ function Assets({ state, set, replaceAll, staleDays }: { state: Record<string, s
   const days = state.stale_days || String(staleDays || 30);
   const switchView = (v: string) => replaceAll({ tab: "assets", ...(v === "all" ? {} : { view: v }), ...(state.stale_days ? { stale_days: state.stale_days } : {}) });
   const assetCols: Column[] = [
-    { key: "ip", label: "IP", sort: "ip", render: (r) => <Link className="font-mono text-[12px] text-accent-fg hover:underline" href={`/lookup/?q=${encodeURIComponent(r.ip || r.hostname)}`}>{r.ip || "–"}</Link> },
+    { key: "ip", label: "IP", sort: "ip", render: (r) => <Link className="font-mono text-[12px] text-accent-fg hover:underline" href={`/ip-search/?q=${encodeURIComponent(r.ip || r.hostname)}`}>{r.ip || "–"}</Link> },
     { key: "hostname", label: "Host name", sort: "hostname", render: (r) => r.hostname || r.netbios || <span className="text-muted">–</span> },
     { key: "os", label: "OS", sort: "os", render: (r) => <span className="line-clamp-1 max-w-[220px]" title={r.os}>{r.os || "–"}</span> },
     { key: "inv", label: "Inventory", sort: "inv_lob", render: (r) => r.in_inventory ? <span>{r.inv_lob} · <span className="text-fg-2">{r.inv_node}</span>{r.matched_by === "hostname" && <Badge tone="outline" className="ml-1">by name</Badge>}</span> : <Badge tone="warn">Not in inventory</Badge> },
@@ -282,7 +274,7 @@ function Assets({ state, set, replaceAll, staleDays }: { state: Record<string, s
   ];
   const covCols: Column[] = [
     { key: "lob", label: "LOB", sort: "lob" },
-    { key: "ip", label: "IP", sort: "ip", render: (r) => r.ip ? <Link className="font-mono text-[12px] text-accent-fg hover:underline" href={`/lookup/?q=${encodeURIComponent(r.ip)}`}>{r.ip}</Link> : <span className="text-muted">–</span> },
+    { key: "ip", label: "IP", sort: "ip", render: (r) => r.ip ? <Link className="font-mono text-[12px] text-accent-fg hover:underline" href={`/ip-search/?q=${encodeURIComponent(r.ip)}`}>{r.ip}</Link> : <span className="text-muted">–</span> },
     { key: "node_name", label: "Node name", sort: "node_name" },
     { key: "msp", label: "MSP", sort: "msp" },
     { key: "node_type", label: "Node type" },
@@ -420,7 +412,7 @@ function SettingsTab({ st, sync }: { st: any; sync: () => void }) {
         {(st?.log || []).length > 0 && (
           <Card>
             <CardHeader title="Pull log" hint={st.running ? "live" : "last pull"} />
-            <pre className="max-h-72 overflow-auto px-4 pb-4 text-[11.5px] leading-relaxed text-fg-2 scroll-thin">{st.log.join("\n")}</pre>
+            <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words px-4 pb-4 font-mono text-[11.5px] leading-relaxed text-fg-2 scroll-thin">{st.log.join("\n")}</pre>
           </Card>
         )}
         <Card>

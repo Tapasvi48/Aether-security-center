@@ -72,7 +72,7 @@ export function SyncProgress({ status, compact }: { status: any; compact?: boole
         })}
       </ol>
       {!compact && status.log_tail?.length > 0 && (
-        <div className="mt-4 max-h-44 overflow-y-auto rounded-lg bg-[#0b0e14] p-3 font-mono text-[11.5px] leading-relaxed text-[#c9d1d9] scroll-thin">
+        <div className="mt-4 max-h-44 overflow-y-auto rounded-lg border border-border-strong bg-[#0b0e14] p-3 font-mono text-[11.5px] leading-relaxed text-[#c9d1d9] shadow-inner scroll-thin">
           {status.log_tail.map((l: any, i: number) => (
             <div key={i} className={l.level === "error" ? "text-[#ff7b72]" : l.level === "warn" ? "text-[#e3b341]" : ""}>
               <span className="text-[#6e7681]">{fmtDt(l.ts).slice(11)}</span> {l.message}
@@ -115,7 +115,7 @@ export function NotConnected({ big }: { big?: boolean }) {
 }
 
 export function nextSyncLabel(st: any) {
-  if (!st?.configured) return "Not connected";
+  if (!st?.configured) return st?.demo ? "Sample data · no live sync" : "Not connected";
   if (st.running) return st.stage;
   if (!st.interval_minutes) return "Automatic sync is off";
   const d = parseTs(st.next_sync_at);

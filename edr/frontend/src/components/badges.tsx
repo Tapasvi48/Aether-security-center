@@ -208,3 +208,17 @@ export function RiskBadge({ score, level, factors }: { score?: number | null; le
     </Badge>
   );
 }
+
+/** Empty / no-data state for a page or table: icon, one sentence of what it means, and the action to take. */
+export function EmptyState({ icon, title, children, action, className }: {
+  icon?: React.ReactNode; title: React.ReactNode; children?: React.ReactNode; action?: React.ReactNode; className?: string;
+}) {
+  return (
+    <div className={cn("mx-auto flex max-w-md flex-col items-center px-4 py-10 text-center", className)}>
+      {icon && <div className="mb-3 grid size-10 place-items-center rounded-full bg-surface-3 text-muted [&_svg]:size-5">{icon}</div>}
+      <div className="text-[13.5px] font-semibold text-fg">{title}</div>
+      {children && <div className="mt-1 text-[12.5px] text-muted">{children}</div>}
+      {action && <div className="mt-3 flex flex-wrap justify-center gap-2">{action}</div>}
+    </div>
+  );
+}

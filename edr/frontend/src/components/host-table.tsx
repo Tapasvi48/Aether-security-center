@@ -65,7 +65,7 @@ const FLAGS: [string, string][] = [
 ];
 const FLAG_KEYS = FLAGS.map(([k]) => k);
 const MORE_KEYS = ["agent_version", "sensor_level", "platform", "domain", "site", "chassis", "ip_range", "niam", "exposed", ...FLAG_KEYS];
-const MAIN_KEYS = ["q", "status", "lob", "msp", "os", "node_type", "first_from", "first_to", "last_from", "last_to", "removed_from", "removed_to"];
+const MAIN_KEYS = ["q", "status", "lob", "msp", "os", "node_type", "first_from", "first_to", "last_from", "last_to", "removed_from", "removed_to", "reinstall"];
 
 export function HostFilters({ state, set, extra, removalFilter }: { state: Record<string, string>; set: SetFn; extra?: React.ReactNode; removalFilter?: boolean }) {
   const { data: m } = useMeta();

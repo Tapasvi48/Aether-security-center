@@ -31,16 +31,16 @@ export default function Subnets() {
     { key: "assets", label: "Assets", num: true, render: (r) => <b>{fmtN(r.assets)}</b> },
     { key: "coverage", label: "EDR coverage", render: (r) => r.coverage == null ? <span className="text-muted">n/a</span> : (
       <span className="flex items-center gap-2">
-        <span className="h-1.5 w-20 overflow-hidden rounded-full bg-surface-2"><span className={cn("block h-full", r.coverage >= 95 ? "bg-good" : r.coverage >= 80 ? "bg-warn" : "bg-crit")} style={{ width: `${r.coverage}%` }} /></span>
-        <span className="text-[12px]">{r.coverage}%</span></span>) },
-    { key: "edr", label: "With EDR", num: true, render: (r) => <span title={`${r.online} online · ${r.offline} offline`}>{r.edr}</span> },
+        <span className="h-1.5 w-20 overflow-hidden rounded-full bg-surface-3"><span className={cn("block h-full", r.coverage >= 95 ? "bg-good" : r.coverage >= 80 ? "bg-warn" : "bg-crit")} style={{ width: `${r.coverage}%` }} /></span>
+        <span className="w-9 text-right text-[12px] tabular">{r.coverage}%</span></span>) },
+    { key: "edr", label: "With EDR", num: true, render: (r) => <span title={`${r.online} online · ${r.offline} offline`}>{fmtN(r.edr)}</span> },
     { key: "gap", label: "Feasible, no EDR", num: true, render: (r) => r.gap ? <b className="text-crit-fg">{r.gap}</b> : <span className="text-muted">0</span> },
     { key: "exposed", label: "Internet exposed", num: true, render: (r) => r.exposed ? <span><b className="text-serious-fg">{r.exposed}</b>
       {r.exposed_no_edr > 0 && <span className="ml-1 text-[11px] text-crit-fg">({r.exposed_no_edr} no EDR)</span>}</span> : <span className="text-muted">0</span> },
-    { key: "risk", label: "Crit / high vulns", render: (r) => (r.crit || r.high) ? <span className="font-semibold text-crit-fg">{r.crit} / {r.high}</span> : <span className="text-muted">0</span> },
+    { key: "risk", label: "Crit / high vulns", num: true, render: (r) => (r.crit || r.high) ? <span className="font-semibold text-crit-fg">{r.crit} / {r.high}</span> : <span className="text-muted">0</span> },
     { key: "lobs", label: "LOB", wrap: true, render: (r) => <span>{r.lobs || <span className="text-muted">–</span>}{r.lob_count > 1 && <Badge tone="warn" className="ml-1">mixed</Badge>}</span> },
     { key: "node_types", label: "Node types", wrap: true, render: (r) => <span className="text-[12px] text-fg-2">{r.node_types || "–"}</span> },
-    { key: "gateways", label: "Gateway", hidden: group === "gateway", render: (r) => r.gateways ? <Mono>{r.gateways}</Mono> : <span className="text-muted">–</span> },
+    { key: "gateways", label: "Gateway", hidden: group === "gateway", render: (r) => r.gateways ? <span className="block max-w-[180px] truncate" title={r.gateways}><Mono>{r.gateways}</Mono></span> : <span className="text-muted">–</span> },
     { key: "vlans", label: "VLAN", hidden: group === "vlan" || !info?.has_vlan, render: (r) => r.vlans || <span className="text-muted">–</span> },
     { key: "msps", label: "MSP", hidden: true },
     { key: "range", label: "IPs seen", hidden: group !== "subnet", render: (r) => <span className="font-mono text-[11.5px] text-muted">{r.range}</span> },
@@ -48,7 +48,8 @@ export default function Subnets() {
   return (
     <div>
       <PageHeader title="Subnets & VLANs"
-        sub="Every known asset (inventory, CrowdStrike, VA scans, NIAM) grouped by where it sits on the network: subnet, the default gateway CrowdStrike reports (agents behind one gateway share a layer-2 segment, i.e. a VLAN), or a VLAN column in your inventory." />
+        sub={<span title="Every known asset (inventory, CrowdStrike, VA scans, NIAM) grouped by where it sits on the network: subnet, the default gateway CrowdStrike reports (agents behind one gateway share a layer-2 segment, i.e. a VLAN), or a VLAN column in your inventory.">
+          Every known asset by subnet, CrowdStrike gateway (layer-2 segment) or inventory VLAN, with EDR coverage per segment</span>} />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <Segmented value={group as any} onChange={(v: string) => replaceAll({ ...(v !== "subnet" ? { group: v } : {}), ...(state.prefix ? { prefix: state.prefix } : {}) })}
           options={[["subnet", "By subnet"], ["gateway", "By gateway (VLAN)"], ["vlan", "By inventory VLAN"]] as any} />
@@ -57,13 +58,14 @@ export default function Subnets() {
       {info && group === "gateway" && !info.has_gateway && <Callout tone="info" className="mb-3">No CrowdStrike agent reports a default gateway yet (it comes with the next sync).</Callout>}
       {info && group === "vlan" && info.total <= 1 && <Callout tone="info" className="mb-3">No VLAN column found in the LOB inventories. Add a column named “VLAN” (or “VLAN ID”) to an inventory upload and it shows up here; until then, group by gateway.</Callout>}
       {s && (
-        <KpiGrid className="mb-3 grid-cols-[repeat(auto-fill,minmax(150px,1fr))]">
+        <KpiGrid className="mb-4">
           <Kpi label={noun[0].toUpperCase() + noun.slice(1)} value={s.groups} tone="info" foot={`${fmtN(s.assets)} assets`} active={!state.gap && !state.exposed && !state.mixed}
             onClick={() => replaceAll(keep())} />
           <Kpi label="With EDR gaps" value={s.with_gap} tone="crit" foot={`${fmtN(s.gap)} feasible assets without EDR`} active={state.gap === "1"} onClick={() => set({ gap: state.gap === "1" ? undefined : "1", sort: "gap" })} />
           <Kpi label="With exposed assets" value={s.exposed_groups} tone="serious" foot={`${fmtN(s.exposed_no_edr)} exposed without EDR`} active={state.exposed === "1"} onClick={() => set({ exposed: state.exposed === "1" ? undefined : "1", sort: "exposed" })} />
-          <Kpi label="Shared by several LOBs" value={s.mixed_lob} tone="warn" active={state.mixed === "1"} onClick={() => set({ mixed: state.mixed === "1" ? undefined : "1" })} />
-          <Kpi label="EDR coverage" value={s.edr + s.gap ? `${Math.round((100 * s.edr) / (s.edr + s.gap))}%` : "–"} foot={`${fmtN(s.edr)} with EDR`} />
+          <Kpi label="Shared by several LOBs" value={s.mixed_lob} tone={s.mixed_lob ? "warn" : "neutral"} foot="mixed ownership" active={state.mixed === "1"} onClick={() => set({ mixed: state.mixed === "1" ? undefined : "1" })} />
+          <Kpi label="EDR coverage" value={s.edr + s.gap ? `${Math.round((100 * s.edr) / (s.edr + s.gap))}%` : "–"} foot={`${fmtN(s.edr)} of ${fmtN(s.edr + s.gap)} feasible`}
+            tone={!(s.edr + s.gap) ? "neutral" : s.edr / (s.edr + s.gap) >= 0.95 ? "good" : s.edr / (s.edr + s.gap) >= 0.8 ? "warn" : "crit"} />
         </KpiGrid>
       )}
       <DataTable endpoint="/api/subnets" exportPath="/api/subnets/export" state={state} setState={set} fixed={params} noun={noun} storageKey={`subnets-${group}`}

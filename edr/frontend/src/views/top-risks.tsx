@@ -1,11 +1,11 @@
 "use client";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { Download, Route } from "lucide-react";
+import { Download, Route, ShieldCheck } from "lucide-react";
 import { api, downloadExcel } from "@/lib/api";
 import { useMeta, useUrlState } from "@/lib/hooks";
 import { daysAgo } from "@/lib/format";
-import { Badge, Button, Card, Checkbox, Loading, PageHeader, Select } from "@/components/ui";
+import { Badge, Button, Card, Checkbox, FilterSelect, Loading, PageHeader } from "@/components/ui";
 import { DateRange } from "@/components/date-range";
 import { EdrBadge, SevCounts } from "@/components/badges";
 
@@ -15,7 +15,7 @@ export function useFrom(v?: string) {
 }
 
 export function tone(score: number) {
-  return score >= 80 ? "bg-crit text-white" : score >= 60 ? "bg-serious text-white" : score >= 40 ? "bg-warn text-white" : "bg-surface-3 text-fg-2";
+  return score >= 80 ? "bg-crit text-white" : score >= 60 ? "bg-serious text-white" : score >= 40 ? "bg-warn-soft text-warn-fg ring-1 ring-warn/40" : "bg-surface-3 text-fg-2";
 }
 
 /** The assets to fix first: one explained score across exposure, EDR, vulnerabilities, detections, NDR, MBSS and reach. */
@@ -32,8 +32,9 @@ export default function TopRisks() {
         actions={<Button onClick={() => downloadExcel("/api/top-risks/export", params)}><Download /> Excel</Button>} />
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <DateRange label="Detections" from={from} to={state.to} onChange={(f, t) => set({ from: f ?? "all", to: t })} />
-        <Select value={state.lob} onChange={(v) => set({ lob: v })} placeholder="All LOBs" options={(meta?.lobs || []).map((l: any) => ({ value: l.id, label: l.name }))} />
-        <Select value={state.limit || "10"} onChange={(v) => set({ limit: v })} options={[["10", "Top 10"], ["25", "Top 25"], ["50", "Top 50"], ["100", "Top 100"]] as [string, string][]} />
+        <FilterSelect single label="LOB" value={state.lob} onChange={(v) => set({ lob: v || undefined })} any="All" options={(meta?.lobs || []).map((l: any) => ({ value: String(l.id), label: l.name }))} />
+        <FilterSelect single label="Show" value={state.limit && state.limit !== "10" ? state.limit : ""} onChange={(v) => set({ limit: v || undefined })} any="Top 10"
+          options={[["25", "Top 25"], ["50", "Top 50"], ["100", "Top 100"]] as [string, string][]} />
         <Checkbox checked={state.exposed === "1"} onChange={(v) => set({ exposed: v ? "1" : undefined })} label="Internet / indirectly exposed only" />
         {isFetching && <span className="text-xs text-muted">Updating…</span>}
       </div>
@@ -42,7 +43,7 @@ export default function TopRisks() {
           {data.rows.map((r: any) => (
             <Card key={r.ip || r.name} className="flex flex-wrap items-start gap-4 p-4">
               <div className="flex w-14 flex-col items-center">
-                <div className="text-[11px] text-muted">#{r.rank}</div>
+                <div className="text-[11px] tabular text-muted">#{r.rank}</div>
                 <div className={`grid size-12 place-items-center rounded-xl text-lg font-bold ${tone(r.score)}`} title="Risk points">{r.score}</div>
               </div>
               <div className="min-w-[240px] flex-1">
@@ -71,7 +72,11 @@ export default function TopRisks() {
               <div className="basis-full rounded-lg bg-accent-soft px-3 py-1.5 text-[12.5px] text-accent-fg"><b>Next action:</b> {r.action}</div>
             </Card>
           ))}
-          {!data.rows.length && <Card className="p-6 text-center text-muted">No assets with risk in this selection.</Card>}
+          {!data.rows.length && <Card className="flex flex-col items-center gap-1.5 p-8 text-center">
+            <ShieldCheck className="size-7 text-good-fg" />
+            <div className="text-[13.5px] font-medium">No asset scores any risk points in this selection</div>
+            <div className="text-[12.5px] text-muted">Widen the date range, pick another LOB or clear "exposed only".</div>
+          </Card>}
         </div>
       )}
     </div>

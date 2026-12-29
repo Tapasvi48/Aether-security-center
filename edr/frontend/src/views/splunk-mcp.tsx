@@ -6,25 +6,30 @@ import { Database, Play, RefreshCw, Save } from "lucide-react";
 import { api } from "@/lib/api";
 import { fmtDt } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Callout, Card, Checkbox, Field, Input, Loading, Modal, PageHeader, SearchInput, Tabs } from "@/components/ui";
+import { Badge, Button, Callout, Card, Checkbox, Field, Input, Loading, Modal, PageHeader, SearchInput, Segmented, Tabs } from "@/components/ui";
 import { SimpleTable } from "@/components/data-table";
 
 /** The console as an MCP client to the Splunk MCP Server app (Splunkbase 7931). External only, bearer-token auth. */
 export default function SplunkMcp() {
   const qc = useQueryClient();
-  const { data: st, refetch } = useQuery({ queryKey: ["smcp-status"], queryFn: () => api<any>("/api/splunk-mcp/status"), refetchInterval: 20_000 });
+  const { data: st, error, refetch } = useQuery({ queryKey: ["smcp-status"], queryFn: () => api<any>("/api/splunk-mcp/status"), refetchInterval: 20_000 });
   const [tab, setTab] = React.useState("tools");
-  if (!st) return <Loading />;
+  if (!st) return <Loading error={error} retry={() => refetch()} />;
   const connected = st.connected;
   return (
     <div>
       <PageHeader title="Splunk MCP Server"
-        sub="The console connects as an MCP client to your Splunk MCP Server app (Splunkbase 7931). It authenticates with a Splunk user bearer token, lists the tools the app exposes, runs them read-only by default, and records every call. The token is entered here and never shown back." />
+        sub={<span title="The console connects as an MCP client to your Splunk MCP Server app (Splunkbase 7931). It authenticates with a Splunk user bearer token, lists the tools the app exposes, runs them read-only by default, and records every call. The token is entered here and never shown back.">
+          The console as an MCP client to the Splunk MCP Server app (Splunkbase 7931): tools, read-only by default, every call audited</span>} />
       <ConnectionCard st={st} onSaved={() => { refetch(); qc.invalidateQueries({ queryKey: ["smcp-tools"] }); }} />
       {st.mode === "external" && <FetchCard st={st} onChange={() => refetch()} />}
       <div className="mt-5">
         <Tabs value={tab} onChange={setTab} tabs={[{ id: "tools", label: "Tools" }, { id: "audit", label: "Audit log" }]} />
-        {tab === "tools" && (connected ? <ToolsTab /> : <Callout className="mt-4">Connect to the Splunk MCP Server above to list and run its tools.</Callout>)}
+        {tab === "tools" && (connected ? <ToolsTab /> : (
+          <Card className="flex flex-col items-center gap-2 p-10 text-center text-[13px] text-fg-2">
+            <span className="grid size-10 place-items-center rounded-xl bg-surface-3 text-muted"><Database className="size-5" /></span>
+            Not connected to a Splunk MCP Server yet. Turn it on above, enter the URL and a bearer token, then Save &amp; connect to list its tools.
+          </Card>))}
         {tab === "audit" && <HistoryTab />}
       </div>
     </div>
@@ -53,19 +58,13 @@ function ConnectionCard({ st, onSaved }: { st: any; onSaved: () => void }) {
   return (
     <Card>
       <div className="flex items-center gap-2 px-4 pt-4">
-        <Database className="size-4" /><span className="text-[14px] font-semibold">Connection</span>
+        <Database className="size-4 text-accent-fg" /><span className="text-[14px] font-semibold">Connection</span>
         <Badge tone={tone as any} className="ml-auto">{status}</Badge>
         {st.server && <span className="text-[12px] text-muted">{st.server.name} {st.server.version}</span>}
       </div>
       <div className="grid gap-3 px-4 py-3 md:grid-cols-2 xl:grid-cols-4">
         <Field label="Enable">
-          <div className="inline-flex rounded-lg border border-border-strong bg-surface p-0.5">
-            {(["external", "off"] as const).map((m) => (
-              <button key={m} onClick={() => setF({ ...f, mode: m })}
-                className={cn("rounded-md px-3 py-1.5 text-[12.5px] font-medium", f.mode === m ? "bg-accent-soft text-accent-fg" : "text-fg-2")}>
-                {m === "external" ? "On (external)" : "Off"}</button>
-            ))}
-          </div>
+          <div><Segmented value={f.mode} onChange={(m) => setF({ ...f, mode: m })} options={[["external", "On (external)"], ["off", "Off"]]} /></div>
         </Field>
         <Field label="Splunk MCP Server URL" hint="the search head (…:8089) or the full …/services/mcp endpoint">
           <Input value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} placeholder="https://splunk-sh.example.com:8089" disabled={!on} /></Field>
@@ -77,8 +76,8 @@ function ConnectionCard({ st, onSaved }: { st: any; onSaved: () => void }) {
         </div>
       </div>
       <div className="flex items-center gap-2 px-4 pb-3">
+        <Button size="sm" variant="primary" onClick={() => save(true)} disabled={busy || !on}><RefreshCw /> Save &amp; connect</Button>
         <Button size="sm" onClick={() => save(false)} disabled={busy}><Save /> Save</Button>
-        <Button size="sm" variant="ghost" onClick={() => save(true)} disabled={busy || !on}><RefreshCw /> Save & connect</Button>
         {!f.read_only && on && <span className="text-[12px] text-warn-fg">Write tools are allowed — each still needs explicit confirmation.</span>}
       </div>
       {(test || st.error) && <div className={cn("border-t border-border px-4 py-2 text-[12.5px]", (test?.ok) ? "text-good-fg" : "text-crit-fg")}>{test?.detail || st.error}</div>}
@@ -106,7 +105,7 @@ function FetchCard({ st, onChange }: { st: any; onChange: () => void }) {
   };
   return (
     <Card className="mt-4">
-      <div className="flex items-center gap-2 px-4 pt-4"><Database className="size-4" /><span className="text-[14px] font-semibold">What to fetch from Splunk</span>
+      <div className="flex flex-wrap items-center gap-2 px-4 pt-4"><Database className="size-4 text-accent-fg" /><span className="text-[14px] font-semibold">What to fetch from Splunk</span>
         <span className="ml-auto text-[11.5px] text-muted">window: last {st.window_hours || 24}h (fixed) · last sync {st.last_alert_sync ? fmtDt(st.last_alert_sync) : "never"}</span>
       </div>
       <div className="grid gap-3 px-4 py-3 md:grid-cols-3">
@@ -187,7 +186,7 @@ function RunModal({ tool, onClose }: { tool: any; onClose: () => void }) {
               onChange={(e) => setArgs({ ...args, [name]: e.target.value })} /></Field>
         ))}
       </div>
-      <div className="flex gap-2"><Button onClick={() => go()} disabled={busy}><Play /> Run</Button>
+      <div className="flex gap-2"><Button variant="primary" loading={busy} onClick={() => go()}><Play /> Run</Button>
         <Button variant="ghost" onClick={onClose}>Close</Button></div>
       {res && <Result res={res} />}
     </Modal>

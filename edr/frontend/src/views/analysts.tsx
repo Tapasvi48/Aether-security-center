@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { api, downloadExcel } from "@/lib/api";
@@ -59,23 +60,25 @@ export default function Analysts() {
       {data.splunk_error && <Callout tone="warn" className="mb-4">Splunk: {data.splunk_error}. Showing CrowdStrike only. Connect it under Integrations.</Callout>}
       {data.splunk_simulated && <Callout tone="info" className="mb-4">Sample data: Splunk numbers are simulated.</Callout>}
       {!data.splunk_simulated && !k.cs_total && <Callout tone="warn" className="mb-4">No CrowdStrike alerts in this range{data.cs_fetched_at ? "" : " — alerts have never been fetched"}.
-        Check <a className="underline" href="/settings/">Sync &amp; settings → CrowdStrike API features</a>: the API client needs <b>Alerts: Read</b>, and analysts must assign alerts to themselves in CrowdStrike for them to count here.</Callout>}
-      <KpiGrid className="mb-4 grid-cols-[repeat(auto-fill,minmax(160px,1fr))]">
+        Check <Link className="underline" href="/settings/">Sync &amp; settings → CrowdStrike API features</Link>: the API client needs <b>Alerts: Read</b>, and analysts must assign alerts to themselves in CrowdStrike for them to count here.</Callout>}
+      <KpiGrid className="mb-4">
         <Kpi label="Alerts" value={k.total} tone="info" foot={`${fmtN(k.cs_total)} CrowdStrike · ${fmtN(k.splunk_total)} Splunk`} />
         <Kpi label="Closed" value={k.closed} tone="good" foot={k.total ? `${Math.round((100 * k.closed) / k.total)}% of alerts` : ""} />
         <Kpi label="Still open" value={k.open} tone="warn" foot="new or in progress" />
         <Kpi label="Unassigned" value={k.unassigned} tone="crit" foot="click to see them" onClick={() => show("Unassigned", "crowdstrike")} />
-        <Kpi label="Analysts" value={k.analysts} foot={`median time to close ${hrs(k.cs_mttr)}`} />
+        <Kpi label="Analysts" value={k.analysts} tone="violet" foot={`median close ${hrs(k.cs_mttr)}`} title="Median time to close a CrowdStrike alert" />
       </KpiGrid>
       <Card>
-        <CardHeader title="Per analyst" hint={`${data.from} → ${data.to} · bar: closed (green) and open (amber)`} />
+        <CardHeader title="Per analyst" hint={`${data.from} → ${data.to}`}
+          right={<span className="flex items-center gap-3 text-[11.5px] text-muted"><span className="flex items-center gap-1"><i className="inline-block size-2 rounded-sm bg-good" />closed</span>
+            <span className="flex items-center gap-1"><i className="inline-block size-2 rounded-sm bg-warn" />open</span></span>} />
         <SimpleTable rows={data.rows} empty="No alerts in this range"
           columns={[
             { key: "analyst", label: "Analyst", render: (r: any) => r.unassigned ? <Badge tone="crit">Unassigned</Badge> : <b>{r.analyst}</b> },
             { key: "now", label: "Now", render: (r: any) => {
               const a = !r.unassigned && statusOf[String(r.analyst || "").toLowerCase()];
-              return a ? <a href="/attendance/" title={a.allocatable ? "Active: gets new detections" : `Not given new detections: ${a.not_allocatable_reason}`}>
-                <Badge tone={a.tone}>{a.status_label || a.status}</Badge></a> : <span className="text-muted">–</span>;
+              return a ? <Link href="/attendance/" title={a.allocatable ? "Active: gets new detections" : `Not given new detections: ${a.not_allocatable_reason}`}>
+                <Badge tone={a.tone}>{a.status_label || a.status}</Badge></Link> : <span className="text-muted">–</span>;
             } },
             { key: "bar", label: "Alerts", render: (r: any) => (
               <span className="flex items-center gap-2">

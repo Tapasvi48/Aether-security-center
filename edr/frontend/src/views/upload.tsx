@@ -2,7 +2,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { BadgeCheck, Building2, FileClock, Radio, ShieldAlert, Tags, Waypoints, Activity } from "lucide-react";
+import { BadgeCheck, Building2, FileClock, Globe2, Radio, ScanSearch, ShieldAlert, Tags, Upload, Waypoints, Activity } from "lucide-react";
 import { api } from "@/lib/api";
 import { useMeta } from "@/lib/hooks";
 import { fmtDt, fmtN } from "@/lib/format";
@@ -55,15 +55,16 @@ export default function UploadCenter() {
       <Select className="max-w-none" value={lob[k]} onChange={(v) => setLob({ ...lob, [k]: v })} placeholder="Choose a LOB…" options={lobs.map((l) => ({ value: l.id, label: l.name }))} />
     </Field>
   );
-  const cards: { k: Kind; icon: React.ReactNode; title: string; desc: string; needsLob: boolean }[] = [
+  const cards: { k: Kind; icon: React.ReactNode; title: string; desc: string; more?: string; needsLob: boolean }[] = [
     { k: "inventory", icon: <Building2 className="size-5" />, title: "LOB inventory", needsLob: true,
       desc: "Standard template (IP, Node Name, MSP, Node Type, Domain, Live/Non Live, OS, EDR Feasible, EDR Installed, Remarks). Versioned per LOB; can be one MSP or one inventory type." },
     { k: "vulns", icon: <ShieldAlert className="size-5" />, title: "Vulnerability scan", needsLob: true,
       desc: "Nessus-format export (IP Address, Vulnerability Name, Severity, Port, Plugin ID, CVE, dates…). Tracks new / fixed findings and each host's last scan." },
-    { k: "vapub", icon: <ShieldAlert className="size-5" />, title: "VA public inventory", needsLob: false,
+    { k: "vapub", icon: <Globe2 className="size-5" />, title: "VA public inventory", needsLob: false,
       desc: "Publicly reachable hosts for the VA team (Public IP, Private IP, LOB, MS Partner, DMZ…). Checked against the LOB inventory and the communication matrix; every host is listed as internet exposed." },
-    { k: "edrlookup", icon: <FileClock className="size-5" />, title: "Match inventory to CrowdStrike (Hostname + O&M IP)", needsLob: false,
-      desc: "Upload an Excel with a Hostname and O&M IP column: matched to every CrowdStrike agent with duplicate-hostname / duplicate-IP handling, a Match-by remark and all matching AIDs. Near-miss hostnames (abc ~ abc1, ABC-01 ~ abc1) are listed for accept / reject review, and IPs carried by several agents are flagged. Also one-click download the full CrowdStrike inventory (duplicates flagged, IPv6 in all formats). Nothing is saved." },
+    { k: "edrlookup", icon: <ScanSearch className="size-5" />, title: "Match inventory to CrowdStrike (Hostname + O&M IP)", needsLob: false,
+      desc: "An Excel with Hostname and O&M IP columns, matched to every CrowdStrike agent with duplicate handling and a Match-by remark. Nothing is saved.",
+      more: "Each row gets all matching AIDs. Near-miss hostnames (abc ~ abc1, ABC-01 ~ abc1) are listed for accept / reject review, and IPs carried by several agents are flagged. Also one-click download of the full CrowdStrike inventory (duplicates flagged, IPv6 in all formats)." },
     { k: "edr", icon: <FileClock className="size-5" />, title: "Old EDR inventory", needsLob: false,
       desc: "An older CrowdStrike host export. Agents no longer in the live console are kept as “Old EDR import” in EDR history and used for matching." },
     { k: "tags", icon: <Tags className="size-5" />, title: "Agent tags (AID + MSP)", needsLob: true,
@@ -80,9 +81,9 @@ export default function UploadCenter() {
 
   return (
     <div>
-      <PageHeader title="Upload center" sub="Every file that feeds the console, in one place. Each upload is checked and previewed before anything is saved." />
+      <PageHeader title="Upload center" sub="Every file that feeds the console, in one place · each upload is checked and previewed before anything is saved" />
       {!lobs.length && (
-        <Card className="mb-4 p-4 text-[13px]">No LOBs yet — <Link href="/lobs/" className="text-accent-fg hover:underline">create a LOB</Link> first to upload inventories, scans or tags.</Card>
+        <Card className="mb-4 border-warn/40 bg-warn-soft p-4 text-[13px] text-warn-fg">No LOBs yet — <Link href="/lobs/" className="font-semibold underline">create a LOB</Link> first to upload inventories, scans or tags.</Card>
       )}
       <div className="grid gap-4 md:grid-cols-2">
         {cards.map((c) => (
@@ -91,13 +92,14 @@ export default function UploadCenter() {
               <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent-fg">{c.icon}</div>
               <div className="min-w-0">
                 <div className="text-[15px] font-semibold">{c.title}</div>
-                <div className="mt-1 text-[12.5px] text-muted">{c.desc}</div>
+                <div className="mt-1 text-[12.5px] text-muted">{c.desc}
+                  {c.more && <details className="mt-1 [&[open]>summary]:hidden"><summary className="cursor-pointer text-accent-fg hover:underline">more</summary>{c.more}</details>}</div>
               </div>
             </div>
-            <div className="mt-4 flex items-end gap-3">
+            <div className="mt-auto flex items-end gap-3 pt-4">
               {c.needsLob && <div className="flex-1"><LobPicker k={c.k} /></div>}
-              <Button variant="primary" className={c.needsLob ? "" : "ml-auto"} disabled={c.needsLob && !pick(c.k)}
-                onClick={() => setOpen({ kind: c.k, lob: c.needsLob ? pick(c.k) : undefined })}>Upload…</Button>
+              <Button variant="primary" className={c.needsLob ? "" : "ml-auto"} disabled={c.needsLob && !pick(c.k)} title={c.needsLob && !pick(c.k) ? "Choose a LOB first" : undefined}
+                onClick={() => setOpen({ kind: c.k, lob: c.needsLob ? pick(c.k) : undefined })}><Upload /> Upload…</Button>
             </div>
           </Card>
         ))}
@@ -105,10 +107,10 @@ export default function UploadCenter() {
       <Card className="mt-5">
         <CardHeader title="Upload history" hint="latest first" />
         <SimpleTable rows={recent.data || []} maxHeight="480px" empty="Nothing uploaded yet" columns={[
-          { key: "when", label: "When", render: (r: any) => fmtDt(r.when) },
+          { key: "when", label: "When", render: (r: any) => <span className="tabular">{fmtDt(r.when)}</span> },
           { key: "type", label: "Type", render: (r: any) => <Badge tone={r.type === "Inventory" ? "info" : r.type === "Vulnerability scan" ? "crit" : r.type === "NIAM dump" ? "violet" : "outline"}>{r.type}</Badge> },
-          { key: "lob", label: "LOB" }, { key: "file", label: "File" }, { key: "by", label: "By" },
-          { key: "detail", label: "Result", wrap: true },
+          { key: "lob", label: "LOB" }, { key: "file", label: "File", render: (r: any) => <span className="block max-w-[260px] truncate" title={r.file}>{r.file}</span> }, { key: "by", label: "By" },
+          { key: "detail", label: "Result", wrap: true, render: (r: any) => <span className="text-[12px] text-fg-2">{r.detail}</span> },
         ]} />
       </Card>
       {open?.kind === "inventory" && open.lob && <UploadWizard lob={open.lob} open onOpenChange={(o) => !o && setOpen(null)} />}

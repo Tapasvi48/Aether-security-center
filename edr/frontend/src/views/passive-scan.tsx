@@ -8,7 +8,7 @@ import { api, apiUpload } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
 import { fmtDt, fmtN, fmtRel } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Callout, Card, CardHeader, Field, FilterSelect, Input, Kpi, KpiGrid, Loading, Modal, PageHeader, SearchInput, Select, Spinner, useConfirm } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, Field, FilterSelect, Input, Kpi, KpiGrid, Loading, Modal, PageHeader, SearchInput, Select, Spinner, useConfirm } from "@/components/ui";
 import { ClassBadge, ClassifyBar, WhoisCell, WhoisFilters } from "@/components/whois";
 import { DataTable, type Column } from "@/components/data-table";
 import { Mono } from "@/components/badges";
@@ -42,7 +42,6 @@ export default function PassiveScan() {
   const [busy, setBusy] = React.useState(false);
   const [upload, setUpload] = React.useState(false);
   const [sel, setSel] = React.useState<Set<string>>(new Set());
-  const [total, setTotal] = React.useState(0);
   const confirm = useConfirm();
   const st = useQuery({ queryKey: ["passive-status"], queryFn: () => api<any>("/api/passive/status"),
     refetchInterval: (q) => ((q.state.data as any)?.job?.running ? 1200 : false) });
@@ -91,21 +90,21 @@ export default function PassiveScan() {
   return (
     <div>
       <PageHeader title="Internet DB scan (passive)"
-        sub="What the internet already sees on your public IPs: open ports, known CVEs, software, hostnames and tags from Shodan InternetDB. Passive: nothing is sent to the assets; only the public IP is sent to Shodan. Private IPs are looked up through their public / NAT IP."
+        sub={<span title="What the internet already sees on your public IPs: open ports, known CVEs, software, hostnames and tags from Shodan InternetDB. Passive: nothing is sent to the assets; only the public IP is sent to Shodan. Private IPs are looked up through their public / NAT IP.">
+          Open ports, CVEs and software the internet already sees on your public IPs (Shodan InternetDB, passive){st.data.demo ? <> · <span className="text-violet-fg">sample data</span></> : null}</span>}
         actions={<>
-          <Button onClick={() => setUpload(true)}><FileSpreadsheet /> Scan an Excel file</Button>
           <Link href="/inventory/"><Button><Radar /> Select from All inventory</Button></Link>
+          <Button variant="primary" onClick={() => setUpload(true)}><FileSpreadsheet /> Scan an Excel file</Button>
         </>} />
-      {st.data.demo && <Callout tone="info" className="mb-4">Sample data mode: InternetDB answers are simulated.</Callout>}
-      <KpiGrid className="mb-4 grid-cols-[repeat(auto-fill,minmax(160px,1fr))]">
+      <KpiGrid className="mb-4">
         <Kpi label="Public IPs looked up" value={s.ips} tone="info" foot={s.last ? `last ${fmtRel(s.last)}` : "none yet"} active={!state.show} onClick={() => replaceAll({})} />
         <Kpi label="With open ports" value={s.with_ports} tone="crit" foot="seen from the internet" active={state.show === "ports"} onClick={() => replaceAll({ show: "ports" })} />
         <Kpi label="With known CVEs" value={s.with_vulns} tone="serious" active={state.show === "vulns"} onClick={() => replaceAll({ show: "vulns" })} />
-        <Kpi label="Errors" value={s.errors} foot="retry later" active={state.show === "error"} onClick={() => replaceAll({ show: "error" })} />
+        <Kpi label="Errors" value={s.errors} tone={s.errors ? "warn" : "neutral"} foot={s.errors ? "retry later" : "no failed lookup"} active={state.show === "error"} onClick={() => replaceAll({ show: "error" })} />
       </KpiGrid>
-      <div className="mb-4 grid gap-4 lg:grid-cols-2">
+      <div className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
-          <CardHeader title={<span className="flex items-center gap-2"><Search className="size-4" /> Scan one IP now</span>} hint="public IP, or a private IP with a known public / NAT IP" />
+          <CardHeader title={<span className="flex items-center gap-2"><Search className="size-4 text-accent-fg" /> Scan one IP now</span>} hint="public IP, or a private IP with a known public / NAT IP" />
           <div className="flex gap-2 px-4 pb-3">
             <Input className="flex-1" placeholder="e.g. 203.0.113.10 or 10.10.0.16" value={ip} onChange={(e) => setIp(e.target.value)} onKeyDown={(e) => e.key === "Enter" && scanOne()} />
             <Button variant="primary" loading={busy} onClick={scanOne}>Scan</Button>
@@ -131,12 +130,17 @@ export default function PassiveScan() {
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-3"><div className="h-full bg-accent transition-all" style={{ width: `${(100 * job.done) / Math.max(1, job.total)}%` }} /></div>
               </div>
             )}
-            {!st.data.jobs.length && !job.running && <div className="text-[12.5px] text-muted">No scan jobs yet.</div>}
+            {!st.data.jobs.length && !job.running && (
+              <div className="flex flex-col items-center gap-2 py-3 text-center text-[12.5px] text-fg-2">
+                <span className="grid size-9 place-items-center rounded-xl bg-surface-3 text-muted"><Radar className="size-4" /></span>
+                No scan jobs yet. Scan an Excel file of IPs, or tick assets on All inventory and scan them.
+                <Button size="sm" onClick={() => setUpload(true)}><FileSpreadsheet /> Scan an Excel file</Button>
+              </div>)}
             <div className="max-h-64 space-y-2 overflow-auto">
             {st.data.jobs.map((j: any) => (
               <div key={j.id} className={cn("flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-[12.5px]", state.job === String(j.id) ? "border-accent bg-accent-soft/40" : "border-border")}>
-                <Badge tone="info">{j.source}</Badge><span className="truncate font-mono text-[12px]">{j.note}</span>
-                <span className="ml-auto">{fmtN(j.done ?? 0)} / {fmtN(j.total)} · <b className="text-crit-fg">{fmtN(j.found ?? 0)}</b> with ports{j.skipped?.length ? ` · ${j.skipped.length} skipped` : ""}</span>
+                <Badge tone="info">{j.source}</Badge><span className="min-w-0 max-w-[220px] truncate font-mono text-[12px]" title={j.note}>{j.note}</span>
+                <span className="ml-auto tabular">{fmtN(j.done ?? 0)} / {fmtN(j.total)} · <b className="text-crit-fg">{fmtN(j.found ?? 0)}</b> with ports{j.skipped?.length ? ` · ${j.skipped.length} skipped` : ""}</span>
                 <span className="text-[11.5px] text-muted">{fmtRel(j.started_at)}</span>
                 <Button size="sm" variant="ghost" title="show this scan's results" onClick={() => replaceAll(state.job === String(j.id) ? {} : { job: String(j.id) })}>{state.job === String(j.id) ? "All results" : `Results (${fmtN(j.kept ?? 0)})`}</Button>
                 <Button size="sm" variant="ghost" title="delete this scan and its results" disabled={job.running && job.id === j.id} onClick={() => delJob(j)}><Trash2 className="size-3.5" /></Button>
@@ -149,12 +153,11 @@ export default function PassiveScan() {
       <ClassifyBar universe="passive" selected={sel} onDone={() => setSel(new Set())} />
       <DataTable endpoint="/api/passive/results" exportPath="/api/passive/results/export" state={state} setState={set} noun="public IPs" storageKey="passive"
         rowKey={(r: any) => r.ip} onReset={() => replaceAll({})} sortable={false} columns={cols} selected={sel} onSelectedChange={setSel}
-        onData={(d: any) => setTotal(d.total)}
         toolbar={sel.size > 0 && <Button size="sm" variant="danger" onClick={delSelected}><Trash2 /> Delete {fmtN(sel.size)}</Button>}
         filters={<>
           <SearchInput className="w-72" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="IP, asset, CVE, hostname…" />
           <FilterSelect single label="Show" value={state.show} onChange={(v) => set({ show: v })} any="All" options={[["ports", "Open ports"], ["vulns", "Known CVEs"], ["none", "No data"], ["error", "Errors"]]} />
-          <Input className="w-28" placeholder="Port e.g. 3389" value={state.port || ""} onChange={(e) => set({ port: e.target.value.replace(/\D/g, "") })} />
+          <Input className="w-32" placeholder="Port, e.g. 3389" value={state.port || ""} onChange={(e) => set({ port: e.target.value.replace(/\D/g, "") })} />
           <WhoisFilters facetsPath="/api/passive/whois-facets" state={state} set={set} />
           {state.job && <Badge tone="info">scan #{state.job}<button className="ml-1" onClick={() => set({ job: undefined })}>×</button></Badge>}
         </>} />

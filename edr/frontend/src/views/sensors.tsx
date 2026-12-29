@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { FileSpreadsheet, RefreshCw } from "lucide-react";
 import { api, downloadExcel } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
-import { fmtDt, fmtN } from "@/lib/format";
+import { fmtN, fmtRel, pct } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Badge, Button, Callout, Card, CardHeader, FilterSelect, Kpi, KpiGrid, Loading, PageHeader, SearchInput, Tabs } from "@/components/ui";
 import { SimpleTable } from "@/components/data-table";
@@ -37,29 +37,30 @@ export default function Sensors() {
   return (
     <div>
       <PageHeader title="Sensor versions & OS support"
-        sub={<>Builds CrowdStrike tags N / N-1 / N-2 (Sensor update policies API), which sensor every agent runs, and which operating systems the sensor supports — the same list <Link className="underline" href="/feasibility/">EDR feasibility</Link> decides with.
-          {data.fetched?.at ? ` Fetched ${fmtDt(data.fetched.at)}${data.fetched.kernels ? ` · ${fmtN(data.fetched.kernels)} Linux kernels` : ""}.` : " Not fetched from CrowdStrike yet."}</>}
-        actions={<><Button onClick={() => downloadExcel("/api/sensor-support/export")}><FileSpreadsheet /> Download Excel</Button>
-          <Button loading={busy} onClick={refresh}><RefreshCw /> Refresh from CrowdStrike</Button></>} />
+        sub={<>N / N-1 / N-2 builds, the sensor each agent runs, and the OS support list <Link className="text-accent-fg hover:underline" href="/feasibility/">EDR feasibility</Link> uses
+          {data.fetched?.at ? <> · fetched {fmtRel(data.fetched.at)}{data.fetched.kernels ? ` · ${fmtN(data.fetched.kernels)} Linux kernels` : ""}</> : " · not fetched from CrowdStrike yet"}</>}
+        actions={<><Button onClick={() => downloadExcel("/api/sensor-support/export")}><FileSpreadsheet /> Excel</Button>
+          <Button variant="primary" loading={busy} onClick={refresh}><RefreshCw /> Refresh from CrowdStrike</Button></>} />
       {data.fetched?.kernel_error && <Callout tone="warn" className="mb-4">Supported kernels: {data.fetched.kernel_error}</Callout>}
-      <div className="mb-4 grid gap-3 md:grid-cols-3">
+      <div className="mb-4 grid gap-3 grid-cols-[repeat(auto-fit,minmax(300px,1fr))]">
         {Object.entries(data.builds).map(([p, bs]: [string, any]) => (
-          <Card key={p} className="p-3">
-            <div className="mb-2 text-[12.5px] font-semibold">{p}</div>
+          <Card key={p} className="px-4 py-3">
+            <div className="mb-2 flex items-center gap-2 text-[13px] font-semibold">{p} <span className="text-[11.5px] font-normal text-muted">sensor builds</span></div>
             <div className="space-y-1 text-[12.5px]">
               {bs.map((b: any) => <div key={b.tag} className="flex items-center gap-2"><Badge tone={LV_TONE[b.tag] || "neutral"}>{b.tag}</Badge><span className="font-mono">{b.version}</span>
                 <span className="ml-auto text-[11.5px] text-muted">release {b.release} · {b.stage}</span></div>)}
+              {!bs.length && <div className="text-[12px] text-muted">No builds tagged for this platform</div>}
             </div>
           </Card>
         ))}
         {!Object.keys(data.builds).length && <Callout tone="warn">No sensor builds yet: the API client needs <b>Sensor update policies: Read</b>.</Callout>}
       </div>
-      <KpiGrid className="mb-4 grid-cols-[repeat(auto-fill,minmax(150px,1fr))]">
-        <Kpi label="Agents" value={total} tone="info" />
-        <Kpi label="On N" value={lv("N")} tone="good" href="/assets/?sensor_level=N" />
-        <Kpi label="On N-1" value={lv("N-1")} tone="info" href="/assets/?sensor_level=N-1" />
-        <Kpi label="On N-2" value={lv("N-2")} tone="warn" href="/assets/?sensor_level=N-2" />
-        <Kpi label="Older than N-2" value={lv("older")} tone="crit" href="/assets/?sensor_level=older" />
+      <KpiGrid className="mb-4">
+        <Kpi label="Agents" value={total} tone="info" foot={`${fmtN(data.fleet.length)} sensor versions`} />
+        <Kpi label="On N" value={lv("N")} tone="good" foot={`${pct(lv("N"), total)}% · latest build`} href="/assets/?sensor_level=N" />
+        <Kpi label="On N-1" value={lv("N-1")} tone="info" foot={`${pct(lv("N-1"), total)}% of agents`} href="/assets/?sensor_level=N-1" />
+        <Kpi label="On N-2" value={lv("N-2")} tone="warn" foot={`${pct(lv("N-2"), total)}% of agents`} href="/assets/?sensor_level=N-2" />
+        <Kpi label="Older than N-2" value={lv("older")} tone="crit" foot={`${pct(lv("older"), total)}% · update these`} href="/assets/?sensor_level=older" />
       </KpiGrid>
       <Tabs value={tab} onChange={(v) => replaceAll(v === "fleet" ? {} : { tab: v })} tabs={[
         { id: "fleet", label: "Agents per version", count: data.fleet.length }, { id: "os", label: "Supported OS", count: data.catalog.length },
@@ -70,7 +71,7 @@ export default function Sensors() {
         { key: "level", label: "Level", render: (r: any) => <Badge tone={LV_TONE[r.level] || "neutral"}>{r.level || "–"}</Badge> },
         { key: "agents", label: "Agents", num: true, render: (r: any) => <Link className="font-semibold text-accent-fg hover:underline" href={`/assets/?agent_version=${encodeURIComponent(r.version)}`}>{fmtN(r.agents)}</Link> },
         { key: "online", label: "Online", num: true },
-        { key: "share", label: "Share", render: (r: any) => <span className="flex items-center gap-2"><span className="h-1.5 w-24 overflow-hidden rounded-full bg-surface-3"><span className="block h-full bg-accent" style={{ width: `${(100 * r.agents) / Math.max(1, total)}%` }} /></span><span className="text-[11.5px] text-muted">{Math.round((100 * r.agents) / Math.max(1, total))}%</span></span> },
+        { key: "share", label: "Share", render: (r: any) => <span className="flex items-center gap-2"><span className="h-1.5 w-24 overflow-hidden rounded-full bg-surface-3"><span className="block h-full bg-accent" style={{ width: `${(100 * r.agents) / Math.max(1, total)}%` }} /></span><span className="tabular text-[11.5px] text-muted">{Math.round((100 * r.agents) / Math.max(1, total))}%</span></span> },
       ]} /></Card>}
       {tab === "os" && <Card>
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-3.5 py-2.5">

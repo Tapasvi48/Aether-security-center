@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Radio, ScanSearch, ShieldCheck } from "lucide-react";
 import { api } from "@/lib/api";
 import { useRouter } from "next/navigation";
-import { useMeta } from "@/lib/hooks";
+import { useMeta, useUrlState } from "@/lib/hooks";
 import { fmtN, pct } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Card, CardHeader, Loading, PageHeader, Segmented } from "@/components/ui";
@@ -16,7 +16,9 @@ import { CoverageTable } from "@/components/coverage-table";
 export default function Coverage() {
   const router = useRouter();
   const { data: meta } = useMeta();
-  const [mode, setMode] = React.useState<"lob" | "msp">("lob");
+  const [state, , replaceAll] = useUrlState();
+  const mode: "lob" | "msp" = state.by === "msp" ? "msp" : "lob";
+  const setMode = (m: "lob" | "msp") => replaceAll(m === "msp" ? { by: "msp" } : {});
   const { data, error, refetch } = useQuery({ queryKey: ["coverage"], queryFn: () => api<any>("/api/coverage") });
   const { data: reg } = useQuery({ queryKey: ["registry-summary"], queryFn: () => api<any>("/api/registry/summary") });
   if (!data) return <Loading error={error} retry={() => refetch()} />;
@@ -36,15 +38,15 @@ export default function Coverage() {
   return (
     <div>
       <PageHeader title="Coverage gaps"
-        sub="Every LOB inventory node checked against the three sources: a CrowdStrike agent, the NIAM dump and a vulnerability scan. Click a gap to open those nodes in All inventory." />
+        sub="Every LOB inventory node checked for a CrowdStrike agent, a NIAM record and a vulnerability scan. Click a gap to list those nodes." />
       <div className="grid gap-4 md:grid-cols-3">
         {gaps.map((g) => {
-          const on = false;
           return (
-            <Card key={g.k} className={cn("cursor-pointer p-5 transition-colors hover:border-accent", on && "border-accent ring-2 ring-accent/20")} onClick={() => pick(g.k)}>
+            <Card key={g.k} role="link" tabIndex={0} className="cursor-pointer p-5 transition-all hover:-translate-y-px hover:border-accent hover:shadow-pop"
+              onClick={() => pick(g.k)} onKeyDown={(e) => e.key === "Enter" && pick(g.k)}>
               <div className="flex items-center gap-2 text-[13px] font-medium text-fg-2"><g.icon className="size-4" /> {g.title} gap</div>
               <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-[32px] font-semibold leading-none tracking-tight text-crit-fg">{fmtN(g.gap)}</span>
+                <span className={cn("text-[32px] font-semibold leading-none tracking-tight tabular", g.gap ? "text-crit-fg" : "text-good-fg")}>{fmtN(g.gap)}</span>
                 <span className="text-[13px] text-muted">of {fmtN(g.of)} · {g.of ? `${pct(g.have, g.of)}% covered` : "–"}</span>
               </div>
               <div className="mt-1 text-[12px] text-muted">{g.sub}</div>
@@ -55,7 +57,7 @@ export default function Coverage() {
       </div>
 
       <Card className="mt-4">
-        <CardHeader title="Assets not in inventory" hint="found by CrowdStrike, a VA scan or the NIAM dump, but in no uploaded inventory · EDR applicability is unknown for these; NIAM applies to all" />
+        <CardHeader title="Assets not in inventory" hint="found by CrowdStrike, a VA scan or the NIAM dump, but in no uploaded inventory" />
         <div className="grid gap-3 px-4 pb-4 sm:grid-cols-2 xl:grid-cols-5">
           {[
             ["Not in any inventory", reg?.not_in_inventory, "/inventory/?missing=inventory", "var(--violet)", "total, one per IP"],
@@ -64,7 +66,7 @@ export default function Coverage() {
             ["In the NIAM dump", reg?.not_inv_niam, "/inventory/?missing=inventory&has=niam", "var(--fg)", "network element not in any LOB"],
             ["Also missing from NIAM", reg?.not_inv_not_niam, "/inventory/?missing=inventory|niam", "var(--crit)", "NIAM gap outside the inventories"],
           ].map(([l, n, href, color, foot]) => (
-            <Link key={l as string} href={href as string} className="rounded-xl border border-border p-3 transition-colors hover:border-accent">
+            <Link key={l as string} href={href as string} className="rounded-xl border border-border bg-surface-2/40 p-3 transition-colors hover:border-accent">
               <div className="text-[12px] font-medium text-fg-2">{l}</div>
               <div className="mt-1 text-[24px] font-semibold leading-none tabular" style={{ color: color as string }}>{reg ? fmtN((n as number) || 0) : "–"}</div>
               <div className="mt-1 text-[11px] text-muted">{foot}</div>

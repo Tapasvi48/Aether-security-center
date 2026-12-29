@@ -3,7 +3,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Crosshair, ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
+import { Crosshair, History, ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
 import { api } from "@/lib/api";
 import { fmtRel } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -32,9 +32,10 @@ export function IocChecker({ initial = "", autoRun = false, compact = false }: {
       <Card className="p-3">
         <textarea className={cn("w-full rounded-lg border border-border-strong bg-surface p-2.5 font-mono text-[12.5px]", compact ? "h-16" : "h-28")} value={text}
           onChange={(e) => setText(e.target.value)} placeholder={"One per line or separated by spaces: IPs, domains, URLs, MD5 / SHA1 / SHA256\n185.220.101.4\nevil-update.xyz\n44d88612fea8a8f36de82e1278abb02f"} />
-        <div className="mt-2 flex items-center gap-2">
-          <Button variant="primary" loading={busy} onClick={() => run()}><Crosshair /> Check</Button>
-          <span className="text-[11.5px] text-muted">CrowdStrike threat intel and custom IOCs (direct API with the sync's credentials — Falcon MCP not needed) · sightings in detections, NDR and assets · WHOIS / InternetDB / GreyNoise / VirusTotal for public IPs · up to 50 values</span>
+        <div className="mt-2 flex items-center gap-3">
+          <Button variant="primary" loading={busy} disabled={!text.trim()} onClick={() => run()}><Crosshair /> Check</Button>
+          <span className="text-[11.5px] leading-snug text-muted" title="CrowdStrike threat intel and custom IOCs use the CrowdStrike API directly with the sync's credentials (Falcon MCP not needed). WHOIS / InternetDB / GreyNoise / VirusTotal are asked only for public IPs.">
+            CrowdStrike intel and custom IOCs · sightings in detections, NDR and assets · WHOIS, InternetDB, GreyNoise, VirusTotal for public IPs · up to 50 values</span>
         </div>
       </Card>
       {busy && <Card className="p-6"><Loading /></Card>}
@@ -94,14 +95,21 @@ const Block = ({ title, children }: { title: string; children: React.ReactNode }
 
 export function IocRecent() {
   const { data } = useQuery({ queryKey: ["ioc-recent"], queryFn: () => api<any>("/api/ioc/recent") });
-  if (!data?.rows?.length) return null;
+  if (!data) return null;
+  if (!data.rows?.length) return (
+    <Card className="flex flex-col items-center gap-1.5 p-6 text-center">
+      <History className="size-6 text-muted" />
+      <div className="text-[13px] font-medium">No checks yet</div>
+      <div className="text-[12px] text-muted">Every verdict is kept here as team memory: the next person to check the same value sees it.</div>
+    </Card>
+  );
   return (
-    <Card>
-      <CardHeader title="Recent checks" hint="team memory: the last verdict shows next time someone checks the same value" />
+    <Card className="self-start">
+      <CardHeader title="Recent checks" hint={<span title="Team memory: the last verdict shows next time someone checks the same value">team memory</span>} />
       <div className="px-4 pb-3 text-[12.5px]">
         {data.rows.slice(0, 15).map((r: any) => (
           <div key={r.id} className="flex items-center gap-2 border-t border-border py-1.5 first:border-0">
-            <span className="truncate font-mono">{r.value}</span><Badge tone={VERDICT_TONE[r.verdict] as any}>{r.verdict}</Badge>
+            <span className="min-w-0 truncate font-mono" title={r.value}>{r.value}</span><Badge tone={VERDICT_TONE[r.verdict] as any}>{r.verdict}</Badge>
             <span className="ml-auto shrink-0 text-[11px] text-muted">{fmtRel(r.at)}</span>
           </div>
         ))}

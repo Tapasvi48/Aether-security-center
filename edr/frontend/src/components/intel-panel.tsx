@@ -74,7 +74,7 @@ export function IntelPanel({ ip, showAsset }: { ip: string; showAsset?: boolean 
           value={pv.status === "ok" ? (cves.length ? `${cves.length} CVE${cves.length > 1 ? "s" : ""}` : "None") : "–"} sub={cves.slice(0, 2).join(", ")} />
         <Tile icon={ShieldAlert} label="VirusTotal" href={`https://www.virustotal.com/gui/ip-address/${ip}`} sample={d.demo} tone={!vt ? "neutral" : vt.malicious ? "crit" : vt.suspicious ? "warn" : "good"}
           value={!d.virustotal_key ? "No API key" : !vt ? (d.virustotal_error ? "Not available" : "–") : vt.not_found ? "Not in VirusTotal" : vtBad ? `${vtBad} / ${vtTotal} vendors flag it` : `Clean · 0 / ${vtTotal}`}
-          sub={!d.virustotal_key ? <Link className="text-accent-fg hover:underline" href="/connectors/">add a free key under Integrations</Link>
+          sub={!d.virustotal_key ? <Link className="text-accent-fg hover:underline" href="/connectors/">add a free key under Connectors</Link>
             : d.virustotal_error || (vt ? `reputation ${vt.reputation ?? 0}${vt.as_owner ? ` · ${vt.as_owner}` : ""}` : undefined)} />
         <Tile icon={Globe2} label="GreyNoise" href={`https://viz.greynoise.io/ip/${ip}`} sample={d.demo} tone={gn.gn_noise ? "crit" : gn.gn_riot ? "info" : gn.gn_at ? "good" : "neutral"}
           value={!gn.gn_at ? "–" : gn.gn_noise ? "Seen scanning the internet" : gn.gn_riot ? "Known benign service" : "Not seen scanning"}
@@ -83,7 +83,7 @@ export function IntelPanel({ ip, showAsset }: { ip: string; showAsset?: boolean 
       {(ports.length > 0 || cves.length > 0 || (pv.cpes || []).length > 0 || (pv.hostnames || []).length > 0) && (
         <div className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2 border-t border-border px-4 py-3 text-[12.5px]">
           {ports.length > 0 && <><span className="text-muted">Open ports</span><span className="flex flex-wrap gap-1">{ports.map((p) =>
-            <span key={p} className={cn("rounded-md border px-1.5 py-px font-mono text-[11px]", RISKY.has(p) ? "border-crit/40 bg-crit-soft text-crit-fg" : "border-border bg-surface-2")}>{p}</span>)}</span></>}
+            <span key={p} className={cn("rounded-md border px-1.5 py-px font-mono text-[11px]", RISKY.has(p) ? "border-crit/40 bg-crit-soft text-crit-fg" : "border-border bg-surface-2 text-fg-2")}>{p}</span>)}</span></>}
           {cves.length > 0 && <><span className="text-muted">CVEs</span><span className="flex flex-wrap gap-1">{cves.map((c) =>
             <a key={c} href={`https://nvd.nist.gov/vuln/detail/${c}`} target="_blank" rel="noopener noreferrer"><Badge tone="serious">{c}</Badge></a>)}</span></>}
           {(pv.cpes || []).length > 0 && <><span className="text-muted">Software</span><span className="text-fg-2">{pv.cpes.map((c: string) => c.replace(/^cpe:\/[aoh]:/, "")).join(", ")}</span></>}
@@ -112,7 +112,7 @@ export function VirusTotalCard() {
     try { await api("/api/intel/config", { method: "PUT", body: { virustotal_key: k } }); setKey(""); refetch(); toast.success(k ? "VirusTotal key saved" : "VirusTotal key removed"); }
     catch (e: any) { toast.error(e.message); } finally { setBusy(false); }
   };
-  const test = async () => { const r = await api<any>("/api/intel/test", { method: "POST" }); toast[r.ok ? "success" : "error"](r.detail); };
+  const test = async () => { try { const r = await api<any>("/api/intel/test", { method: "POST" }); toast[r.ok ? "success" : "error"](r.detail); } catch (e: any) { toast.error(e.message); } };
   return (
     <Card className="p-4">
       <div className="mb-1 flex items-center gap-2 text-[14px] font-semibold"><KeyRound className="size-4" /> VirusTotal
@@ -120,7 +120,7 @@ export function VirusTotalCard() {
       <div className="mb-3 text-[12.5px] text-muted">Asset 360 shows how many security vendors flag a public IP. Needs a free VirusTotal account → API key
         (free tier: 4 lookups a minute, 500 a day; answers are cached). Only the IP address is sent.</div>
       <div className="flex flex-wrap gap-2">
-        <input type="password" autoComplete="off" className="h-8.5 min-w-[260px] flex-1 rounded-lg border border-border-strong bg-surface px-2.5 text-[13px]"
+        <input type="password" autoComplete="off" className="h-8.5 min-w-[260px] flex-1 rounded-lg border border-border-strong bg-surface px-2.5 text-[13px] text-fg placeholder:text-muted focus:outline-2 focus:outline-accent"
           placeholder={data?.virustotal_key_set ? "•••••••• (enter a new key to replace)" : "Paste your VirusTotal API key"} value={key} onChange={(e) => setKey(e.target.value)} />
         <Button variant="primary" loading={busy} disabled={!key} onClick={() => save(key)}>Save</Button>
         {data?.virustotal_key_set && <><Button onClick={test}>Test</Button><Button variant="ghost" onClick={() => save("")}>Remove</Button></>}

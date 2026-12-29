@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
-import { daysAgo, fmtDt, fmtN, fmtRel } from "@/lib/format";
+import { daysAgo, fmtDt, fmtN, fmtRel, shortDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Badge, Button, Callout, Card, FilterSelect, Kpi, KpiGrid, Loading, PageHeader, SearchInput, Checkbox } from "@/components/ui";
 import { DataTable, type Column } from "@/components/data-table";
@@ -15,6 +15,8 @@ const SEV_TONE: Record<string, any> = { Critical: "crit", High: "serious", Mediu
 const SRC_TONE: Record<string, string> = { CrowdStrike: "bg-crit-soft text-crit-fg", Splunk: "bg-accent-soft text-accent-fg", "Seceon NDR": "bg-violet-soft text-violet-fg" };
 const SOURCES = ["CrowdStrike", "Splunk", "Seceon NDR"];
 const SRC_BAR: Record<string, string> = { CrowdStrike: "bg-crit", Splunk: "bg-accent", "Seceon NDR": "bg-violet" };
+/** "in_progress" / "closed" / "Closed" -> "In progress" / "Closed": one spelling whatever the source sends */
+const statusLabel = (s?: string) => { const t = (s || "new").replace(/_/g, " ").toLowerCase(); return t.charAt(0).toUpperCase() + t.slice(1); };
 
 /** Recent alerts from CrowdStrike, Splunk ES and Seceon NDR in one feed, each linked to its asset. */
 export default function Alerts() {
@@ -35,7 +37,7 @@ export default function Alerts() {
       <span className="font-medium">{r.asset || r.ip}</span>{r.ip && r.asset && <span className="block font-mono text-[11px] text-muted">{r.ip}</span>}</Link> : <span className="text-muted">–</span> },
     { key: "lobs", label: "LOB", render: (r) => r.lobs || <span className="text-muted">–</span> },
     { key: "exposed", label: "Internet", render: (r) => r.exposed ? <Badge tone="crit">exposed</Badge> : null },
-    { key: "status", label: "Status", render: (r) => <Badge tone={/closed|resolved/i.test(r.status || "") ? "good" : /progress|investig/i.test(r.status || "") ? "info" : "warn"}>{r.status || "new"}</Badge> },
+    { key: "status", label: "Status", render: (r) => <Badge tone={/closed|resolved/i.test(r.status || "") ? "good" : /progress|investig/i.test(r.status || "") ? "info" : "warn"}>{statusLabel(r.status)}</Badge> },
     { key: "owner", label: "Analyst", render: (r) => r.owner || <span className="text-muted">unassigned</span> },
   ];
   return (
@@ -46,8 +48,8 @@ export default function Alerts() {
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <DateRange label="Alerts" from={state.from === "all" ? undefined : from} to={state.to} onChange={(f, t) => set({ from: f ?? "all", to: t })} />
       </div>
-      <KpiGrid className="mb-3 grid-cols-[repeat(auto-fill,minmax(150px,1fr))]">
-        <Kpi label="Alerts" value={s.total} tone="info" active={!state.source && !state.severity && !state.open} onClick={() => replaceAll({ from: state.from || "", to: state.to || "" })} />
+      <KpiGrid className="mb-3">
+        <Kpi label="Alerts" value={s.total} tone="info" active={!state.source && !state.severity && !state.open && !state.exposed} onClick={() => replaceAll({ from: state.from || "", to: state.to || "" })} />
         {SOURCES.map((k) => <Kpi key={k} label={k} value={s.by_source[k] || 0} active={state.source === k} onClick={() => set({ source: state.source === k ? undefined : k })} />)}
         <Kpi label="Critical / high" value={s.crit_high} tone="crit" active={state.severity === "Critical|High"} onClick={() => set({ severity: state.severity === "Critical|High" ? undefined : "Critical|High" })} />
         <Kpi label="Still open" value={s.open} tone="warn" active={state.open === "1"} onClick={() => set({ open: state.open === "1" ? undefined : "1" })} />
@@ -55,15 +57,23 @@ export default function Alerts() {
       </KpiGrid>
       {days.length > 1 && (
         <Card className="mb-4 p-3">
-          <div className="mb-2 flex items-center gap-3 text-[11.5px] text-muted">Per day
+          <div className="mb-2 flex flex-wrap items-center gap-3 text-[11.5px] text-muted"><span className="font-medium text-fg-2">Alerts per day</span>
             {SOURCES.map((k) => <span key={k} className="flex items-center gap-1"><i className={cn("inline-block size-2 rounded-sm", SRC_BAR[k])} />{k}</span>)}</div>
-          <div className="flex h-16 items-end gap-1">
-            {days.map((d) => (
-              <div key={d.day} className="flex flex-1 flex-col-reverse overflow-hidden rounded-sm" title={`${d.day}: ${SOURCES.map((k) => `${k} ${d[k] || 0}`).join(" · ")}`}
-                style={{ height: `${(100 * SOURCES.reduce((a, k) => a + (d[k] || 0), 0)) / max}%` }}>
-                {SOURCES.map((k) => <div key={k} className={cn(SRC_BAR[k], "opacity-80")} style={{ flexGrow: d[k] || 0 }} />)}
-              </div>
-            ))}
+          <div className="flex h-20 items-end gap-1">
+            {days.map((d) => {
+              const tot = SOURCES.reduce((a, k) => a + (d[k] || 0), 0);
+              return (
+                <div key={d.day} className="flex h-full flex-1 flex-col justify-end" title={`${d.day}: ${SOURCES.map((k) => `${k} ${d[k] || 0}`).join(" · ")}`}>
+                  <span className="mb-0.5 text-center text-[10px] tabular text-muted">{tot ? fmtN(tot) : ""}</span>
+                  <div className="flex flex-col-reverse overflow-hidden rounded-t-sm" style={{ height: `${(100 * tot) / max}%` }}>
+                    {SOURCES.map((k) => <div key={k} className={cn(SRC_BAR[k], "opacity-80")} style={{ flexGrow: d[k] || 0 }} />)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-1 flex gap-1 border-t border-border pt-1">
+            {days.map((d) => <span key={d.day} className="flex-1 truncate text-center text-[10px] text-muted">{shortDay(d.day)}</span>)}
           </div>
         </Card>
       )}

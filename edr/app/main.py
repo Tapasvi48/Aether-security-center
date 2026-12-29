@@ -1858,7 +1858,10 @@ app.include_router(attendance.router)
 from . import seceon_api  # noqa: E402  Seceon aiXDR / NEDR REST pull (/ndr/)
 app.include_router(seceon_api.router)
 
-FRONTEND = config.BASE_DIR / "frontend" / "out"
+# FRONTEND_DIR: serve another built UI (development / previews); default the one built in frontend/out
+import os as _os  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+FRONTEND = _Path(_os.environ["FRONTEND_DIR"]) if _os.environ.get("FRONTEND_DIR") else config.BASE_DIR / "frontend" / "out"
 
 
 class NextStaticFiles(StaticFiles):

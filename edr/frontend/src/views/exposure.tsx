@@ -3,12 +3,12 @@ import * as React from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ChevronDown, Network, Pin, Plus, ShieldOff, Trash2 } from "lucide-react";
+import { ChevronDown, Info, Network, Pin, Plus, ShieldOff, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
 import { fmtN } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Card, Kpi, KpiGrid, Loading, Modal, PageHeader, Tabs } from "@/components/ui";
+import { Badge, Button, Card, Chip, Kpi, KpiGrid, Loading, Modal, PageHeader, Tabs } from "@/components/ui";
 import { SimpleTable } from "@/components/data-table";
 import { EdrBadge, Mono, SeverityBadge } from "@/components/badges";
 import { RegistryTable } from "@/components/registry-table";
@@ -40,52 +40,46 @@ export default function Exposure() {
   return (
     <div>
       <PageHeader title="Internet exposed"
-        sub="Assets reachable from the internet, with the evidence for each: LOB inventory, the communication matrix, a VA scan of a public IP, or a public IP from an inventory / NIAM / scan."
+        sub={<span title="Assets reachable from the internet, with the evidence for each: LOB inventory, the communication matrix, a VA scan of a public IP, or a public IP from an inventory / NIAM / scan.">
+          Assets reachable from the internet, with the evidence for each</span>}
         actions={<>
           <Button onClick={() => setManOpen(true)}><Pin /> Mark exposed ({fmtN(s.manual?.length || 0)})</Button>
           <Button onClick={() => setIndOpen(true)}><Network /> Indirect ranges ({fmtN(s.indirect?.length || 0)})</Button>
           <Button onClick={() => setWlOpen(true)}><ShieldOff /> Whitelist ({fmtN(s.whitelist?.length || 0)})</Button>
         </>} />
-      <KpiGrid className="grid-cols-[repeat(auto-fill,minmax(170px,1fr))]">
-        <Kpi label="Exposed assets" value={s.exposed} tone="crit" active={tab === "exposed" && !Object.keys(state).some((k) => !["page", "size", "sort", "dir", "tab"].includes(k))} onClick={() => only({})} />
+      <KpiGrid>
+        <Kpi label="Exposed assets" value={s.exposed} tone="crit" foot="directly reachable" active={tab === "exposed" && !Object.keys(state).some((k) => !["page", "size", "sort", "dir", "tab"].includes(k))} onClick={() => only({})} />
         <Kpi label="No EDR agent" value={s.no_edr} tone="crit" foot="exposed and unprotected" active={state.edr_status === "Not Installed"} onClick={() => only({ edr_status: "Not Installed" })} />
-        <Kpi label="Crit / high vulns" value={s.crit_high} tone="serious" active={state.vulns === "crit_high"} onClick={() => only({ vulns: "crit_high" })} />
-        <Kpi label="Not in any inventory" value={s.not_in_inventory} tone="violet" active={state.missing === "inventory"} onClick={() => only({ missing: "inventory" })} />
+        <Kpi label="Crit / high vulns" value={s.crit_high} tone="serious" foot="exposed, with open findings" active={state.vulns === "crit_high"} onClick={() => only({ vulns: "crit_high" })} />
+        <Kpi label="Not in any inventory" value={s.not_in_inventory} tone="violet" foot="exposed, no owner on record" active={state.missing === "inventory"} onClick={() => only({ missing: "inventory" })} />
         <Kpi label="Shadow exposure" value={sh?.shadow_ips ?? "–"} tone="serious" foot="public IPs no matrix rule covers" active={tab === "shadow"} onClick={() => replaceAll({ tab: "shadow" })} />
-        <Kpi label="Indirectly exposed" value={s.cgnat} foot="CGNAT + telecom ranges" active={tab === "cgnat"} onClick={() => replaceAll({ tab: "cgnat" })} />
+        <Kpi label="Indirectly exposed" value={s.cgnat} tone="info" foot="CGNAT + telecom ranges" active={tab === "cgnat"} onClick={() => replaceAll({ tab: "cgnat" })} />
       </KpiGrid>
-      <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[12.5px]">
-        <span className="mr-1 text-muted">Exposed by</span>
+      <div className="mt-4 flex flex-wrap items-center gap-1.5 text-[12.5px]">
+        <span className="mr-1 w-24 text-muted">Exposed by</span>
         {([["inventory", "Inventory", s.by_inventory], ["scan", "VA scan", s.by_scan], ["matrix", "Comm. matrix", s.by_matrix], ["va", "VA public inventory", s.by_va], ["passive", "Passive scan", s.by_passive],
           ["edr", "CrowdStrike", s.by_edr], ["manual", "Marked by hand", s.by_manual]] as [string, string, number][]).map(([k, l, n]) => (
-          <button key={k} onClick={() => only({ exposure_src: k })}
-            className={cn("rounded-full border px-2.5 py-0.5 transition-colors", state.exposure_src === k ? "border-accent bg-accent-soft text-accent-fg" : "border-border hover:border-border-strong")}>
-            {l} <b className="tabular">{fmtN(n || 0)}</b>
-          </button>
+          <Chip key={k} on={state.exposure_src === k} count={n || 0} onClick={() => state.exposure_src === k ? only({}) : only({ exposure_src: k })}>{l}</Chip>
         ))}
         <span className="ml-1 text-[11.5px] text-muted">an asset can have several</span>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12.5px]">
-        <span className="mr-1 text-muted">Address type</span>
+        <span className="mr-1 w-24 text-muted">Address type</span>
         {([["public", "Public IP only (direct, no private IP behind)", s.kind_public], ["nat", "Private + public / NAT IP", s.kind_nat],
           ["private", "Private, internet without NAT IP", s.kind_private]] as [string, string, number][]).map(([k, l, n]) => (
-          <button key={k} onClick={() => only({ ip_kind: k })}
-            className={cn("rounded-full border px-2.5 py-0.5 transition-colors", state.ip_kind === k ? "border-accent bg-accent-soft text-accent-fg" : "border-border hover:border-border-strong")}>
-            {l} <b className="tabular">{fmtN(n || 0)}</b>
-          </button>
+          <Chip key={k} on={state.ip_kind === k} count={n || 0} onClick={() => state.ip_kind === k ? only({}) : only({ ip_kind: k })}>{l}</Chip>
         ))}
-        {s.matrix_only > 0 && <button onClick={() => only({ has: "matrix" })}
-          className={cn("rounded-full border px-2.5 py-0.5", state.has === "matrix" ? "border-accent bg-accent-soft text-accent-fg" : "border-border hover:border-border-strong")}
-          title="Addresses only the communication matrix knows (no inventory, scan, CrowdStrike or NIAM record yet)">Only in the matrix <b className="tabular">{fmtN(s.matrix_only)}</b></button>}
+        {s.matrix_only > 0 && <span title="Addresses only the communication matrix knows (no inventory, scan, CrowdStrike or NIAM record yet)">
+          <Chip on={state.has === "matrix"} count={s.matrix_only} onClick={() => state.has === "matrix" ? only({}) : only({ has: "matrix" })}>Only in the matrix</Chip></span>}
       </div>
 
       <Card className="mt-4">
-        <button className="flex w-full items-center gap-2 px-4 py-3 text-left text-[13px] font-semibold" onClick={() => setHow(!how)}>
-          How an asset is marked internet-exposed <ChevronDown className={cn("size-4 transition-transform", how && "rotate-180")} />
-          <span className="ml-auto font-normal text-muted">any one of these is enough</span>
+        <button className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-[12.5px] font-medium" onClick={() => setHow(!how)}>
+          <Info className="size-4 text-accent-fg" /> How an asset is marked internet-exposed <span className="font-normal text-muted">· any one of these is enough</span>
+          <ChevronDown className={cn("ml-auto size-4 text-muted transition-transform", how && "rotate-180")} />
         </button>
         {how && (
-          <div className="grid gap-3 px-4 pb-4 md:grid-cols-2">
+          <div className="grid gap-3 border-t border-border px-4 py-3 md:grid-cols-2">
             {RULES.map(([k, t, d]) => (
               <div key={k} className="rounded-lg border border-border bg-surface-2/40 p-3">
                 <div className="text-[12.5px] font-semibold">{t}</div>
@@ -138,7 +132,7 @@ function ListDialog({ kind, open, onOpenChange, entries }: { kind: "whitelist" |
       onOpenChange(false);
     } catch (e: any) { toast.error(e.message); } finally { setBusy(false); }
   };
-  const cls = "h-8 rounded-lg border border-border-strong bg-surface px-2.5 text-[13px] outline-none focus:border-accent";
+  const cls = "h-8 rounded-lg border border-border-strong bg-surface px-2.5 text-[13px] text-fg placeholder:text-muted outline-none focus:border-accent";
   return (
     <Modal open={open} onOpenChange={onOpenChange} title={L.title}
       footer={<><Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button><Button variant="primary" onClick={save} disabled={busy}>Save</Button></>}>
@@ -167,7 +161,7 @@ function ShadowTable({ data }: { data: any }) {
   return (
     <Card>
       <div className="flex flex-wrap items-center gap-2 px-4 py-3 text-[12.5px] text-fg-2">
-        <span className="max-w-[760px]">Public IPv4s the communication matrix does not account for: ports a VA scan found open on a public IP that no inbound rule allows,
+        <span className="min-w-0 max-w-[760px] flex-1">Public IPv4s the communication matrix does not account for: ports a VA scan found open on a public IP that no inbound rule allows,
           and public CrowdStrike connection IPs or IPs in your shadow ranges that no inbound rule covers at all. Undocumented exposure, or a matrix that is out of date.</span>
         <span className="ml-auto flex gap-1.5">
           <Button size="sm" onClick={() => setRangesOpen(true)}>Shadow ranges ({fmtN(data.ranges?.length || 0)})</Button>

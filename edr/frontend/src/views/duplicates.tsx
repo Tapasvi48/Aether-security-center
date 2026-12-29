@@ -6,21 +6,24 @@ import { useUrlState } from "@/lib/hooks";
 import { fmtDt } from "@/lib/format";
 import { Badge, Checkbox, Loading, PageHeader, SearchInput } from "@/components/ui";
 import { DataTable, SimpleTable } from "@/components/data-table";
-import { HostLink, HostStatus, Mono, When } from "@/components/badges";
+import { Copy, Network } from "lucide-react";
+import { EmptyState, HostLink, HostStatus, Mono, When } from "@/components/badges";
 
 type Kind = "duplicate" | "routing";
 
-const TEXT: Record<Kind, { title: string; sub: string; noun: string; member: string }> = {
+const TEXT: Record<Kind, { title: string; sub: string; noun: string; member: string; empty: [string, string] }> = {
   duplicate: {
     title: "Duplicate agents",
-    sub: "Agent IDs with the same connection IP and the same local IP where at most one is online — the same machine re-imaged, cloned or reinstalled while the old sensor record was never cleaned up. They are counted as one device. Expand a group to see which agent to keep.",
+    sub: "Agents sharing a connection IP and local IP with at most one online — one machine re-imaged or reinstalled, counted once. Expand a group to see which agent to keep: the old sensor record was never cleaned up after a re-image, clone or reinstall.",
     noun: "duplicate groups",
+    empty: ["No duplicate agents", "Every machine has a single CrowdStrike agent record. Tick “Include removed / hidden agents” to check old records too."],
     member: "The online (else most recently seen) agent is the real one — the others are stale records that can be hidden in the Falcon console.",
   },
   routing: {
     title: "Routing conflicts",
-    sub: "Two or more agents that are online at the same time with the same connection IP and the same local IP — different live machines that look identical on the network (overlapping private ranges behind one NAT, cloned network config). Each agent is counted as its own device.",
+    sub: "Live agents online at the same time with the same connection IP and local IP — separate machines that look identical on the network, each counted as its own device. Usually overlapping private ranges behind one NAT, or a cloned network config.",
     noun: "conflict groups",
+    empty: ["No routing conflicts", "No two online agents share both a connection IP and a local IP, so every live machine is distinguishable."],
     member: "Every online agent here is a separate live machine sharing the same connection and local IP. Fix the addressing or NAT so each one is distinguishable.",
   },
 };
@@ -39,8 +42,9 @@ function Members({ kind, group, includeRemoved }: { kind: Kind; group: any; incl
   };
   return (
     <div className="px-4 py-3">
-      <div className="mb-2 text-xs text-muted">{rows.length} agents · {TEXT[kind].member}</div>
-      <div className="overflow-hidden rounded-lg border border-border bg-surface">
+      <div className="mb-2 w-0 min-w-full text-xs text-muted">{rows.length} agents · {TEXT[kind].member}</div>
+      {/* w-0 min-w-full: the nested table scrolls inside the row instead of widening the outer table */}
+      <div className="w-0 min-w-full overflow-x-auto rounded-lg border border-border bg-surface scroll-thin">
         <SimpleTable rows={rows} columns={[
           { key: "hostname", label: "Hostname", render: (x: any) => <span><HostLink aid={x.aid}><b>{x.hostname}</b></HostLink></span> },
           { key: "aid", label: "Agent ID", render: (x: any) => <Mono>{x.aid}</Mono> },
@@ -74,7 +78,7 @@ export function PairGroups({ kind }: { kind: Kind }) {
   ];
   return (
     <div>
-      <PageHeader title={t.title} sub={<>{t.sub} Shared ranges such as NAT/VPN pools can be excluded in Settings.</>} />
+      <PageHeader title={t.title} sub={`${t.sub} Shared ranges such as NAT / VPN pools can be excluded in Settings.`} />
       <DataTable
         endpoint="/api/duplicates"
         exportPath="/api/duplicates/export"
@@ -85,6 +89,7 @@ export function PairGroups({ kind }: { kind: Kind }) {
         sortable={false}
         defaultSize={100}
         noun={t.noun}
+        emptyText={state.q ? undefined : <EmptyState className="py-0" icon={kind === "routing" ? <Network /> : <Copy />} title={t.empty[0]}>{t.empty[1]}</EmptyState>}
         rowKey={(r: any) => r.value}
         onReset={() => replaceAll({})}
         renderExpanded={(r: any) => <Members kind={kind} group={r} includeRemoved={state.include_removed || ""} />}

@@ -27,14 +27,16 @@ export default function ScanGaps() {
     <div>
       <PageHeader title="Scan coverage"
         sub="Live inventory nodes (scan nodes) and whether their IP has appeared in an uploaded vulnerability scan for their LOB." />
-      <KpiGrid className="grid-cols-[repeat(auto-fill,minmax(180px,1fr))]">
-        <Kpi label="Live nodes" value={t.nodes} tone="info" foot="nodes that should be scanned" active={!state.scan} onClick={() => replaceAll(keep)} />
+      <KpiGrid>
+        <Kpi label="Live nodes" value={t.nodes} tone="info" foot="nodes that should be scanned" active={!state.scan && !state.no_edr} onClick={() => replaceAll(keep)} />
         <Kpi label="Scanned" value={t.scanned} tone="good" foot={`${pct(t.scanned, t.nodes)}% of live nodes`} active={state.scan === SCANNED} onClick={() => replaceAll({ ...keep, scan: SCANNED })} />
-        <Kpi label="Never scanned" value={t.never} tone="crit" foot={`${fmtN(t.never_no_edr)} of these also have no EDR`} active={state.scan === "never"} onClick={() => replaceAll({ ...keep, scan: "never" })} />
+        <Kpi label="Never scanned" value={t.never} tone="crit" foot={`${pct(t.never, t.nodes)}% of live nodes`} active={state.scan === "never" && !state.no_edr} onClick={() => replaceAll({ ...keep, scan: "never" })} />
+        <Kpi label="Never scanned · no EDR" value={t.never_no_edr ?? 0} tone={t.never_no_edr ? "crit" : "good"} foot="no scan and no active agent" active={state.scan === "never" && state.no_edr === "1"}
+          onClick={() => replaceAll({ ...keep, scan: "never", no_edr: "1" })} />
       </KpiGrid>
 
       <Card className="my-4">
-        <CardHeader title={group === "msp" ? "By LOB / MSP" : "By node type"} hint="hover a bar for numbers"
+        <CardHeader title={group === "msp" ? "By LOB / MSP" : "By node type"} hint={group === "msp" ? "click a row to filter the list below" : "live nodes per node type"}
           right={<Segmented value={group} onChange={setGroup} options={[["msp", "LOB / MSP"], ["type", "Node type"]]} />} />
         <SimpleTable rows={rows} maxHeight="360px"
           onRowClick={group === "msp" ? (r: any) => replaceAll({ lob: String(r.lob_id), msp: r.msp_id ? String(r.msp_id) : "none" }) : undefined}

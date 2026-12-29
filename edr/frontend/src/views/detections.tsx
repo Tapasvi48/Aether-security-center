@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
-import { daysAgo, fmtDt, fmtN, fmtRel } from "@/lib/format";
+import { daysAgo, fmtDt, fmtN, fmtRel, shortDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Badge, Button, Callout, Card, CardHeader, Checkbox, FilterSelect, Kpi, KpiGrid, Loading, PageHeader, SearchInput } from "@/components/ui";
 import { DataTable, type Column } from "@/components/data-table";
@@ -67,7 +67,7 @@ export default function Detections() {
         </span>
         <Button size="sm" className="ml-auto" loading={busy} onClick={fetchNow}>Fetch detections now</Button>
       </div>
-      <KpiGrid className="mb-3 grid-cols-[repeat(auto-fill,minmax(145px,1fr))]">
+      <KpiGrid className="mb-3">
         <Kpi label="Detections" value={s.total} tone="info" foot={`${fmtN(s.hosts)} hosts`} active={!state.severity && !state.open && !state.unassigned && !state.exposed}
           onClick={() => replaceAll({ ...(state.from ? { from: state.from } : {}), ...(state.to ? { to: state.to } : {}) })} />
         <Kpi label="Critical" value={s.critical} tone="crit" active={state.severity === "Critical"} onClick={() => toggle("severity", "Critical")} />
@@ -77,30 +77,45 @@ export default function Detections() {
         <Kpi label="On exposed assets" value={s.exposed} tone="crit" active={state.exposed === "1"} onClick={() => toggle("exposed", "1")} />
       </KpiGrid>
       <div className="mb-4 grid gap-3 lg:grid-cols-3">
-        <Card className="p-3">
-          <div className="mb-2 text-[11.5px] text-muted">Per day (dark: critical + high)</div>
-          <div className="flex h-20 items-end gap-0.5">
+        <Card className="flex flex-col p-3">
+          <div className="mb-2 flex flex-wrap items-center gap-3 text-[11.5px] text-muted"><span className="font-medium text-fg-2">Per day</span>
+            <span className="flex items-center gap-1"><i className="inline-block size-2 rounded-sm bg-crit" />critical + high</span>
+            <span className="flex items-center gap-1"><i className="inline-block size-2 rounded-sm bg-accent/40" />other</span></div>
+          <div className="flex min-h-28 flex-1 items-end gap-1">
             {s.by_day.map((d: any) => (
-              <div key={d.day} className="flex flex-1 flex-col-reverse overflow-hidden rounded-sm bg-accent/40" style={{ height: `${(100 * d.n) / maxDay}%` }} title={`${d.day}: ${d.n} (${d.crit_high} critical / high)`}>
-                <div className="bg-crit" style={{ height: `${(100 * d.crit_high) / Math.max(1, d.n)}%` }} />
+              <div key={d.day} className="flex h-full flex-1 flex-col justify-end" title={`${d.day}: ${d.n} (${d.crit_high} critical / high)`}>
+                <span className="mb-0.5 text-center text-[10px] tabular text-muted">{d.n || ""}</span>
+                <div className="flex flex-col-reverse overflow-hidden rounded-t-sm bg-accent/40" style={{ height: `${(100 * d.n) / maxDay}%` }}>
+                  <div className="bg-crit" style={{ height: `${(100 * d.crit_high) / Math.max(1, d.n)}%` }} />
+                </div>
               </div>
             ))}
-            {!s.by_day.length && <span className="text-[12px] text-muted">No detections in this range</span>}
+            {!s.by_day.length && <span className="m-auto text-[12px] text-muted">No detections in this range</span>}
+          </div>
+          {s.by_day.length > 0 && s.by_day.length <= 31 && <div className="mt-1 flex gap-1 border-t border-border pt-1">
+            {s.by_day.map((d: any) => <span key={d.day} className="flex-1 truncate text-center text-[10px] text-muted">{s.by_day.length <= 10 ? shortDay(d.day) : ""}</span>)}</div>}
+        </Card>
+        <Card className="p-3">
+          <div className="mb-2 text-[11.5px] font-medium text-fg-2">By MITRE tactic <span className="font-normal text-muted">· click to filter</span></div>
+          {!s.tactics.length && <div className="py-6 text-center text-[12px] text-muted">No tactics in this range</div>}
+          <div className="space-y-1">
+            {s.tactics.map((t: any) => {
+              const tmax = Math.max(1, ...s.tactics.map((x: any) => x.n));
+              const on = state.tactic === t.tactic;
+              return (
+                <button key={t.tactic} onClick={() => toggle("tactic", t.tactic)} title={`${t.tactic}: ${t.n} detections`}
+                  className={cn("grid w-full grid-cols-[minmax(90px,40%)_1fr_36px] items-center gap-2 rounded px-1 py-0.5 text-left text-[12px]", on ? "bg-accent-soft text-accent-fg" : "text-fg-2 hover:bg-surface-2 hover:text-fg")}>
+                  <span className="truncate">{t.tactic}</span>
+                  <span className="h-2 overflow-hidden rounded-full bg-surface-3"><span className="block h-full rounded-full bg-violet" style={{ width: `${(100 * t.n) / tmax}%` }} /></span>
+                  <b className="text-right tabular">{fmtN(t.n)}</b>
+                </button>
+              );
+            })}
           </div>
         </Card>
         <Card className="p-3">
-          <div className="mb-2 text-[11.5px] text-muted">By tactic</div>
-          <div className="flex flex-wrap gap-1.5">
-            {s.tactics.map((t: any) => (
-              <button key={t.tactic} onClick={() => toggle("tactic", t.tactic)}
-                className={cn("rounded-md border px-2 py-0.5 text-[12px]", state.tactic === t.tactic ? "border-accent bg-accent-soft text-accent-fg" : "border-border text-fg-2 hover:text-fg")}>
-                {t.tactic} <b>{t.n}</b>
-              </button>
-            ))}
-          </div>
-        </Card>
-        <Card className="p-3">
-          <div className="mb-2 text-[11.5px] text-muted">Most affected hosts</div>
+          <div className="mb-2 text-[11.5px] font-medium text-fg-2">Most affected hosts <span className="font-normal text-muted">· click to filter</span></div>
+          {!s.top_hosts.length && <div className="py-6 text-center text-[12px] text-muted">No hosts in this range</div>}
           <div className="space-y-1 text-[12px]">
             {s.top_hosts.map((h: any) => (
               <button key={h.aid} onClick={() => toggle("aid", h.aid)} className={cn("flex w-full items-center gap-2 rounded px-1 text-left hover:bg-surface-2", state.aid === h.aid && "bg-accent-soft")}>

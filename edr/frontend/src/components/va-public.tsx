@@ -2,7 +2,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { Download, Upload } from "lucide-react";
+import { Download, Globe2, Upload } from "lucide-react";
 import { api, downloadExcel } from "@/lib/api";
 import { fmtDt, fmtN } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -40,6 +40,22 @@ export function VaPublicPanel({ state, set, replaceAll }: { state: Record<string
     { key: "owner", label: "Bharti owner", wrap: true, hidden: true }, { key: "spoc", label: "MS Partner SPOC", wrap: true, hidden: true },
     { key: "niam", label: "NIAM" },
   ];
+  if (!data.upload && !c.all) return (
+    <>
+      <Card className="flex flex-col items-center gap-3 px-6 py-12 text-center">
+        <span className="grid size-12 place-items-center rounded-xl bg-accent-soft text-accent-fg"><Globe2 className="size-6" /></span>
+        <div>
+          <div className="text-[15px] font-semibold">No VA public inventory yet</div>
+          <div className="mt-1 max-w-xl text-[12.5px] text-muted">Upload the VA team&apos;s sheet of publicly reachable hosts; each row is checked against the LOB inventory and the communication matrix.</div>
+        </div>
+        <div className="flex gap-2">
+          <Button onClick={() => downloadExcel("/api/file-templates/va_public")}><Download /> Template</Button>
+          <Button variant="primary" onClick={() => setUpload(true)}><Upload /> Upload sheet</Button>
+        </div>
+      </Card>
+      {upload && <MappedUpload kind="vapub" open onOpenChange={setUpload} />}
+    </>
+  );
   return (
     <div>
       <Card className="mb-4 flex flex-wrap items-center gap-3 px-4 py-3 text-[13px]">
@@ -50,7 +66,7 @@ export function VaPublicPanel({ state, set, replaceAll }: { state: Record<string
           <Button variant="primary" onClick={() => setUpload(true)}><Upload /> Upload sheet</Button>
         </span>
       </Card>
-      <KpiGrid className="mb-3 grid-cols-[repeat(auto-fill,minmax(165px,1fr))]">
+      <KpiGrid className="mb-3">
         <Kpi label="Rows" value={c.all} active={!state.status && !state.diff && !state.has_private && !state.in_inventory} onClick={() => replaceAll(keep)} />
         {STATUS.map(([id, label, tone]) => <Kpi key={id} label={label} value={c[id]} tone={tone} active={state.status === id} onClick={() => replaceAll({ ...keep, status: id })} />)}
         <Kpi label="No private IP on the sheet" value={c.no_private} tone="warn" active={state.has_private === "0"} onClick={() => replaceAll({ ...keep, has_private: "0" })} />
@@ -61,7 +77,7 @@ export function VaPublicPanel({ state, set, replaceAll }: { state: Record<string
           <span className="mr-1 text-muted">Differs in</span>
           {Object.entries(c.fields).map(([f, n]) => (
             <button key={f} onClick={() => replaceAll({ ...keep, diff: state.diff === f ? "" : f })}
-              className={cn("rounded-full border px-2.5 py-0.5 transition-colors", state.diff === f ? "border-accent bg-accent-soft text-accent-fg" : "border-border hover:border-border-strong")}>
+              className={cn("rounded-full border px-2.5 py-0.5 transition-colors", state.diff === f ? "border-accent bg-accent-soft text-accent-fg" : "border-border bg-surface text-fg-2 hover:border-border-strong hover:text-fg")}>
               {f} <b className="tabular">{fmtN(n as number)}</b>
             </button>
           ))}

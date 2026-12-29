@@ -74,7 +74,7 @@ export default function Feasibility() {
   return (
     <div>
       <PageHeader title="EDR feasibility"
-        sub="Decide per LOB + MSP + Domain + Node Type: click a row to see its OS versions with the console's suggestion and mark them feasible or not. Inventory gaps compares what each LOB's inventory claims with CrowdStrike and the decisions made here."
+        sub="Decide which OS versions can run the EDR agent, per LOB + MSP + domain + node type. Click a row to decide."
         actions={<>
           <Button onClick={() => downloadExcel("/api/sensor-support/export")} title="Every OS with its last sensor version, plus the N / N-1 / N-2 sensor builds"><Download /> OS vs sensor</Button>
           <Button onClick={() => setSheetOpen(true)}><FileSpreadsheet /> Feasibility sheet</Button>
@@ -190,13 +190,13 @@ function DecideList({ state, set, replaceAll, onChanged }: { state: Record<strin
 
   return (
     <div>
-      <KpiGrid className="mb-4 grid-cols-[repeat(auto-fill,minmax(165px,1fr))]">
+      <KpiGrid className="mb-4">
         <Kpi label="Rows" value={totals?.rows ?? "–"} tone="info" foot={meta ? `${fmtN(totals.combos)} OS versions · ${fmtN(meta.summary.nodes)} nodes` : undefined} active={!Object.keys(filterNow).length} onClick={() => replaceAll({})} />
         <Kpi label="Pending rows" value={totals?.pending_rows ?? "–"} tone="warn" foot={meta ? `${fmtN(meta.summary.pending)} nodes on a suggestion` : undefined} active={state.status === "pending"} onClick={() => replaceAll({ status: "pending" })} />
         <Kpi label="Partly decided" value={totals?.partly_rows ?? "–"} tone="serious" active={state.status === "partly"} onClick={() => replaceAll({ status: "partly" })} />
         <Kpi label="Decided rows" value={totals?.decided_rows ?? "–"} tone="good" active={state.status === "decided"} onClick={() => replaceAll({ status: "decided" })} />
         <Kpi label="No node type / domain" value={totals ? (totals.missing_rows ?? "–") : "–"} tone="neutral" foot="rows with an empty column" active={state.missing === "node_type|domain"} onClick={() => replaceAll({ missing: "node_type|domain" })} />
-        <Kpi label="Nodes decided" value={meta ? `${pct}%` : "–"} tone="violet" foot={meta ? `${fmtN(meta.summary.decided)} of ${fmtN(meta.summary.nodes)} (incl. EDR installed)` : undefined} />
+        <Kpi label="Nodes decided" value={meta ? `${pct}%` : "–"} tone="violet" title="Nodes with a decision, plus nodes that already run the EDR agent" foot={meta ? `${fmtN(meta.summary.decided)} of ${fmtN(meta.summary.nodes)} · incl. EDR installed` : undefined} />
       </KpiGrid>
 
       {nSel > 0 && (
@@ -213,7 +213,7 @@ function DecideList({ state, set, replaceAll, onChanged }: { state: Record<strin
         storageKey="feasibility-rows-2" noun="rows" rowKey={(r: any) => r.id} onReset={() => replaceAll({})} onData={setMeta} onRowClick={open}
         selected={sel} onSelectedChange={(s) => { setAllMatch(null); setSel(s); }} selectedCount={allMatch ? allMatch.total : undefined}
         onSelectAllMatching={(filter, total) => { setSel(new Set()); setAllMatch({ filter: Object.fromEntries(Object.entries(filter).filter(([k]) => FILTER_KEYS.includes(k))), total }); }}
-        emptyText={<Empty>No rows match these filters</Empty>}
+        emptyText="No rows match these filters"
         filters={
           <div className="flex w-full flex-wrap items-center gap-2">
             <SearchInput className="w-[220px] max-w-full" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="Search rows, OS, remarks…" />
@@ -520,7 +520,7 @@ function GapsView({ state, set, replaceAll, gaps, lobs }: { state: Record<string
           {" "}{fmtN(t.has_installed)} of {fmtN(t.nodes)} nodes fill EDR Installed, {fmtN(t.has_feasible)} fill EDR Feasible; nodes leaving a column empty are not counted in its gaps.
         </p>
       )}
-      <KpiGrid className="mb-4 grid-cols-[repeat(auto-fill,minmax(200px,1fr))]">
+      <KpiGrid className="mb-4">
         {(gaps?.gaps || Array.from({ length: 6 }, (_, i) => ({ id: String(i), label: "…", nodes: "–", tone: "neutral" }))).map((g: any) => (
           <Kpi key={g.id} label={g.label} value={g.nodes} tone={GAP_TONE[g.tone] || "neutral"} foot={g.hint} active={g.id === gap} onClick={() => replaceAll({ tab: "gaps", gap: g.id })} />
         ))}
@@ -529,7 +529,7 @@ function GapsView({ state, set, replaceAll, gaps, lobs }: { state: Record<string
         <Card className="mb-4 overflow-x-auto">
           <table className="w-full text-[12.5px]">
             <thead className="bg-surface-2 text-left text-[11px] text-muted"><tr>
-              <th className="px-3 py-2 font-medium">LOB</th><th className="px-3 py-2 text-right font-medium">Nodes</th>
+              <th className="px-4 py-2 font-medium">LOB</th><th className="px-3 py-2 text-right font-medium">Nodes</th>
               {gaps.gaps.map((g: any) => <th key={g.id} className={cn("px-3 py-2 text-right font-medium", g.id === gap && "text-accent-fg")}>{GAP_OPTS.find((o) => o[0] === g.id)?.[1]}</th>)}
             </tr></thead>
             <tbody>
@@ -550,7 +550,7 @@ function GapsView({ state, set, replaceAll, gaps, lobs }: { state: Record<string
       )}
       <DataTable endpoint="/api/feasibility/nodes" exportPath="/api/feasibility/export" columns={cols} state={state} setState={set} fixed={{ gap }} omit={["tab"]}
         title={cur?.label} storageKey="feasibility-gaps" noun="nodes" rowKey={(r: any) => `${r.lob_id}|${r.item_key}`} onReset={() => replaceAll({ tab: "gaps", gap })}
-        emptyText={<Empty>No nodes with this gap — the inventory agrees with CrowdStrike here</Empty>}
+        emptyText="No nodes with this gap — the inventory agrees with CrowdStrike here"
         filters={
           <div className="flex w-full flex-wrap items-center gap-2">
             <SearchInput className="w-[220px] max-w-full" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="IP, node name, OS…" />
