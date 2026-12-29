@@ -1,5 +1,10 @@
 # Laptop console, read-only mirror on the air-gapped VM
 
+> **Security Center (Dec 2026):** this repository now holds EASM, vulnerability management and the EDR asset console.
+> Deploy all three with `scripts/sc.py` and the compose files in `deploy/` (see [docs/README.md](../../docs/README.md)).
+> `docker-compose.vm.yml` and the EDR-automate clone URL mentioned below are replaced by `deploy/vm-easm/`; the portal
+> now covers three modules and runs as `python -m portal` ([docs/rbac.md](../../docs/rbac.md)). The EASM details below still apply.
+
 The laptop runs the whole console and every scan tool from **one image**, `tapasvi11qwe/aether-scan`. The VM runs the
 **same image** as a read-only mirror (`EASM_ROLE=mirror`): it shows exactly what the laptop console shows (seeds,
 assets, findings, scans, events, screenshots, page snapshots) and nothing else. It needs no internet, no scan tool and

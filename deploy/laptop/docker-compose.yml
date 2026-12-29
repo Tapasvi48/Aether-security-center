@@ -136,6 +136,7 @@ services:
       - "${BIND_ADDR:-127.0.0.1}:${EDR_HOST_PORT:-8765}:8765"
     volumes:
       - edr-data:/data
+      - ../../easm/certs:/certs:ro  # e.g. EDR_MIRROR_CA=/certs/vm-ca.crt when the EDR VM has HTTPS
     environment:
       TZ: ${TZ:-UTC}
       APP_USERNAME: ${EDR_ADMIN_USER:-}
@@ -153,7 +154,7 @@ services:
   # ------------------------------------------------------------------ sign-in portal (optional on the laptop)
   aether-portal:
     profiles: ["portal"]
-    image: ${EDR_IMAGE:-tapasvi11qwe/aether-edr:latest}
+    image: ${EASM_IMAGE:-tapasvi11qwe/aether-scan:latest}
     pull_policy: missing
     container_name: aether-portal
     restart: unless-stopped
@@ -170,6 +171,10 @@ services:
       PORTAL_EASM_SECRET: ${PORTAL_EASM_SECRET:-}
       PORTAL_VULN_SECRET: ${PORTAL_VULN_SECRET:-}
       PORTAL_EDR_SECRET: ${PORTAL_EDR_SECRET:-}
+      PORTAL_EASM_URL: http://127.0.0.1:${EASM_HOST_PORT:-8770}
+      PORTAL_VULN_URL: http://127.0.0.1:${VULN_HOST_PORT:-8080}
+      PORTAL_EDR_URL: http://127.0.0.1:${EDR_HOST_PORT:-8765}
+      EASM_EGRESS_FILTER: "0"
       PORTAL_EASM_INTERNAL_URL: http://aether-easm:8770
       PORTAL_VULN_INTERNAL_URL: http://aether-vuln:8080
       PORTAL_EDR_INTERNAL_URL: http://aether-edr:8765

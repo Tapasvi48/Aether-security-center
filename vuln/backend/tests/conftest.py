@@ -109,7 +109,8 @@ def db(engine) -> Generator[Session, None, None]:
 @pytest.fixture()
 def client(db: Session) -> Generator[TestClient, None, None]:
     app.dependency_overrides[get_db] = lambda: db
-    with TestClient(app) as test_client:
+    # loopback: when sign-in is forced (portal on, VM copy) the first admin is made only from inside the container
+    with TestClient(app, client=("127.0.0.1", 50000)) as test_client:
         yield test_client
     app.dependency_overrides.clear()
 

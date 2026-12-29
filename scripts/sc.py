@@ -289,7 +289,8 @@ def cmd_setup(args):
                ("EASM_MIRROR_URL", easm_url), ("EASM_MIRROR_TOKEN", s["EASM_MIRROR_TOKEN"] if easm_url else ""),
                ("VULN_MIRROR_URL", vuln_url), ("VULN_MIRROR_TOKEN", s["VULN_MIRROR_TOKEN"] if vuln_url else ""),
                ("EDR_MIRROR_URL", edr_url), ("EDR_MIRROR_TOKEN", s["EDR_MIRROR_TOKEN"] if edr_url else ""),
-               ("#", "optional: the sign-in portal on the laptop too (docker compose --profile portal up -d)"),
+               ("#", "optional: the sign-in portal on the laptop too (docs/rbac.md, 'The laptop'). The consoles here keep"),
+               ("#", "local sign-in unless you add PORTAL_EASM_SECRET / PORTAL_VULN_SECRET / PORTAL_EDR_SECRET (from deploy/secrets.env)"),
                ("PORTAL_ADMIN_PASSWORD", s["PORTAL_ADMIN_PASSWORD"])] + laptop_vols)
 
     common_portal = [("PORTAL_URL", portal_url), ("PORTAL_ONLY", "1")]
@@ -330,18 +331,20 @@ def cmd_setup(args):
 # ------------------------------------------------------------------ build / bundle
 def cmd_build(args):
     d = docker_cmd()
-    tag = args.tag or version()
     mods = list(IMAGES) if args.module in (None, "all") else [args.module]
+    built = []
     for m in mods:
         i = IMAGES[m]
+        vf = ROOT / m / "IMAGE_VERSION"                 # each image has its own version (easm v24, vuln v1, edr v1 ...)
+        tag = args.tag or (vf.read_text().strip() if vf.exists() else version())
+        built.append(f"{i['repo']}:{tag}")
         cmd = d + ["build", "-f", ROOT / i["dockerfile"], "-t", f"{i['repo']}:{tag}", "-t", f"{i['repo']}:latest"]
         if i["target"]:
             cmd += ["--target", i["target"]]
         if args.ca:
             cmd += ["--secret", f"id=build_ca,src={args.ca}"]
         run(cmd + [ROOT])
-    built = ", ".join(IMAGES[m]["repo"] + ":" + tag for m in mods)
-    say(f"Built {built}")
+    say(f"Built {', '.join(built)} (each also tagged latest)")
 
 
 def image_exists(d, ref):
@@ -481,6 +484,21 @@ def cmd_up(args):
                 write_env(dest / ".env", ["Updated by sc.py up (image versions from the newest bundle)."], list(env.items()))
         else:
             shutil.copy2(ROOT / ".env", dest / ".env")
+            if target == "vm-vuln" and "vulnmanagement-offline_db_data" in existing_volumes():
+                # a database made earlier by vmctl.py, whose .env never set a password: it still uses "vuln"
+                env = read_env(dest / ".env")
+                env["POSTGRES_PASSWORD"] = "vuln"
+                write_env(dest / ".env", ["Installed by sc.py up. POSTGRES_PASSWORD kept at the existing database's (vmctl.py) value."],
+                          list(env.items()))
+                say("  found the existing VulnManagement database: keeping its password (users and data stay)")
+        if args.copy_data_from:
+            src = Path(args.copy_data_from).expanduser() / "data"
+            if not src.is_dir():
+                die(f"{src} is not a folder (give the old offline-bundle-<date> folder)")
+            if (dest / "data").exists():
+                die(f"{dest / 'data'} exists already: nothing copied")
+            shutil.copytree(src, dest / "data", symlinks=True)
+            say(f"  copied {src} -> {dest / 'data'}")
         say(f"  installed in {dest}")
     cf, ef, pd = compose_for(target)
     if not ef.exists():
@@ -566,6 +584,8 @@ def main(argv=None):
         if name == "up":
             x.add_argument("--build", action="store_true", help="laptop: build the images from this checkout first")
             x.add_argument("--replace-env", action="store_true", help="VM: replace the installed .env with the bundle's")
+            x.add_argument("--copy-data-from", default="", metavar="OLD_BUNDLE_DIR",
+                           help="Vuln VM, first install only: copy the data folder of an earlier vmctl.py bundle folder")
     lg = sub.add_parser("logs", help="recent logs")
     lg.add_argument("service", nargs="?")
     lg.add_argument("--target", choices=list(TARGETS))

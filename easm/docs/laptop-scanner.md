@@ -1,5 +1,10 @@
 # Scanning from a laptop, results on the VM console
 
+> **Security Center (Dec 2026):** this repository now holds EASM, vulnerability management and the EDR asset console.
+> Deploy all three with `scripts/sc.py` and the compose files in `deploy/` (see [docs/README.md](../../docs/README.md)).
+> `docker-compose.vm.yml` and the EDR-automate clone URL mentioned below are replaced by `deploy/vm-easm/`; the portal
+> now covers three modules and runs as `python -m portal` ([docs/rbac.md](../../docs/rbac.md)). The EASM details below still apply.
+
 > **Air-gapped VM that should only show the laptop's console?** Run the read-only mirror instead: the VM shows the
 > laptop's whole state (pushed after every scan and every 5 minutes) and runs no tools. Steps and exact commands:
 > [vm-mirror.md](vm-mirror.md). The scan-by-scan sync below is for a VM that is a full console of its own.

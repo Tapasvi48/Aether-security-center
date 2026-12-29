@@ -56,10 +56,14 @@ def status(request: Request, db: Session = Depends(get_db)) -> dict:
 
 
 @router.post("/api/auth/setup")
-def setup(payload: SetupIn, db: Session = Depends(get_db)) -> dict:
-    """Creates the first admin. Only works while there are no users."""
+def setup(payload: SetupIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    """Creates the first admin. Only works while there are no users. When sign-in is forced (VM copy or portal
+    sign-in on), only from inside the container, so nobody who merely reaches port 8080 can claim the console."""
     if db.query(User.id).first() is not None:
         raise HTTPException(status_code=409, detail="Setup is already done - sign in instead.")
+    if auth.auth_forced() and (request.client.host if request.client else "") not in ("127.0.0.1", "::1"):
+        raise HTTPException(status_code=403, detail="Sign in through the Security Center portal. A local admin "
+                            "for break-glass is made from inside the container (docs/rbac.md).")
     problem = auth.password_problem(payload.password)
     if problem:
         raise HTTPException(status_code=400, detail=problem)

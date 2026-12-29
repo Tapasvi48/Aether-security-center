@@ -101,10 +101,19 @@ def user_from_token(db: Session, token: str) -> User | None:
         return None
 
 
+def auth_forced() -> bool:
+    """Sign-in is required even before the first account exists: on a VM read-only copy (VULN_ROLE=mirror, its data
+    arrives from the laptop before anyone has signed in) and whenever Security Center portal sign-in is on (accounts
+    are made by the portal's tickets). The first local admin can then only be made from inside the container
+    (POST /api/auth/setup from 127.0.0.1; docs/rbac.md)."""
+    from app import portal_ticket
+    return os.environ.get("VULN_ROLE", "").strip().lower() == "mirror" or portal_ticket.enabled()
+
+
 def auth_enabled(db: Session) -> bool:
     if os.environ.get("AUTH_DISABLED", "").lower() in ("1", "true", "yes"):
         return False
-    return db.query(User.id).first() is not None
+    return auth_forced() or db.query(User.id).first() is not None
 
 
 def is_external(user: User | None) -> bool:

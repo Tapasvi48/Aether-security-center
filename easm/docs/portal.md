@@ -1,5 +1,10 @@
 # Aether Portal: one sign-in for EASM and VulnManagement
 
+> **Security Center (Dec 2026):** this repository now holds EASM, vulnerability management and the EDR asset console.
+> Deploy all three with `scripts/sc.py` and the compose files in `deploy/` (see [docs/README.md](../../docs/README.md)).
+> `docker-compose.vm.yml` and the EDR-automate clone URL mentioned below are replaced by `deploy/vm-easm/`; the portal
+> now covers three modules and runs as `python -m portal` ([docs/rbac.md](../../docs/rbac.md)). The EASM details below still apply.
+
 Aether Portal is one sign-in page on the VM for both consoles:
 
 | Port | What |

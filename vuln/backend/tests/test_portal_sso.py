@@ -251,3 +251,20 @@ def test_portal_app_url_sends_the_browser_to_the_ui(monkeypatch):
     for bad in ("javascript:alert(1)", "localhost:5173", "http://x/#y", ""):
         monkeypatch.setenv("PORTAL_APP_URL", bad)
         assert auth_routes._portal_app_base() == ""
+
+
+def test_with_portal_on_sign_in_is_required_before_any_account_exists(db, portal):
+    """No account yet, portal sign-in on: the API is not open, and the first local admin can't be claimed from outside."""
+    from fastapi.testclient import TestClient
+    from app.api.deps import get_db
+    from app.main import app
+
+    app.dependency_overrides[get_db] = lambda: db
+    try:
+        with TestClient(app, client=("10.9.8.7", 40000)) as outside:
+            assert outside.get("/api/lobs").status_code == 401
+            r = outside.post("/api/auth/setup", json={"name": "Eve", "email": "eve@x.io", "password": PW})
+            assert r.status_code == 403
+            assert outside.get("/api/auth/status").json()["setup_required"] is True
+    finally:
+        app.dependency_overrides.clear()
