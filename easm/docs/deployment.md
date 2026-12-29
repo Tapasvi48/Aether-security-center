@@ -161,4 +161,5 @@ imports the finished result. See [scanning.md](scanning.md) for OpenVAS.
 - [docker.md](docker.md) — the all-in-one local development image (`console` target), which keeps the tools and
   scans by itself.
 - [sso-entra.md](sso-entra.md) — single sign-on.
+- [portal.md](portal.md) — sign-in through Aether Portal (one page for EASM and VulnManagement).
 - Roles: **Admin** (everything) and **Viewer** (read-only), on the Users page.
