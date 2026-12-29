@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# One-command start: creates the venv, builds the UI if needed, runs the server (HOST / PORT from .env).
+# One-command start (from anywhere; it works in edr/): creates the venv, builds the UI if needed, runs the server
+# (HOST / PORT from .env).
 #   ./run.sh              real data (data/edr_assets.db)
 #   ./run.sh --rebuild    rebuild the web UI first
 #   ./run.sh --demo       sample data in data/demo.db (the real database is not touched, syncing is off)
@@ -12,7 +13,7 @@ for a in "$@"; do
     --demo) export DEMO=1 ;;
   esac
 done
-PY=${PYTHON:-python3.11}
+PY=${PYTHON:-$(command -v python3.12 || command -v python3.11 || command -v python3)}
 if [ ! -d .venv ]; then "$PY" -m venv .venv; fi
 .venv/bin/pip install -q -r requirements.txt
 if [ ! -d frontend/out ] || [ "$REBUILD" == "1" ]; then

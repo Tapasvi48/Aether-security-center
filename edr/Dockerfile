@@ -1,13 +1,17 @@
 # syntax=docker/dockerfile:1
+# EDR asset console (Aether Security Center). Build from the REPOSITORY ROOT:
+#   docker build -f edr/Dockerfile -t tapasvi11qwe/aether-edr .
+# The image also carries the Security Center portal (portal/), so a VM can run it with `python -m portal` (port 8700).
+# edr/Dockerfile.dockerignore (read by BuildKit instead of the root .dockerignore) sends only edr/ and portal/.
 
 # ---- 1. build the Next.js UI (static export) ----
 # static files are identical on every platform, so build them once on the native builder
 FROM --platform=$BUILDPLATFORM node:22-alpine AS ui
 WORKDIR /ui
 ENV NEXT_TELEMETRY_DISABLED=1
-COPY frontend/package.json frontend/package-lock.json ./
+COPY edr/frontend/package.json edr/frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY frontend/ ./
+COPY edr/frontend/ ./
 RUN npm run build
 
 # ---- 2. runtime: FastAPI + SQLite, serves the API and the built UI ----
@@ -18,15 +22,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOST=0.0.0.0 \
     PORT=8765
 WORKDIR /app
-COPY requirements.txt .
+COPY edr/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app/ app/
+COPY edr/app/ app/
+# the Security Center portal (stdlib + fastapi + uvicorn, already installed): docker run ... python -m portal
+COPY portal/ portal/
 COPY --from=ui /ui/out frontend/out
 RUN useradd --system --uid 10001 edr && mkdir -p /data && chown edr:edr /data
 USER edr
-# database, API credentials and uploaded inventories live here - mount a volume to keep them
+# database, sign-in sessions (edr_auth.db), API credentials and uploads live here - mount a volume to keep them
 VOLUME ["/data"]
 EXPOSE 8765
+# /api/auth/config answers without a sign-in in every mode (open, Basic, portal), so the check works behind any of them
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \
-  CMD python -c "import urllib.request,os; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"PORT\"]}/api/sync/status', timeout=4)" || exit 1
+  CMD python -c "import urllib.request,os; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"PORT\"]}/api/auth/config', timeout=4)" || exit 1
 CMD ["sh", "-c", "exec uvicorn app.main:app --host \"$HOST\" --port \"$PORT\" --proxy-headers"]

@@ -7,65 +7,58 @@ to it except your users' browsers. Feature documentation is in [README.md](READM
 | | |
 |---|---|
 | Port | `8765` |
-| Data | `/data` (volume): `edr_assets.db` — hosts, history, LOB inventories, the Falcon API client — and `uploads/` |
+| Data | `/data` (volume): `edr_assets.db` — hosts, history, LOB inventories, the Falcon API client —, `edr_auth.db` (portal sign-in sessions) and `uploads/` |
 | Runs as | non-root user `edr` (uid 10001) |
-| Health | `GET /api/sync/status` (the image's healthcheck calls it) |
-| Image | `Dockerfile` in the repository root (code: `app/`, UI: `frontend/`) |
+| Health | `GET /api/auth/config` (the image's healthcheck calls it; it answers without a sign-in in every mode) |
+| Image | `edr/Dockerfile`, built with the **repository root** as context (code: `edr/app/`, UI: `edr/frontend/`; the image also carries the Security Center portal, `portal/`) |
 
-## Get only the EDR code
+Part of the Aether Security Center repository (`easm/`, `vuln/`, `edr/`, `portal/`). Sign-in through the Security
+Center portal with roles, and the read-only copy on a VM that the laptop keeps up to date, are in
+[security-center.md](security-center.md).
 
-The repository also holds the External ASM product (`easm/`). To check out only the EDR console:
+## 1. Build and run the image
 
-```bash
-git clone --filter=blob:none --sparse https://github.com/Tapasvi48/EDR-automate.git
-cd EDR-automate
-git sparse-checkout set app frontend tests scripts docs/edr-console
-```
-
-The root files (`Dockerfile`, `docker-compose.yml`, `requirements.txt`, `run.sh`, `.env.example`) come with every
-sparse checkout. `git sparse-checkout disable` brings back everything.
-
-## 1. Run with Docker Compose (from source)
+From the repository root (the Dockerfile copies `edr/...` and `portal/`; `edr/Dockerfile.dockerignore` sends only
+those two folders to the builder):
 
 ```bash
-cp .env.example .env            # optional: Falcon client, login
-APP_USERNAME=admin APP_PASSWORD='choose-a-strong-password' docker compose up -d --build
-docker compose ps               # STATUS: healthy
+docker build -f edr/Dockerfile -t tapasvi11qwe/aether-edr:latest .
+docker run -d --name aether-edr --restart unless-stopped \
+  -p 8765:8765 -v edr-data:/data \
+  -e APP_USERNAME=admin -e APP_PASSWORD='choose-a-strong-password' \
+  tapasvi11qwe/aether-edr:latest
+docker ps                      # STATUS: healthy
 ```
 
 Open `http://<host>:8765`, sign in, then **Sync & settings** → enter the CrowdStrike API client (scope **Hosts: Read**;
 other features list the scopes they need) → **Test connection** → **Save & sync now**.
 
-## 2. Run a prebuilt image
+The same image runs the Security Center portal when a VM needs it there:
+`docker run ... tapasvi11qwe/aether-edr:latest python -m portal` (port 8700; see the portal's own documentation).
 
-```bash
-docker run -d --name edr-asset-console --restart unless-stopped \
-  -p 8765:8765 -v edr-data:/data \
-  -e APP_USERNAME=admin -e APP_PASSWORD='choose-a-strong-password' \
-  <registry>/<namespace>/edr-asset-console:latest
-```
-
-### Build and push the image (amd64 + arm64)
+### Build and push for amd64 + arm64
 
 The UI stage builds once on the native platform; only the small Python runtime is per-architecture.
 
 ```bash
 docker login
 docker buildx create --name edr-multi --driver docker-container      # once per machine
-docker buildx build --builder edr-multi --platform linux/amd64,linux/arm64 \
-  -t <registry>/<namespace>/edr-asset-console:$(date -u +%Y.%m.%d) \
-  -t <registry>/<namespace>/edr-asset-console:latest --push .
+docker buildx build --builder edr-multi --platform linux/amd64,linux/arm64 -f edr/Dockerfile \
+  -t tapasvi11qwe/aether-edr:$(date -u +%Y.%m.%d) -t tapasvi11qwe/aether-edr:latest --push .
 ```
 
-## 3. Run without Docker
+## 2. Run without Docker
 
 ```bash
-./run.sh            # creates .venv (Python 3.11), builds the UI once, starts http://127.0.0.1:8765
+cd edr
+./run.sh            # creates .venv, builds the UI once, starts http://127.0.0.1:8765
 ./run.sh --demo     # sample data in data/demo.db — the real database is untouched, syncing off
 ./run.sh --rebuild  # rebuild the UI first
+# or by hand:  pip install -r requirements.txt && (cd frontend && npm ci && npm run build) && uvicorn app.main:app --port 8765
+# tests:       python -m pytest tests -q
 ```
 
-Needs Python 3.11+ and Node 22 (for the UI build). `HOST` / `PORT` come from `.env`.
+Needs Python 3.11+ and Node 22 (for the UI build). `HOST` / `PORT` come from `edr/.env` (copied from `.env.example`).
 
 ## Configuration
 
@@ -79,6 +72,16 @@ Needs Python 3.11+ and Node 22 (for the UI build). `HOST` / `PORT` come from `.e
 | `DEMO` | off | `1`: sample data in a separate `demo.db`, syncing off |
 | `HOST` / `PORT` | `127.0.0.1` / `8765` (`0.0.0.0` in the image) | Listen address |
 | `TZ` | `UTC` | Time zone for schedules and reports |
+| `PORTAL_SECRET` | empty | Security Center sign-in: the portal's `PORTAL_EDR_SECRET` (32+ characters). Empty = standalone, as above |
+| `PORTAL_URL` | empty (this host, port 8700) | The portal as the browser reaches it |
+| `PORTAL_ONLY` | off | Reported to the UI; with `PORTAL_SECRET` the console already sends every browser to the portal |
+| `EDR_ROLE` | empty | `mirror` on the VM: read-only copy of the laptop console |
+| `EDR_MIRROR_URL` / `EDR_MIRROR_TOKEN` | empty | Laptop: the VM's console and the token it accepts. VM: `EDR_MIRROR_TOKEN` only |
+| `EDR_MIRROR_SECONDS` | `300` | Laptop: how often to push when the data changed |
+| `EDR_MIRROR_CA` / `EDR_MIRROR_INSECURE` | empty | Laptop: CA file for the VM's HTTPS certificate / skip the check (first test only) |
+| `EDR_MIRROR_NAME` | host name | Laptop: the name the VM shows in its banner |
+| `EDR_MIRROR_MAX_MB` | `4096` | VM: largest snapshot accepted |
+| `EDR_SESSION_HOURS` / `EDR_IDLE_MINUTES` | `8` / `60` | Portal sessions: lifetime and idle limit |
 
 AI, Falcon MCP, Splunk and the other integrations are configured in the UI (**Sync & settings**, **Connectors**) and
 stored in the database.
@@ -95,12 +98,11 @@ stored in the database.
 
 ```bash
 # backup (consistent copy while running)
-docker exec edr-asset-console python -c "import sqlite3; s=sqlite3.connect('/data/edr_assets.db'); d=sqlite3.connect('/data/backup.db'); s.backup(d); d.close()"
-docker cp edr-asset-console:/data/backup.db ./edr_assets-$(date +%F).db
+docker exec aether-edr python -c "import sqlite3; s=sqlite3.connect('/data/edr_assets.db'); d=sqlite3.connect('/data/backup.db'); s.backup(d); d.close()"
+docker cp aether-edr:/data/backup.db ./edr_assets-$(date +%F).db
 
-# upgrade
-docker compose pull && docker compose up -d          # prebuilt image
-docker compose up -d --build                         # from source
+# upgrade: pull or build the new image, then start a new container on the same volume
+docker pull tapasvi11qwe/aether-edr:latest && docker rm -f aether-edr && docker run -d --name aether-edr ...
 ```
 
 The database migrates itself on start.
@@ -111,6 +113,6 @@ The database migrates itself on start.
 |---|---|
 | Test connection: 401 / 403 | Wrong client or missing scope — the message names the scope. Create the client under Falcon → Support and resources → API clients and keys |
 | Test connection: cannot reach the cloud | Outbound HTTPS to `api.<region>.crowdstrike.com` is blocked, or the region is wrong |
-| Container `unhealthy` | `docker compose logs edr-dashboard` — usually an unwritable `/data` volume |
+| Container `unhealthy` | `docker logs aether-edr` — usually an unwritable `/data` volume |
 | Login prompt loops | `APP_USERNAME` / `APP_PASSWORD` differ from what you type; they are case-sensitive |
 | Sync history shows partial data | **Sync & settings → CrowdStrike API features → Check every feature now** lists which scope is missing |

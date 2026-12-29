@@ -1,9 +1,7 @@
-import base64
 import json
 import logging
 import re
 import time
-import secrets
 import sqlite3
 import threading
 from contextlib import asynccontextmanager
@@ -15,6 +13,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from . import auth, mirror  # Security Center sign-in + RBAC (auth.py), laptop -> VM read-only copy (mirror.py)
 from . import asset360, commatrix, config, cs_posture, db, detections, satellite, seceon, splunk, falcon, feasibility, sensor_support, filetemplates, sod, inventory, legacy, niam, posture, queries, registry, sync, threats, passive, surface, alerts, intel, spotlight, subnets, whois, falconmcp, splunkmcp, connectorhub, ai_hunt, fabric, kb, briefs, ioc, chat, vulns, cql, ontology, cqlhub, learn, splunk_sync, splunk_ops, asset_meta
 from .exporter import xlsx_response
 from .extra import router as extra_router
@@ -51,12 +50,20 @@ async def lifespan(app):
             inventory.refresh_feasibility(c)  # EDR feasibility rules / columns changed in this release
             c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('feasibility_rev', ?)", (feasibility.REV,))
         c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('registry_rev', ?)", (reg_rev,))
-    if not config.DEMO:
-        sync.start_scheduler()
-    ai_hunt.warmup()  # load the on-prem model now, not on the first question
-    splunk_sync.start_scheduler()
-    if (db.get_settings().get("splunk_mcp_mode") or "off") == "external":
-        splunkmcp.start_scheduler()  # resume the 24h Splunk MCP alert fetch after a restart
+    if mirror.is_mirror():
+        # read-only VM copy of the laptop console (app/mirror.py): no CrowdStrike / Splunk / MCP schedule, no AI
+        # warm-up, no outbound connection; the data arrives from the laptop
+        mirror.install_outbound_guard()
+        log.info("EDR_ROLE=mirror: read-only copy of the laptop console; schedules and outbound calls are off")
+    else:
+        if not config.DEMO:
+            sync.start_scheduler()
+        ai_hunt.warmup()  # load the on-prem model now, not on the first question
+        splunk_sync.start_scheduler()
+        if (db.get_settings().get("splunk_mcp_mode") or "off") == "external":
+            splunkmcp.start_scheduler()  # resume the 24h Splunk MCP alert fetch after a restart
+        if mirror.start():
+            log.info("Laptop -> VM copy: pushing to %s every %ss when the data changed", mirror.push_config()["url"], mirror.interval())
     yield
     falconmcp.shutdown()  # stop the managed falcon-mcp process with the console
     splunkmcp.shutdown()  # close the Splunk MCP client session
@@ -71,7 +78,8 @@ app = FastAPI(title="EDR Asset Dashboard", lifespan=lifespan)
 # not changed is served at once. Hot pages are recomputed in the background after each change (see _warm_loop).
 # Live answers (status, sync, Splunk / alert feeds, internet look-ups) and file downloads are never cached.
 _NO_CACHE = re.compile(r"status|/sync|/export|download|/template|/connection|/falcon/|/settings|/alerts|/analysts|/splunk|/seceon"
-                       r"|/intel|/job|/refresh|/asset/passive|/api/mcp|/api/ai|/api/chat|/api/ioc|/api/brief|/api/kb|/api/cql|/api/fabric/ontology|/api/fabric/node|/api/fabric/path")
+                       r"|/intel|/job|/refresh|/asset/passive|/api/mcp|/api/ai|/api/chat|/api/ioc|/api/brief|/api/kb|/api/cql|/api/fabric/ontology|/api/fabric/node|/api/fabric/path"
+                       r"|^/api/auth/|^/api/mirror/")  # per-user / per-role answers are never shared
 _CACHE, _HOT, _INFLIGHT = {}, {}, {}
 _CACHE_TTL, _CACHE_MAX, _CACHE_BODY_MAX = 900, 400, 8 << 20
 
@@ -208,9 +216,8 @@ def _warm_loop():
     their next click is instant. Waits until the data has been quiet for a few seconds and no re-match / sync is running."""
     import asyncio
     warmed, seen, quiet_since = -1, db.GEN[0], time.time()  # -1: warm once after startup too
-    hdrs = [(b"host", b"localhost"), (b"x-cache-warm", b"1")]
-    if config.APP_USERNAME and config.APP_PASSWORD:
-        hdrs.append((b"authorization", b"Basic " + base64.b64encode(f"{config.APP_USERNAME}:{config.APP_PASSWORD}".encode())))
+    # the access middleware lets these through: GET from 127.0.0.1 with this process's random secret (app/auth.py)
+    hdrs = [(b"host", b"localhost"), (b"x-cache-warm", b"1"), (auth.INTERNAL_HEADER.encode(), auth.INTERNAL_SECRET.encode())]
 
     async def get(key):
         path, _, query = key.rpartition("|")[0].partition("?")
@@ -257,21 +264,17 @@ app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
 
 @app.middleware("http")
-async def basic_auth(request: Request, call_next):
-    # The SOAR integration (/api/soar/*) authenticates with its own X-SOAR-Key header (checked in splunk_ops), so it is
-    # exempt from the console's optional Basic auth — SOAR is a machine and never sends the operator's credentials.
-    if config.APP_USERNAME and config.APP_PASSWORD and not request.url.path.startswith("/api/soar/"):
-        hdr = request.headers.get("authorization", "")
-        ok = False
-        if hdr.lower().startswith("basic "):
-            try:
-                user, _, pw = base64.b64decode(hdr[6:]).decode().partition(":")
-                ok = secrets.compare_digest(user, config.APP_USERNAME) and secrets.compare_digest(pw, config.APP_PASSWORD)
-            except ValueError:
-                ok = False
-        if not ok:
-            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="EDR Dashboard"'})
-    return await call_next(request)
+async def access(request: Request, call_next):
+    # Outermost layer (added last). Without PORTAL_SECRET it is the optional Basic auth of before (APP_USERNAME /
+    # APP_PASSWORD; /api/soar/* keeps its own X-SOAR-Key). With PORTAL_SECRET: Security Center portal sessions with
+    # the viewer / admin role, Basic auth as break-glass admin. EDR_ROLE=mirror refuses every data-changing call.
+    # See app/auth.py and app/mirror.py.
+    return await auth.guard(request, call_next)
+
+
+app.include_router(auth.router)
+app.include_router(mirror.router)
+mirror.AFTER_APPLY.append(lambda: (_CACHE.clear(), _INFLIGHT.clear()))
 
 
 @app.exception_handler(ValueError)
@@ -326,8 +329,11 @@ CONNECTION_KEYS = {"falcon_client_id", "falcon_client_secret", "falcon_base_url"
 
 
 @app.get("/api/settings")
-def get_settings():
-    return db.public_settings()
+def get_settings(request: Request):
+    s = db.public_settings()
+    if auth.current_role(request) != "admin":  # a portal viewer: no stored key at all (the SOAR key is not masked for admins)
+        s.update({k: "" for k in s if mirror.is_secret_key(k)})
+    return s
 
 
 @app.put("/api/settings")

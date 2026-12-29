@@ -1,5 +1,6 @@
 """Downloadable Excel templates for every file the console takes, each with a filled example and a column guide."""
 import json
+import sqlite3
 
 from fastapi import APIRouter, Body, HTTPException
 
@@ -173,7 +174,10 @@ def config(kind, conn=None):
 
 def custom_aliases(kind):
     """{field: [header names]} from an edited template, so uploads with those headers map automatically."""
-    cfg, edited = config(kind)
+    try:
+        cfg, edited = config(kind)
+    except sqlite3.OperationalError:  # read at import time (commatrix sample sheets): a fresh database has no tables yet
+        return {}
     if not edited:
         return {}
     out = {}

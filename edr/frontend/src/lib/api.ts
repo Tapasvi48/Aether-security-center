@@ -3,6 +3,15 @@ import { qs, type Params } from "./utils";
 
 export class ApiError extends Error {}
 
+/** Security Center portal sign-in: a 401 that names the portal means the session ended; open the portal. */
+function toPortal(status: number, j: any): boolean {
+  if (status === 401 && j && j.detail === "not_signed_in" && typeof j.portal === "string" && /^https?:\/\//i.test(j.portal)) {
+    window.location.href = j.portal;
+    return true;
+  }
+  return false;
+}
+
 export async function api<T = any>(path: string, opts: { method?: string; body?: any; params?: Params } = {}): Promise<T> {
   const init: RequestInit = { method: opts.method || "GET", headers: {} };
   if (opts.body instanceof FormData) init.body = opts.body;
@@ -15,7 +24,9 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     let msg = `${r.status} ${r.statusText}`;
     try {
       const j = await r.json();
-      msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail ?? j);
+      if (toPortal(r.status, j)) msg = "Signed out — opening the Security Center portal…";
+      else msg = typeof j.message === "string" && ["read_only_role", "mirror_read_only"].includes(j.detail) ? j.message
+        : typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail ?? j);
     } catch {}
     throw new ApiError(msg);
   }
@@ -45,6 +56,7 @@ export function apiUpload<T = any>(path: string, body: FormData, onProgress: (p:
       let j: any = null;
       try { j = JSON.parse(xhr.responseText); } catch {}
       if (xhr.status >= 200 && xhr.status < 300) resolve(j);
+      else if (toPortal(xhr.status, j)) reject(new ApiError("Signed out — opening the Security Center portal…"));
       else reject(new ApiError(j && typeof j.detail === "string" ? j.detail : `${xhr.status} ${xhr.statusText}`));
     };
     xhr.onerror = () => reject(new ApiError("Network error during upload"));

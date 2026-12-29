@@ -1,0 +1,18 @@
+# BuildKit reads this file instead of the root .dockerignore when building edr/Dockerfile (context = repository root).
+# Allow-list: the EDR image needs only edr/ (code, UI source, requirements) and portal/.
+*
+!edr/requirements.txt
+!edr/app/
+!edr/frontend/
+!portal/
+# never into an image: build output, dependencies, local data, secrets
+edr/frontend/node_modules
+edr/frontend/.next
+edr/frontend/out
+portal/tests
+**/__pycache__
+**/*.pyc
+**/.env
+**/*.db
+**/*.db-wal
+**/*.db-shm

@@ -15,6 +15,7 @@ import { HostStatus } from "./badges";
 import { useHostDrawer } from "./host-drawer";
 import { ChatDock } from "./ai/chat";
 import { nextSyncLabel, useSyncStatus } from "./sync-progress";
+import { MirrorBanner, UserMenu } from "./access";
 
 const NAV: { section?: string; items: { href: string; label: string; icon: React.ElementType }[] }[] = [
   { items: [
@@ -250,9 +251,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
             <span className="mr-1 inline-block size-2 animate-pulse rounded-full bg-accent" />{status.refresh.label || "Updating matches"}…</Badge>}
           {status?.demo && <Badge tone="violet" title="Started with --demo: sample data in data/demo.db, syncing off. Your real database is not used.">Sample data</Badge>}
           {status && !status.configured && !status.demo && <Link href="/settings/"><Badge tone="warn">Not connected</Badge></Link>}
+          <UserMenu />
           <ThemeToggle />
         </header>
-        <div className="mx-auto w-full max-w-[1720px] px-4 pb-16 pt-5 lg:px-6">{children}</div>
+        <div className="mx-auto w-full max-w-[1720px] px-4 pb-16 pt-5 lg:px-6"><MirrorBanner />{children}</div>
       </main>
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
       <React.Suspense fallback={null}><ChatDock /></React.Suspense>

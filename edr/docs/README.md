@@ -1,7 +1,9 @@
 # EDR Asset Console (CrowdStrike Falcon)
 
-> Deployment, configuration, backup and troubleshooting: [deployment.md](deployment.md). This repository also holds
-> the separate External ASM product in `easm/` — see the [repository README](../../README.md).
+> Deployment, configuration, backup and troubleshooting: [deployment.md](deployment.md). Sign-in through the Aether
+> Security Center portal (roles) and the read-only VM copy kept in sync from the laptop: [security-center.md](security-center.md).
+> The console lives in `edr/` of the Security Center repository (with `easm/`, `vuln/` and `portal/`); run every
+> command below from `edr/`.
 
 Asset dashboard for CrowdStrike Falcon: fleet health, offline/stale hosts, duplicates, reinstalls, NIC/IP history search,
 and LOB inventory reconciliation with full version control. Everything exports to Excel.
@@ -12,17 +14,17 @@ and LOB inventory reconciliation with full version control. Everything exports t
 ## Run with Docker
 
 ```bash
-docker run -d --name edr-asset-console --restart unless-stopped \
+docker run -d --name aether-edr --restart unless-stopped \
   -p 8765:8765 -v edr-data:/data \
   -e APP_USERNAME=admin -e APP_PASSWORD='choose-a-strong-password' \
-  <registry>/<user>/edr-asset-console:latest
+  tapasvi11qwe/aether-edr:latest
 ```
 
 Open http://<host>:8765 → **Sync & settings** → enter the CrowdStrike API client.
 - `/data` holds the SQLite database (hosts, history, LOB inventories, API credentials) and uploaded files. Keep it on a volume.
 - Set `APP_USERNAME` / `APP_PASSWORD` to protect the dashboard with a login. Without them, anyone who can reach the port can see the data.
 - The container runs as a non-root user and only needs outbound HTTPS to your CrowdStrike cloud (e.g. api.crowdstrike.com).
-- `docker compose up -d --build` builds and runs it from source with the included `docker-compose.yml`.
+- Build it from source at the repository root: `docker build -f edr/Dockerfile -t tapasvi11qwe/aether-edr .` (see [deployment.md](deployment.md)).
 
 ## Quick start (without Docker)
 
