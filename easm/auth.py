@@ -18,6 +18,10 @@ First run: when the users table is empty, `bootstrap()` creates an admin named E
 EASM_ADMIN_PASSWORD. Without that variable a random password is generated, printed once to the container log and must
 be changed at first sign-in. No credential is hard-coded and the plaintext is never stored.
 
+Aether Portal (one sign-in page for this console and VulnManagement) hands the browser a signed one-time ticket that
+GET /api/easm/auth/portal trades for a normal session here; the portal's revoke ticket disables the linked account
+(`easm/portalsso.py` checks tickets, the routes at the end of this file decide accounts and roles; docs/portal.md).
+
 Alongside this password path, `easm/sso.py` offers OpenID Connect sign-in (Entra ID / Azure AD, Okta, Keycloak) for the
 accounts the corporate directory owns. It uses the sessions, roles, cookies and audit log defined here; nothing about
 the password path changes, and an account the directory provisioned simply has no usable password.
@@ -39,10 +43,10 @@ from datetime import timedelta
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import db, mirror
+from . import db, mirror, portalsso
 
 ROLES = ("viewer", "admin")
 RANK = {r: i for i, r in enumerate(ROLES)}
@@ -85,6 +89,17 @@ def init_schema(conn):
         if col not in cols:
             conn.execute(f"ALTER TABLE users ADD COLUMN {col} {decl}")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_sso ON users(sso_issuer, sso_subject) WHERE sso_subject IS NOT NULL")
+    # Aether Portal: portal_sub is the portal's user id (the durable link), portal_revoked marks an account the portal
+    # (not an admin here) disabled, so the portal's next sign-in for that person may enable it again
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+    for col, decl in (("portal_sub", "TEXT"), ("portal_revoked", "INTEGER NOT NULL DEFAULT 0")):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {col} {decl}")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_portal ON users(portal_sub) WHERE portal_sub IS NOT NULL")
+    # how a session was opened: a portal session is not held to the forced change of a temporary local password
+    if "login_via" not in {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}:
+        conn.execute("ALTER TABLE sessions ADD COLUMN login_via TEXT")
+    portalsso.init_schema(conn)   # used portal ticket ids (replay protection)
     # two roles only: a retired role (the old "analyst") becomes viewer, never silently admin
     conn.execute("UPDATE users SET role='viewer' WHERE role NOT IN (%s)" % ",".join("'%s'" % r for r in ROLES))
     # a sign-in started from a session we already issued must end as that same person, so remember who started it
@@ -310,7 +325,7 @@ def prune_audit(days=None):
 def _user_view(r):
     return {k: r[k] for k in ("id", "username", "role", "must_change", "disabled", "created_at", "created_by",
                               "last_login_at", "password_changed_at", "sso_issuer", "sso_subject", "email",
-                              "display_name", "source")}
+                              "display_name", "source", "portal_sub")}
 
 
 def get_user(username):
@@ -341,13 +356,14 @@ def _sid(token):
     return hashlib.sha256(str(token).encode("utf-8")).hexdigest()
 
 
-def create_session(user_id, ip="", user_agent=""):
-    """Returns (token, csrf). The cookie carries the token; the database keeps only its hash."""
+def create_session(user_id, ip="", user_agent="", via=None):
+    """Returns (token, csrf). The cookie carries the token; the database keeps only its hash. `via` records how the
+    session was opened ("portal" for Aether Portal)."""
     token, csrf, now = secrets.token_urlsafe(32), secrets.token_urlsafe(32), time.time()
     c = db.get_conn()
     c.execute("DELETE FROM sessions WHERE expires_at < ? OR last_seen < ?", (now, now - idle_seconds()))
-    c.execute("INSERT INTO sessions(id, user_id, csrf, created_at, last_seen, expires_at, ip, user_agent) VALUES (?,?,?,?,?,?,?,?)",
-              (_sid(token), user_id, csrf, now, now, now + session_seconds(), ip, str(user_agent or "")[:300]))
+    c.execute("INSERT INTO sessions(id, user_id, csrf, created_at, last_seen, expires_at, ip, user_agent, login_via) VALUES (?,?,?,?,?,?,?,?,?)",
+              (_sid(token), user_id, csrf, now, now, now + session_seconds(), ip, str(user_agent or "")[:300], via))
     c.commit()
     return token, csrf
 
@@ -356,7 +372,7 @@ def load_session(token):
     if not token or len(token) > 200:
         return None
     sid = _sid(token)
-    r = db.one("""SELECT s.id AS sid, s.user_id, s.csrf, s.expires_at, s.last_seen, u.username, u.role, u.must_change, u.disabled
+    r = db.one("""SELECT s.id AS sid, s.user_id, s.csrf, s.expires_at, s.last_seen, s.login_via, u.username, u.role, u.must_change, u.disabled
                   FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id=?""", (sid,))
     if not r:
         return None
@@ -437,8 +453,11 @@ def authenticate(request):
     r = load_session(request.cookies.get(SESSION_COOKIE, ""))
     if not r:
         return None, "Sign in required"
+    # a temporary local password must be replaced before it is used again, but someone the portal vouched for did
+    # not sign in with it: the forced change only applies to password sessions
+    must_change = 0 if r["login_via"] == "portal" else r["must_change"]
     return {"username": r["username"], "role": r["role"], "user_id": r["user_id"], "via": "session",
-            "csrf": r["csrf"], "must_change": r["must_change"]}, None
+            "csrf": r["csrf"], "must_change": must_change, "login_via": r["login_via"] or ""}, None
 
 
 # ------------------------------------------------------------------ role policy
@@ -455,7 +474,10 @@ _SELF_SERVICE = {"/api/easm/auth/logout", "/api/easm/auth/password"}
 # makes the callback safe, not a session.
 _PUBLIC = {("POST", "/api/easm/auth/login"), ("GET", "/api/easm/health"), ("HEAD", "/api/easm/health"),
            ("GET", "/api/easm/auth/sso/status"), ("GET", "/api/easm/auth/sso/start"),
-           ("GET", "/api/easm/auth/sso/callback")}
+           ("GET", "/api/easm/auth/sso/callback"),
+           # Aether Portal: the signed one-time ticket is the authentication (easm/portalsso.py), not a session
+           ("GET", "/api/easm/auth/portal"), ("GET", "/api/easm/auth/portal/config"),
+           ("POST", "/api/easm/auth/portal/revoke")}
 _MUST_CHANGE_OK = {"/api/easm/auth/me", "/api/easm/auth/password", "/api/easm/auth/logout"}
 # scanner workers authenticate with their own bearer token, not a browser session
 _NODE_AGENT_RX = re.compile(r"^/api/easm/nodes/\d+/(?:next|ping|push|jobs/\d+/(?:progress|result))$")
@@ -628,18 +650,19 @@ def me(request: Request):
     out = {"username": p.get("username"), "role": p.get("role"), "via": p.get("via"), "must_change": bool(p.get("must_change")),
            "roles": list(ROLES), "hidden_modules": hidden_modules(),
            "scan_mode": "remote" if os.environ.get("EASM_SCAN_MODE", "").strip().lower() == "remote" else "local",
-           "console_role": mirror.role()}
+           "console_role": mirror.role(), "portal": portalsso.config(), "login_via": p.get("login_via") or ""}
     if mirror.is_mirror():
         out["mirror"] = mirror.banner_info()
     if p.get("via") == "session":
         out["csrf"] = p.get("csrf")
-        u = db.one("SELECT last_login_at, source, email, display_name, password_hash FROM users WHERE id=?", (p.get("user_id"),))
+        u = db.one("SELECT last_login_at, source, email, display_name, password_hash, portal_sub FROM users WHERE id=?", (p.get("user_id"),))
         if u:
             out["last_login_at"] = u["last_login_at"]
             out["source"] = u["source"] or "local"
             out["email"] = u["email"]
             out["display_name"] = u["display_name"]
             out["has_password"] = has_password(u)
+            out["portal_linked"] = bool(u["portal_sub"])
     return out
 
 
@@ -781,3 +804,172 @@ def audit_list(page: str = "1", size: str = "50", q: str = "", actor: str = "", 
     total = db.one(f"SELECT COUNT(*) n FROM audit_log{sql_where}", prm)["n"]
     rows = db.rows(f"SELECT * FROM audit_log{sql_where} ORDER BY id DESC LIMIT ? OFFSET ?", prm + [size, (page - 1) * size])
     return {"rows": rows, "total": total, "page": page, "size": size}
+
+
+# ------------------------------------------------------------------ Aether Portal sign-in (easm/portalsso.py)
+# The portal is the source of truth for the accounts it manages: each sign-in through it re-applies the role it
+# grants here, and its revoke ticket disables the linked account. Two things it can never do: disable or demote this
+# console's last active admin (that is audited instead), and undo a disable made by an admin of this console.
+class _PortalRefused(Exception):
+    def __init__(self, msg, status=403, detail=None):
+        super().__init__(msg)
+        self.status, self.detail = status, detail or {}
+
+
+def _portal_home(request):
+    """Where the error page sends people back to: PORTAL_URL, else this host on the portal's port with this scheme."""
+    u = portalsso.portal_url()
+    if u:
+        return u
+    proto = request.headers.get("x-forwarded-proto", "") if os.environ.get("EASM_TRUST_PROXY") == "1" else ""
+    scheme = "https" if (proto or request.url.scheme) == "https" else "http"
+    host = request.url.hostname or ""
+    if not re.match(r"^[A-Za-z0-9.:-]+$", host):
+        return "/"
+    return f"{scheme}://{'[' + host + ']' if ':' in host else host}:8700/"
+
+
+def _portal_error_page(request, reason, status):
+    from html import escape
+    home = _portal_home(request)
+    body = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Aether EASM - portal sign-in failed</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{{font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:#f4f6fa;color:#1d2530;margin:0;display:grid;place-items:center;min-height:100vh}}
+main{{background:#fff;border:1px solid #dfe4ec;border-radius:14px;padding:28px 32px;max-width:440px;margin:16px}}
+h1{{font-size:17px;margin:0 0 8px}}p{{margin:0 0 14px;color:#3f4b5a}}a{{color:#1e50c9}}</style></head>
+<body><main><h1>Sign-in through the portal failed</h1><p>{escape(str(reason))}</p>
+<p><a href="{escape(home, quote=True)}">Back to Aether Portal</a></p></main></body></html>"""
+    return HTMLResponse(body, status_code=status, headers={
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"})
+
+
+def _portal_account(p):
+    """Find (by portal user id, then by user name), link or create the console account for a verified login ticket and
+    apply the portal's role. Returns (user row, audit detail)."""
+    sub, username = p["sub"].strip(), p["username"].strip()
+    role = str(p.get("role") or "").strip().lower()
+    email = (p.get("email") or "").strip()[:254] or None
+    name = (p.get("name") or "").strip()[:200] or None
+    detail = {"portal_sub": sub[:128], "portal_role": role[:20]}
+    if role not in RANK:
+        raise _PortalRefused(f"the portal gave this account no role in the EASM console ({role or 'none'})", 403, detail)
+    c = db.get_conn()
+    u = db.one("SELECT * FROM users WHERE portal_sub=?", (sub,))
+    if not u:
+        u = get_user(username)
+        if u:
+            if u["portal_sub"]:
+                raise _PortalRefused(f"the console account {u['username']!r} is already linked to another portal user — "
+                                     "ask an administrator", 409, {**detail, "collision": u["username"]})
+            if u["disabled"]:   # refuse before linking: nothing changes for an account an admin here switched off
+                raise _PortalRefused("this account has been disabled in the EASM console — ask an EASM administrator", 403,
+                                     {**detail, "disabled": "by a console admin"})
+            try:
+                c.execute("UPDATE users SET portal_sub=? WHERE id=? AND portal_sub IS NULL", (sub, u["id"]))
+                c.commit()
+            except sqlite3.IntegrityError:
+                raise _PortalRefused("this portal user is already linked to another console account", 409, detail)
+            detail["linked"] = u["username"]
+        else:
+            if not USERNAME_RE.match(username):
+                raise _PortalRefused("the portal user name cannot be used here (2-64 characters, letters, digits and "
+                                     ". _ @ - only)", 400, detail)
+            try:
+                c.execute("""INSERT INTO users(username, password_hash, role, must_change, disabled, created_at, created_by,
+                                               email, display_name, source, portal_sub)
+                             VALUES (?,?,?,0,0,?,'portal',?,?,'portal',?)""",
+                          (username, NO_PASSWORD_PREFIX + secrets.token_urlsafe(32), role, db.iso(), email, name, sub))
+                c.commit()
+            except sqlite3.IntegrityError:   # a parallel sign-in created it first
+                raise _PortalRefused("the account was being created by another sign-in — try again", 409, detail)
+            detail["provisioned"] = True
+        u = db.one("SELECT * FROM users WHERE portal_sub=?", (sub,))
+    if u["disabled"] and not u["portal_revoked"]:
+        raise _PortalRefused("this account has been disabled in the EASM console — ask an EASM administrator", 403,
+                             {**detail, "disabled": "by a console admin"})
+    if u["disabled"]:
+        detail["enabled_again"] = True   # the portal took access away earlier and has now given it back
+    if u["role"] == "admin" and role != "admin" and not u["disabled"] and not _active_admins(exclude_id=u["id"]):
+        role = "admin"
+        detail["kept_admin"] = "last active admin of this console: not demoted"
+    changes = {"role": role, "disabled": 0, "portal_revoked": 0, "last_login_at": db.iso()}
+    if email:
+        changes["email"] = email
+    if name:
+        changes["display_name"] = name
+    c.execute(f"UPDATE users SET {', '.join(k + '=?' for k in changes)} WHERE id=?", list(changes.values()) + [u["id"]])
+    c.commit()
+    if u["role"] != role:
+        detail["role"] = f"{u['role']} -> {role}"
+    return db.one("SELECT * FROM users WHERE id=?", (u["id"],)), detail
+
+
+@router.get("/api/easm/auth/portal/config")
+def portal_config():
+    """Public: whether the sign-in page offers Aether Portal, where it is, and whether it is the only door."""
+    return portalsso.config()
+
+
+@router.get("/api/easm/auth/portal")
+def portal_signin(request: Request, ticket: str = ""):
+    ip = client_ip(request)
+
+    def fail(reason, status, who="(portal)", detail=None):
+        audit(who, "portal sign-in", via="portal", ip=ip, method="GET", target=who if who != "(portal)" else "",
+              status=status, detail={"reason": reason, **(detail or {})})
+        return _portal_error_page(request, reason, status)
+
+    if not portalsso.enabled():
+        return fail("portal sign-in is not switched on for this console.", 404)
+    try:
+        p = portalsso.verify(ticket, typ="login")
+    except portalsso.TicketError as e:
+        return fail(str(e), 401)
+    who = p["username"].strip()[:120]
+    try:
+        u, detail = _portal_account(p)
+    except _PortalRefused as e:
+        return fail(str(e), e.status, who, e.detail)
+    end_session(request.cookies.get(SESSION_COOKIE, ""))   # whoever this browser was signed in as before
+    token, csrf = create_session(u["id"], ip, request.headers.get("user-agent", ""), via="portal")
+    audit(u["username"], "portal sign-in", role=u["role"], via="portal", ip=ip, method="GET", target=u["username"],
+          status=302, detail=detail)
+    resp = RedirectResponse("/", status_code=302, headers={"Cache-Control": "no-store"})
+    set_session_cookies(resp, request, token, csrf)
+    return resp
+
+
+@router.post("/api/easm/auth/portal/revoke")
+def portal_revoke(request: Request, data: dict = Body(default={})):
+    """Server-to-server from the portal: the signed revoke ticket is the authentication."""
+    ip = client_ip(request)
+
+    def answer(status, body, who="(portal)", detail=None):
+        audit(who, "portal revoke", via="portal", ip=ip, method="POST", target=who if who != "(portal)" else "",
+              status=status, detail=detail or body)
+        return JSONResponse(body, status_code=status)
+
+    if not portalsso.enabled():
+        return answer(404, {"detail": "Portal sign-in is not switched on for this console", "code": "portal_off"})
+    try:
+        p = portalsso.verify((data or {}).get("ticket") if isinstance(data, dict) else "", typ="revoke")
+    except portalsso.TicketError as e:
+        return answer(401, {"detail": f"Revoke refused: {e}", "code": "bad_ticket"})
+    sub = p["sub"].strip()
+    u = db.one("SELECT * FROM users WHERE portal_sub=?", (sub,))
+    if not u:
+        return answer(200, {"ok": True, "found": False}, p["username"].strip()[:120], {"portal_sub": sub[:128], "found": False})
+    detail = {"portal_sub": sub[:128], "account": u["username"]}
+    if u["role"] == "admin" and not u["disabled"] and not _active_admins(exclude_id=u["id"]):
+        return answer(409, {"detail": f"{u['username']} is the last active admin of this console and stays enabled",
+                            "code": "last_admin"}, u["username"], {**detail, "kept": "last active admin"})
+    c = db.get_conn()
+    if not u["disabled"]:
+        # portal_revoked: a later portal sign-in may enable it again; a disable made here keeps it off
+        c.execute("UPDATE users SET disabled=1, portal_revoked=1 WHERE id=?", (u["id"],))
+        c.commit()
+    n = db.one("SELECT COUNT(*) n FROM sessions WHERE user_id=?", (u["id"],))["n"]
+    end_user_sessions(u["id"])
+    return answer(200, {"ok": True, "found": True, "disabled": True, "sessions_ended": n}, u["username"],
+                  {**detail, "sessions_ended": n, "was_disabled": bool(u["disabled"])})

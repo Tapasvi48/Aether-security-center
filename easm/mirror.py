@@ -72,7 +72,7 @@ from starlette.concurrency import run_in_threadpool
 from . import db
 
 MEDIA_DIRS = ("screenshots", "snapshots", "mirror")
-VM_LOCAL_TABLES = ("users", "sessions", "audit_log", "sso_state")
+VM_LOCAL_TABLES = ("users", "sessions", "audit_log", "sso_state", "portal_jti")   # portal_jti: used Aether Portal tickets
 REQUIRED_TABLES = ("targets", "scans", "hosts", "ports", "vulns", "settings")
 INTERVAL = max(30, int(os.environ.get("EASM_MIRROR_SECONDS") or 300))
 TICK = min(30, INTERVAL)
@@ -353,7 +353,7 @@ def build_db_snapshot(dest, include_users=False):
     try:
         c.execute("PRAGMA journal_mode=DELETE")
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        cleared = [t for t in ("sessions", "sso_state", "audit_log") + (() if include_users else ("users",)) if t in tables]
+        cleared = [t for t in ("sessions", "sso_state", "audit_log", "portal_jti") + (() if include_users else ("users",)) if t in tables]
         for t in cleared:
             c.execute(f"DELETE FROM {t}")
         if "sqlite_sequence" in tables and cleared:

@@ -60,18 +60,20 @@ function renderLogin() {
   const page = authPage(`<form id="login-form" class="card p-7 space-y-4" novalidate>
       <div><h1 class="text-[20px] font-semibold tracking-[-0.02em]">Sign in</h1>
         <p data-sub class="text-[13px] text-muted mt-1">Use the account your Aether administrator gave you.</p></div>
+      <div id="portal-door" class="hidden"></div>
       <div id="sso-door" class="hidden"></div>
+      <div data-local class="space-y-4">
       ${authField("username", "User name", "text", "username", 'autocapitalize="none" spellcheck="false" maxlength="64"')}
-      ${authField("password", "Password", "password", "current-password", 'maxlength="256"')}
+      ${authField("password", "Password", "password", "current-password", 'maxlength="256"')}</div>
       <p data-err role="alert" class="hidden text-[12.5px] text-crit leading-snug"></p>
-      <button type="submit" class="btn btn-accent w-full h-10 inline-flex items-center justify-center gap-2">${ph("sign-in", "text-[15px]")}<span>Sign in</span></button>
+      <button type="submit" data-local class="btn btn-accent w-full h-10 inline-flex items-center justify-center gap-2">${ph("sign-in", "text-[15px]")}<span>Sign in</span></button>
     </form>
-    <p class="text-[12px] text-muted text-center mt-4 leading-relaxed">First run? The admin's one-time password is printed in the container log
+    <p data-local data-first-run class="text-[12px] text-muted text-center mt-4 leading-relaxed">First run? The admin's one-time password is printed in the container log
       (<span class="font-mono text-[11.5px]">docker logs aether-easm</span>).</p>`);
   const f = $("#login-form", page), err = $("[data-err]", f), btn = $("button[type=submit]", f);
   if (ssoErr) { err.textContent = ssoErr; err.classList.remove("hidden"); }   // the reason the directory sent us back
   setTimeout(() => f.username.focus(), 0);
-  showSsoDoor(page);
+  showPortalDoor(page).then((only) => { if (!only) showSsoDoor(page); });
   f.onsubmit = async (e) => {
     e.preventDefault();
     const username = f.username.value.trim(), password = f.password.value;
@@ -96,6 +98,30 @@ function takeSsoError() {
   q.delete("sso_error");
   history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q.toString() : ""));
   return m;
+}
+
+/* Aether Portal: one sign-in page for this console and VulnManagement on the same VM. Its address is PORTAL_URL, or this
+   host on port 8700 with this page's scheme. With PORTAL_ONLY=1 the page only offers the portal; the local password
+   form stays reachable at ?local=1 as the administrators' break-glass. Resolves to true when only the portal is shown. */
+function portalHref(cfg) { return (cfg && cfg.url) || `${location.protocol}//${location.hostname}:8700/`; }
+async function showPortalDoor(page) {
+  let r;
+  try { r = await authCall("/portal/config"); } catch (e) { return false; }
+  const cfg = r.data || {};
+  if (!r.ok || !cfg.enabled) return false;
+  const only = !!cfg.only && new URLSearchParams(location.search).get("local") !== "1";
+  const door = $("#portal-door", page);
+  door.className = "flex flex-col gap-3";
+  door.innerHTML = `<a href="${esc(portalHref(cfg))}" data-portal-go class="btn ${only ? "btn-accent" : "btn-ghost !text-[#1e50c9] !border-[#c9dcff] hover:!bg-[#e8f1ff]"} w-full h-10 inline-flex items-center justify-center gap-2">
+      ${ph("squares-four", "text-[15px]")}<span>Sign in with Aether Portal</span></a>
+    ${only ? "" : `<div class="flex items-center gap-3 text-[11px] uppercase tracking-wide text-muted">
+      <span class="h-px flex-1 bg-[#e5e8ee]"></span>or use a password<span class="h-px flex-1 bg-[#e5e8ee]"></span></div>`}`;
+  if (only) {
+    page.querySelectorAll("[data-local]").forEach((n) => { n.style.display = "none"; });
+    $("[data-sub]", page).textContent = "Sign-in to this console goes through Aether Portal.";
+    setTimeout(() => $("[data-portal-go]", door).focus(), 0);
+  }
+  return only;
 }
 
 /* Local passwords stay available beside the directory: the button is an extra door, never the only one.
@@ -190,8 +216,10 @@ function paintUserMenu() {
     <div id="um-pop" role="menu" class="hidden absolute right-0 top-[calc(100%+8px)] w-[240px] card shadow-lg p-1.5 z-[70]">
       <div class="px-3 py-2.5 border-b border-border mb-1"><div class="text-[13px] font-semibold truncate">${esc(name)}</div>
         <div class="mt-1.5">${rolePill(u.role)}</div>${u.via === "token" ? `<div class="text-[11.5px] text-muted mt-1.5">Signed in with the API token</div>` : ""}
+        ${u.portal_linked ? `<div class="text-[11.5px] text-muted mt-1.5">Managed in Aether Portal</div>` : ""}
         ${u.source === "sso" ? `<div class="text-[11.5px] text-muted mt-1.5 truncate" title="${esc(u.email || u.display_name || "")}">Directory account${u.email ? ` · ${esc(u.email)}` : ""}</div>` : ""}</div>
       ${u.via === "session" && u.has_password !== false ? `<button role="menuitem" data-um="pw" class="w-full flex items-center gap-2.5 h-9 px-3 rounded-md text-[13px] text-fg2 hover:bg-surface2">${ph("key", "text-[15px]")}Change password</button>` : ""}
+      ${u.portal && u.portal.enabled ? `<a role="menuitem" href="${esc(portalHref(u.portal))}" data-um="portal" class="w-full flex items-center gap-2.5 h-9 px-3 rounded-md text-[13px] text-fg2 hover:bg-surface2">${ph("squares-four", "text-[15px]")}Aether Portal</a>` : ""}
       ${u.role === "admin" ? `<a role="menuitem" href="#audit" data-um="nav" class="w-full flex items-center gap-2.5 h-9 px-3 rounded-md text-[13px] text-fg2 hover:bg-surface2">${ph("scroll", "text-[15px]")}Audit log</a>` : ""}
       <button role="menuitem" data-um="out" class="w-full flex items-center gap-2.5 h-9 px-3 rounded-md text-[13px] text-crit hover:bg-crit/5">${ph("sign-out", "text-[15px]")}Sign out</button>
     </div></div>`;
@@ -288,26 +316,29 @@ async function usersView(v) {
   /* how the account proves who you are. A directory account has no password here — only an admin handing it one
      (Reset password) makes local sign-in possible, and that is what the line says. */
   const pill = (txt, bg, fg, bd) => `<span class="inline-flex items-center gap-1.5 text-[12px] font-medium rounded-full px-2 py-0.5 whitespace-nowrap" style="background:${bg};color:${fg};border:1px solid ${bd}">${txt}</span>`;
-  const door = (u) => u.sso_subject
+  const door = (u) => u.portal_sub
+    ? pill(`${ph("squares-four", "text-[12.5px]")}Portal`, "#eefaf3", "#1c7a4a", "#c6ebd6")
+      + (u.has_password ? ` <span class="text-[11.5px] text-muted whitespace-nowrap">+ password</span>` : "")
+    : u.sso_subject
     ? pill(`${ph("identification-card", "text-[12.5px]")}Directory`, "#e8f1ff", "#1e50c9", "#c9dcff")
       + (u.has_password ? ` <span class="text-[11.5px] text-muted whitespace-nowrap">+ password</span>` : "")
     : pill(`${ph("key", "text-[12.5px]")}Password`, "#f1f4f9", "#3f4b5a", "#dfe4ec");
   const iconBtn = (attr, icon, tip, extra = "") => `<button ${attr} title="${esc(tip)}" aria-label="${esc(tip)}" class="btn btn-ghost h-8 w-8 p-0 inline-grid place-items-center ${extra}">${ph(icon, "text-[14px]")}</button>`;
   const row = (u) => { const me = u.username.toLowerCase() === String(meName).toLowerCase();
     const sub = u.display_name || u.email ? `${esc(u.display_name || "")}${u.email ? ` · ${esc(u.email)}` : ""}`
-      : u.created_by === "sso" ? "Provisioned by the directory" : `Added ${dform(u.created_at)} by ${esc(u.created_by || "—")}`;
-    return `<tr data-usearch="${esc([u.username, u.display_name, u.email, u.role, u.sso_subject ? "directory" : "password", u.disabled ? "disabled" : "active"].filter(Boolean).join(" ").toLowerCase())}" class="border-b border-border/50 last:border-0 hover:bg-surface2/30 transition-colors">
+      : u.created_by === "sso" ? "Provisioned by the directory" : u.created_by === "portal" ? "Provisioned by Aether Portal" : `Added ${dform(u.created_at)} by ${esc(u.created_by || "—")}`;
+    return `<tr data-usearch="${esc([u.username, u.display_name, u.email, u.role, u.sso_subject ? "directory" : "password", u.portal_sub ? "portal" : "", u.disabled ? "disabled" : "active"].filter(Boolean).join(" ").toLowerCase())}" class="border-b border-border/50 last:border-0 hover:bg-surface2/30 transition-colors">
       <td class="pl-5 pr-3 py-3.5 min-w-0"><div class="flex items-center gap-3"><span class="size-9 rounded-full grid place-items-center text-[13px] font-semibold uppercase shrink-0" style="background:#eef3fb;color:#2f6bed">${esc(u.username.slice(0, 1))}</span>
         <div class="min-w-0"><div class="font-medium text-fg truncate">${esc(u.username)}${me ? ` <span class="text-[11px] text-muted font-normal">(you)</span>` : ""}</div>
           <div class="text-[11.5px] text-muted truncate" title="${sub}">${sub}</div></div></div></td>
-      <td class="px-2 py-3.5">${me ? rolePill(u.role) : `<select data-role="${u.id}" class="${sel} w-full max-w-[130px]" aria-label="Role of ${esc(u.username)}">${data.roles.map((r) => `<option value="${r}" ${r === u.role ? "selected" : ""}>${esc(ROLE_INFO[r][0])}</option>`).join("")}</select>`}</td>
+      <td class="px-2 py-3.5">${me ? rolePill(u.role) : u.portal_sub ? `${rolePill(u.role)}<div class="text-[11px] text-muted mt-1 leading-tight" title="Aether Portal sets this role again at every sign-in through it">Managed in Aether Portal</div>` : `<select data-role="${u.id}" class="${sel} w-full max-w-[130px]" aria-label="Role of ${esc(u.username)}">${data.roles.map((r) => `<option value="${r}" ${r === u.role ? "selected" : ""}>${esc(ROLE_INFO[r][0])}</option>`).join("")}</select>`}</td>
       <td class="px-2 py-3.5">${door(u)}</td>
       <td class="px-2 py-3.5">${status(u)}</td>
       <td class="px-2 py-3.5 tnum text-fg2 text-center">${u.sessions || 0}</td>
       <td class="px-2 py-3.5 text-fg2 truncate">${u.last_login_at ? `<span title="${esc(u.last_login_at)}">${rel(u.last_login_at)}</span>` : `<span class="text-muted">Never</span>`}</td>
       <td class="pl-2 pr-5 py-3.5 text-right whitespace-nowrap">${me ? `<span class="text-[12px] text-muted">Top-bar menu</span>` : `<div class="inline-flex items-center gap-1">
         ${ssoOn ? iconBtn(`data-link="${u.id}"`, "identification-card", u.sso_subject ? "View directory identity" : "Link a directory identity") : ""}
-        ${iconBtn(`data-reset="${u.id}"`, "key", u.sso_subject && !u.has_password ? "Set a local password" : "Reset password")}
+        ${iconBtn(`data-reset="${u.id}"`, "key", (u.sso_subject || u.portal_sub) && !u.has_password ? "Set a local password" : "Reset password")}
         ${iconBtn(`data-toggle="${u.id}"`, u.disabled ? "check-circle" : "prohibit", u.disabled ? "Enable account" : "Disable account")}
         ${iconBtn(`data-del="${u.id}"`, "trash", "Delete user", "text-crit hover:bg-crit/5")}</div>`}</td></tr>`; };
   v.innerHTML = `<div class="space-y-4 anim">
@@ -380,9 +411,10 @@ async function usersView(v) {
   });
   v.querySelectorAll("[data-reset]").forEach((b) => b.onclick = async () => {
     const u = find(b.dataset.reset);
-    const local = u.sso_subject && !u.has_password;
+    const local = (u.sso_subject || u.portal_sub) && !u.has_password;
     if (!(await askConfirm({ title: `${local ? "Set" : "Reset"} ${u.username}'s password?`, icon: "key", verb: local ? "Set password" : "Reset password",
-      body: local ? `This account signs in through ${u.sso_issuer || "the directory"} and has no password of its own. A temporary one lets it sign in with a password as well — and they must replace it at the next sign-in, whichever door they use, so their directory sign-in will ask for a new password too.`
+      body: local && u.portal_sub && !u.sso_subject ? "This account signs in through Aether Portal and has no password of its own. A temporary one lets it also sign in here with a password (break-glass when the portal is down); they must replace it at the next password sign-in. Portal sign-ins are not asked to change it."
+        : local ? `This account signs in through ${u.sso_issuer || "the directory"} and has no password of its own. A temporary one lets it sign in with a password as well — and they must replace it at the next sign-in, whichever door they use, so their directory sign-in will ask for a new password too.`
         : "A new temporary password is generated and shown once. Their current sessions are signed out and they must choose a new password at next sign-in." }))) return;
     try { const r = await api(`/auth/users/${u.id}`, { method: "PUT", body: { reset_password: true } }); showOneTimePassword(u.username, r.password); usersView(v); }
     catch (x) { toast(x.message, true); }
