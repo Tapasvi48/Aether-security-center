@@ -1,0 +1,187 @@
+# Aether Security Center on the LAPTOP (has internet): all three consoles, each pushing its data to its own VM.
+#
+#   python3 scripts/sc.py setup laptop ...     writes deploy/laptop/.env (secrets generated, nothing to type)
+#   python3 scripts/sc.py up laptop            = docker compose -f deploy/laptop/docker-compose.yml up -d
+#
+#   EASM                 http://127.0.0.1:8770   (scans run here; pushes to the EASM VM)
+#   Vulnerability mgmt   http://127.0.0.1:8080   (intel feeds sync here; pushes to the Vuln VM)
+#   EDR asset console    http://127.0.0.1:8765   (CrowdStrike / Splunk sync here; pushes to the EDR VM)
+#   Sign-in portal       http://127.0.0.1:8700   (optional on the laptop: --profile portal)
+#
+# Images: pulled from Docker Hub (tapasvi11qwe/aether-scan, aether-vuln, aether-edr) or built from this checkout with
+# `docker compose ... up -d --build` (or `python3 scripts/sc.py build`). Full guide: docs/install-laptop.md
+#
+# Every value comes from .env next to this file. Never paste secrets into this file, and never write $NAME in .env:
+# compose reads a $ there as a variable. scripts/sc.py writes .env for you.
+
+name: aether-laptop
+
+services:
+  # ------------------------------------------------------------------ EASM (external attack surface)
+  aether-easm:
+    image: ${EASM_IMAGE:-tapasvi11qwe/aether-scan:latest}
+    pull_policy: missing
+    build:
+      context: ../..
+      dockerfile: easm/Dockerfile
+      target: console
+    container_name: aether-easm
+    restart: unless-stopped
+    shm_size: "1gb"                 # headless Chrome (page screenshots) needs more than Docker's 64 MB /dev/shm
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${EASM_HOST_PORT:-8770}:8770"
+    volumes:
+      - easm-data:/data
+      - ../../easm/certs:/certs:ro  # every .crt / .pem here is trusted (e.g. a company root CA)
+    cap_add: [NET_RAW, NET_ADMIN]   # nmap SYN scans and masscan
+    environment:
+      EASM_PORT: "8770"
+      TZ: ${TZ:-UTC}
+      EASM_ADMIN_USER: ${EASM_ADMIN_USER:-admin}
+      EASM_ADMIN_PASSWORD: ${EASM_ADMIN_PASSWORD:-}
+      EASM_COOKIE_SECURE: ${EASM_COOKIE_SECURE:-auto}
+      EASM_OFFLINE: ${EASM_OFFLINE:-0}
+      # push to the EASM VM's read-only copy (easm/docs/vm-mirror.md)
+      EASM_MIRROR_URL: ${EASM_MIRROR_URL:-}
+      EASM_MIRROR_TOKEN: ${EASM_MIRROR_TOKEN:-}
+      EASM_MIRROR_CA: ${EASM_MIRROR_CA:-}
+      EASM_MIRROR_INSECURE: ${EASM_MIRROR_INSECURE:-0}
+      EASM_MIRROR_SECONDS: ${EASM_MIRROR_SECONDS:-300}
+      EASM_MIRROR_NAME: ${MIRROR_NAME:-laptop}
+      PORTAL_SECRET: ${PORTAL_EASM_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-}
+
+  # ------------------------------------------------------------------ Vulnerability management (prioritization)
+  vuln-db:
+    image: postgres:16-alpine
+    container_name: aether-vuln-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vuln
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vuln}
+      POSTGRES_DB: vuln_platform
+    volumes:
+      - vuln-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vuln -d vuln_platform"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # one-shot: the console runs as uid 10001, this makes its data folder its own
+  vuln-data-perms:
+    image: ${VULN_IMAGE:-tapasvi11qwe/aether-vuln:latest}
+    pull_policy: missing
+    user: "0:0"
+    entrypoint: ["sh", "-c"]
+    command: ["mkdir -p /data/uploads /data/easm /data/mirror && chown -R 10001:10001 /data"]
+    volumes:
+      - vuln-data:/data
+    network_mode: none
+    restart: "no"
+
+  aether-vuln:
+    image: ${VULN_IMAGE:-tapasvi11qwe/aether-vuln:latest}
+    pull_policy: missing
+    build:
+      context: ../..
+      dockerfile: vuln/Dockerfile
+    container_name: aether-vuln
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${VULN_HOST_PORT:-8080}:8080"
+    volumes:
+      - vuln-data:/data
+      - ../../vuln/certs:/certs:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # Ollama on the laptop, if you use the AI features
+    environment:
+      DATABASE_URL: postgresql+psycopg://vuln:${POSTGRES_PASSWORD:-vuln}@vuln-db:5432/vuln_platform
+      UPLOAD_DIR: /data/uploads
+      EASM_DB_PATH: /data/easm/easm.db
+      VULN_MIRROR_DIR: /data/mirror
+      TZ: ${TZ:-UTC}
+      PUBLIC_SSL_VERIFY: ${PUBLIC_SSL_VERIFY:-0}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      NVD_API_KEY: ${NVD_API_KEY:-}
+      VULNCHECK_API_KEY: ${VULNCHECK_API_KEY:-}
+      GREYNOISE_API_KEY: ${GREYNOISE_API_KEY:-}
+      CROWDSTRIKE_CLIENT_ID: ${CROWDSTRIKE_CLIENT_ID:-}
+      CROWDSTRIKE_CLIENT_SECRET: ${CROWDSTRIKE_CLIENT_SECRET:-}
+      # push to the Vuln VM's read-only copy (vuln/docs/sync.md)
+      VULN_MIRROR_URL: ${VULN_MIRROR_URL:-}
+      VULN_MIRROR_TOKEN: ${VULN_MIRROR_TOKEN:-}
+      VULN_MIRROR_SECONDS: ${VULN_MIRROR_SECONDS:-300}
+      VULN_MIRROR_CA: ${VULN_MIRROR_CA:-}
+      VULN_MIRROR_INSECURE: ${VULN_MIRROR_INSECURE:-}
+      VULN_MIRROR_NAME: ${MIRROR_NAME:-laptop}
+      PORTAL_SECRET: ${PORTAL_VULN_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-}
+    depends_on:
+      vuln-db:
+        condition: service_healthy
+      vuln-data-perms:
+        condition: service_completed_successfully
+
+  # ------------------------------------------------------------------ EDR asset console
+  aether-edr:
+    image: ${EDR_IMAGE:-tapasvi11qwe/aether-edr:latest}
+    pull_policy: missing
+    build:
+      context: ../..
+      dockerfile: edr/Dockerfile
+    container_name: aether-edr
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${EDR_HOST_PORT:-8765}:8765"
+    volumes:
+      - edr-data:/data
+    environment:
+      TZ: ${TZ:-UTC}
+      APP_USERNAME: ${EDR_ADMIN_USER:-}
+      APP_PASSWORD: ${EDR_ADMIN_PASSWORD:-}
+      # push to the EDR VM's read-only copy (edr/docs/security-center.md)
+      EDR_MIRROR_URL: ${EDR_MIRROR_URL:-}
+      EDR_MIRROR_TOKEN: ${EDR_MIRROR_TOKEN:-}
+      EDR_MIRROR_SECONDS: ${EDR_MIRROR_SECONDS:-300}
+      EDR_MIRROR_CA: ${EDR_MIRROR_CA:-}
+      EDR_MIRROR_INSECURE: ${EDR_MIRROR_INSECURE:-}
+      EDR_MIRROR_NAME: ${MIRROR_NAME:-laptop}
+      PORTAL_SECRET: ${PORTAL_EDR_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-}
+
+  # ------------------------------------------------------------------ sign-in portal (optional on the laptop)
+  aether-portal:
+    profiles: ["portal"]
+    image: ${EDR_IMAGE:-tapasvi11qwe/aether-edr:latest}
+    pull_policy: missing
+    container_name: aether-portal
+    restart: unless-stopped
+    command: ["python", "-m", "portal"]
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${PORTAL_HOST_PORT:-8700}:8700"
+    volumes:
+      - portal-data:/data/portal
+    environment:
+      PORTAL_PORT: "8700"
+      PORTAL_DB_PATH: /data/portal/portal.db
+      PORTAL_ADMIN_USER: ${PORTAL_ADMIN_USER:-admin}
+      PORTAL_ADMIN_PASSWORD: ${PORTAL_ADMIN_PASSWORD:-}
+      PORTAL_EASM_SECRET: ${PORTAL_EASM_SECRET:-}
+      PORTAL_VULN_SECRET: ${PORTAL_VULN_SECRET:-}
+      PORTAL_EDR_SECRET: ${PORTAL_EDR_SECRET:-}
+      PORTAL_EASM_INTERNAL_URL: http://aether-easm:8770
+      PORTAL_VULN_INTERNAL_URL: http://aether-vuln:8080
+      PORTAL_EDR_INTERNAL_URL: http://aether-edr:8765
+
+volumes:
+  easm-data:
+    name: ${EASM_DATA_VOLUME:-easm-data}          # the volume the earlier EASM compose files used: your laptop data stays
+  vuln-db:
+    name: ${VULN_DB_VOLUME:-aether-vuln-db}       # sc.py setup points this at an older VulnManagement volume if it finds one
+  vuln-data:
+    name: ${VULN_DATA_VOLUME:-aether-vuln-data}
+  edr-data:
+    name: ${EDR_DATA_VOLUME:-aether-edr-data}     # sc.py setup points this at the old edr-automate_edr-data if it finds it
+  portal-data:
+    name: aether-portal-laptop-data

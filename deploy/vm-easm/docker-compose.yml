@@ -1,0 +1,92 @@
+# Aether Security Center: the EASM VM (no internet). Two containers from the ONE image tapasvi11qwe/aether-scan:
+#   aether-easm    read-only copy of the laptop's EASM console, filled by the laptop's pushes   http://<vm>:8770
+#   aether-portal  the Security Center sign-in page for all three consoles                      http://<vm>:8700
+#
+# On the VM, in the bundle folder made by `python3 scripts/sc.py bundle vm-easm` on the laptop:
+#   python3 sc.py load      (docker load, sha256 checked)
+#   python3 sc.py up        (docker compose up -d, waits until healthy, prints the URLs)
+# Nothing is pulled or built here. Settings: .env next to this file (written by sc.py setup). Guide: docs/install-vm.md
+
+name: aether-easm-vm
+
+services:
+  aether-easm:
+    image: ${EASM_IMAGE:-tapasvi11qwe/aether-scan:latest}
+    pull_policy: never
+    container_name: aether-easm
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDR:-0.0.0.0}:${EASM_HOST_PORT:-8770}:8770"
+    networks: [mirror]
+    dns: ["127.0.0.1"]              # nothing answers there: no name can be looked up from this container
+    volumes:
+      - easm-mirror-data:/data
+    environment:
+      EASM_PORT: "8770"
+      TZ: ${TZ:-UTC}
+      EASM_ROLE: mirror             # read-only: UI + read APIs, writes refused, nothing scans or reaches out
+      EASM_OFFLINE: "1"
+      EASM_EGRESS_FILTER: "0"
+      EASM_MIRROR_TOKEN: ${EASM_MIRROR_TOKEN:-}
+      EASM_MIRROR_USERS: ${EASM_MIRROR_USERS:-vm}
+      EASM_MIRROR_MAX_MB: ${EASM_MIRROR_MAX_MB:-4096}
+      EASM_ADMIN_USER: ${EASM_ADMIN_USER:-admin}
+      EASM_ADMIN_PASSWORD: ${EASM_ADMIN_PASSWORD:-}
+      EASM_COOKIE_SECURE: ${EASM_COOKIE_SECURE:-auto}
+      EASM_TRUST_PROXY: ${EASM_TRUST_PROXY:-0}
+      PORTAL_SECRET: ${PORTAL_EASM_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-}
+      PORTAL_ONLY: ${PORTAL_ONLY:-1}
+
+  aether-portal:
+    image: ${EASM_IMAGE:-tapasvi11qwe/aether-scan:latest}
+    pull_policy: never
+    container_name: aether-portal
+    restart: unless-stopped
+    command: ["python", "-m", "portal"]
+    ports:
+      - "${BIND_ADDR:-0.0.0.0}:${PORTAL_HOST_PORT:-8700}:8700"
+    # its own network (the EASM container's network has no route out): it posts "end this user's sessions" to the
+    # three consoles at the addresses browsers use, so it must reach the other two VMs
+    networks: [portal]
+    volumes:
+      - portal-data:/data/portal
+    environment:
+      PORTAL_PORT: "8700"
+      PORTAL_DB_PATH: /data/portal/portal.db
+      TZ: ${TZ:-UTC}
+      EASM_EGRESS_FILTER: "0"
+      PORTAL_ADMIN_USER: ${PORTAL_ADMIN_USER:-admin}
+      PORTAL_ADMIN_PASSWORD: ${PORTAL_ADMIN_PASSWORD:-}
+      PORTAL_COOKIE_SECURE: ${PORTAL_COOKIE_SECURE:-auto}
+      PORTAL_EASM_SECRET: ${PORTAL_EASM_SECRET:-}
+      PORTAL_VULN_SECRET: ${PORTAL_VULN_SECRET:-}
+      PORTAL_EDR_SECRET: ${PORTAL_EDR_SECRET:-}
+      # where the browser is sent (the VM addresses people type)
+      PORTAL_EASM_URL: ${PORTAL_EASM_URL:-}
+      PORTAL_VULN_URL: ${PORTAL_VULN_URL:-}
+      PORTAL_EDR_URL: ${PORTAL_EDR_URL:-}
+      # where the portal posts "end this user's sessions" (server to server)
+      PORTAL_EASM_INTERNAL_URL: ${PORTAL_EASM_URL:-}
+      PORTAL_VULN_INTERNAL_URL: ${PORTAL_VULN_URL:-}
+      PORTAL_EDR_INTERNAL_URL: ${PORTAL_EDR_URL:-}
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      NO_PROXY: "*"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8700/api/portal/health', timeout=4)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+
+networks:
+  mirror:                           # browsers and the laptop get in on the published port; the container cannot get out
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+  portal: {}
+
+volumes:
+  easm-mirror-data:
+    name: easm-mirror-data          # the same volume as the earlier EDR-automate docker-compose.vm.yml: data stays
+  portal-data:
+    name: aether-portal-data        # the same volume as the earlier aether-portal service: users stay

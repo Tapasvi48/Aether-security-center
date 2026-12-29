@@ -322,6 +322,8 @@ CMD ["python", "-m", "easm.agent"]
 # ---- 4. console (the default target): the full app ----
 FROM toolchain AS console
 COPY easm/ easm/
+# the Security Center sign-in portal (python -m portal, port 8700) rides in this image too (docs/rbac.md)
+COPY portal/ portal/
 # the shipped template tree, checked again with the shipped ban list: the build fails if any template calls out
 RUN python -m easm.egress check-templates /root/nuclei-templates
 # The CDN / cloud-edge range lists (easm/cdnranges.py): refreshed from each provider's published list now, keeping the
@@ -343,6 +345,8 @@ CMD ["sh", "-c", "exec uvicorn easm.server:app --host 0.0.0.0 --port ${EASM_PORT
 # their code stays. Built and pushed with easm/scripts/push-images.sh.
 FROM pybase AS production
 COPY easm/ easm/
+# the Security Center sign-in portal (python -m portal, port 8700) rides in this image too (docs/rbac.md)
+COPY portal/ portal/
 ENV EASM_EDITION=production \
     EASM_SCAN_MODE=remote
 RUN mkdir -p /data

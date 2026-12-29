@@ -15,3 +15,14 @@ easm/certs
 **/.env
 
 easm-offline
+
+# Security Center monorepo (each Dockerfile also has its own <Dockerfile>.dockerignore, read by BuildKit)
+dist
+deploy/*/.env
+edr/frontend/node_modules
+edr/frontend/.next
+edr/frontend/out
+edr/data
+vuln/frontend/node_modules
+vuln/graphify-out
+vuln/backend/graphify-out

@@ -1,0 +1,45 @@
+# Aether Security Center: the EDR VM (no internet). tapasvi11qwe/aether-edr, port 8765.
+#
+#   EDR_ROLE=mirror (the default here): a read-only copy of the laptop's EDR asset console, filled by its pushes;
+#                                       the VM keeps its own sign-ins. Nothing syncs to CrowdStrike / Splunk from here.
+#   EDR_ROLE= (empty) in .env:          the console works on its own, exactly as before (no laptop sync).
+#
+# In the bundle folder made by `python3 scripts/sc.py bundle vm-edr`:  python3 sc.py load  then  python3 sc.py up
+# Settings: .env next to this file (written by sc.py setup). Guide: docs/install-vm.md
+
+name: aether-edr-vm
+
+services:
+  aether-edr:
+    image: ${EDR_IMAGE:-tapasvi11qwe/aether-edr:latest}
+    pull_policy: never
+    container_name: aether-edr
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDR:-0.0.0.0}:${EDR_HOST_PORT:-8765}:8765"
+    networks: [mirror]
+    volumes:
+      - edr-data:/data
+    environment:
+      TZ: ${TZ:-UTC}
+      EDR_ROLE: ${EDR_ROLE-mirror}
+      EDR_MIRROR_TOKEN: ${EDR_MIRROR_TOKEN:-}
+      EDR_MIRROR_MAX_MB: ${EDR_MIRROR_MAX_MB:-4096}
+      # break-glass sign-in (Basic) when the portal is down: open http://<vm>:8765/?local=1
+      APP_USERNAME: ${EDR_ADMIN_USER:-}
+      APP_PASSWORD: ${EDR_ADMIN_PASSWORD:-}
+      PORTAL_SECRET: ${PORTAL_EDR_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-}
+      PORTAL_ONLY: ${PORTAL_ONLY:-1}
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      NO_PROXY: "*"
+
+networks:
+  mirror:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+
+volumes:
+  edr-data:
+    name: aether-edr-vm-data

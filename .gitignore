@@ -45,3 +45,9 @@ easm/vm-console-ca.crt
 
 # offline VM bundle (easm/scripts/make-offline-bundle.*)
 easm-offline/
+
+# Security Center: generated settings and offline bundles (scripts/sc.py)
+deploy/secrets.env
+deploy/out/
+deploy/*/.env
+dist/

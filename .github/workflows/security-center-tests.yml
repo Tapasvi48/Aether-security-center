@@ -1,0 +1,26 @@
+# Unit tests of the sign-in portal and the EDR asset console (EASM: easm-tests.yml).
+name: security-center tests
+
+on:
+  push:
+    paths: ["portal/**", "edr/**", ".github/workflows/security-center-tests.yml"]
+  pull_request:
+    paths: ["portal/**", "edr/**", ".github/workflows/security-center-tests.yml"]
+
+jobs:
+  portal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install fastapi "uvicorn[standard]" httpx pytest
+      - run: python -m pytest portal/tests -q
+  edr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r edr/requirements.txt httpx pytest
+      - run: cd edr && python -m pytest tests -q

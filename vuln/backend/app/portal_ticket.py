@@ -9,7 +9,7 @@ org for OEM / MSP), what it is for (typ "login" or "revoke"), and is valid for o
 five minutes after it expires. A PORTAL_SECRET shorter than 32 characters switches the whole
 feature off, so every ticket is refused.
 
-Standard library only; the portal (EDR-automate easm/portal) holds its own copy of the algorithm.
+Standard library only; the portal (Security Center portal/) holds its own copy of the algorithm.
 """
 
 import base64

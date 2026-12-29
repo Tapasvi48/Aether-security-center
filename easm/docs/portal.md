@@ -48,7 +48,7 @@ Portal settings (`aether-portal` service): `PORTAL_PORT` (8700), `PORTAL_DB_PATH
 `PORTAL_ADMIN_PASSWORD`, `PORTAL_SESSION_HOURS` (8), `PORTAL_IDLE_MINUTES` (60), `PORTAL_COOKIE_SECURE` (auto),
 `PORTAL_TRUST_PROXY` (0), `PORTAL_EASM_SECRET`, `PORTAL_EASM_URL`, `PORTAL_EASM_INTERNAL_URL`, `PORTAL_VULN_SECRET`,
 `PORTAL_VULN_URL`, `PORTAL_VULN_INTERNAL_URL`. Empty `*_URL` = the address the browser used for the portal, with port
-8770 / 8080. Locked out: `docker exec aether-portal python -m easm.portal --reset-admin admin` prints a new password.
+8770 / 8080. Locked out: `docker exec aether-portal python -m portal --reset-admin admin` prints a new password.
 
 ## EASM console settings
 

@@ -10,7 +10,11 @@ FROM --platform=$BUILDPLATFORM node:22-alpine AS ui
 WORKDIR /ui
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY edr/frontend/package.json edr/frontend/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# Optional, behind a TLS-inspecting proxy: its root CA for the BUILD only, never stored in the image:
+#   docker build --secret id=build_ca,src=/path/to/proxy-root-ca.crt -f edr/Dockerfile .
+RUN --mount=type=secret,id=build_ca,required=false \
+    if [ -s /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi; \
+    npm ci --no-audit --no-fund
 COPY edr/frontend/ ./
 RUN npm run build
 
@@ -23,7 +27,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8765
 WORKDIR /app
 COPY edr/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN --mount=type=secret,id=build_ca,required=false \
+    if [ -s /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \
+    pip install --no-cache-dir -r requirements.txt
 COPY edr/app/ app/
 # the Security Center portal (stdlib + fastapi + uvicorn, already installed): docker run ... python -m portal
 COPY portal/ portal/
