@@ -27,8 +27,21 @@ class User(Base):
     # Lines of business an internal user is limited to; empty = all.
     lob_scope: Mapped[list] = mapped_column(ARRAY(String), default=list)
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    auth_source: Mapped[str] = mapped_column(String(16), default="local")  # local | ldap
+    auth_source: Mapped[str] = mapped_column(String(16), default="local")  # local | ldap | portal
+    # Aether Portal user id (the ticket's "sub") once the account has signed in through the portal.
+    portal_sub: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PortalTicketUse(Base):
+    """Aether Portal tickets already redeemed (their jti), kept until a while after they expire
+    so a ticket can be used once only (app/portal_ticket.py)."""
+
+    __tablename__ = "portal_ticket_use"
+
+    jti: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

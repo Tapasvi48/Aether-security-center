@@ -16,6 +16,7 @@ import { Tour, startTour } from "./Tour";
 import { onboardingSlice } from "./onboarding";
 import { LiveRouteBanner, useLiveSession } from "../live/ui";
 import { loadAll } from "../live/sync";
+import { portalHref } from "../live/LiveGate";
 import { ImportIndicator } from "../live/ImportIndicator";
 import { PrioritizeIndicator } from "../live/PrioritizeIndicator";
 import { JobsIndicator } from "../live/JobsUI";
@@ -169,13 +170,14 @@ export function Shell({ areas, children }: { areas: Area[]; children: ReactNode 
               <div className="menu-sep" />
               {liveSession && (
                 <div className="col" style={{ gap: 4, padding: "6px 10px 8px" }}>
-                  <div className="row" style={{ gap: 6 }}><span className="badge tone-accent">{roleLabel(session.viewAs)}</span>{liveSession.user?.auth_source === "ldap" && <span className="badge tone-neutral">Active Directory</span>}</div>
+                  <div className="row" style={{ gap: 6 }}><span className="badge tone-accent">{roleLabel(session.viewAs)}</span>{liveSession.user?.auth_source === "ldap" && <span className="badge tone-neutral">Active Directory</span>}{liveSession.user?.portal_linked && <span className="badge tone-neutral">Aether Portal</span>}</div>
                   <div className="faint xs">{session.lobScope?.length ? `LOB scope: ${session.lobScope.join(", ")}` : "All lines of business"}</div>
                 </div>
               )}
               {liveSession && (
                 <>
                   <button className="menu-item" onClick={() => { close(); void loadAll(); toast("Reloading from the backend", "refresh"); }}><Icon name="refresh" size={16} /> <span className="grow">Reload data</span></button>
+                  {liveSession.portal?.enabled && <a className="menu-item" href={portalHref(liveSession.portal)} onClick={() => close()}><Icon name="external" size={16} /> <span className="grow">Portal</span></a>}
                   <button className="menu-item" onClick={() => { close(); liveSession.signOut(); }}><Icon name="logout" size={16} /> <span className="grow">Sign out</span></button>
                   <div className="menu-sep" />
                 </>

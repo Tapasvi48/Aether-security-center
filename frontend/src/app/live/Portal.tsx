@@ -9,6 +9,7 @@ import { Icon, Mark } from "../ui/icons";
 import { Badge, EmptyState, PageLoading, SeverityBadge, Tabs, cx, useToast } from "../ui/kit";
 import * as api from "./api";
 import { useLiveSession } from "./ui";
+import { portalHref } from "./LiveGate";
 import { severityOf } from "./map";
 import "./live.css";
 
@@ -64,6 +65,7 @@ export function LivePortal() {
         <span className="strong">TelecomSec partner portal</span>
         <span className="spacer" />
         {user && <span className="small muted">{user.name} · {user.organization ?? user.role_label}</span>}
+        {session?.portal?.enabled && <a className="btn sm" href={portalHref(session.portal)}><Icon name="external" size={14} /> Portal</a>}
         <button className="btn sm" onClick={() => session?.signOut()}><Icon name="logout" size={14} /> Sign out</button>
       </header>
       <main className="lv-portal-main">

@@ -45,6 +45,12 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-}
       SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+      # Sign-in through the Aether Portal (docs/offline-vm.md): the portal's PORTAL_VULN_SECRET
+      # (32+ characters; shorter or empty = off), its browser URL (empty = this host, port 8700),
+      # and PORTAL_ONLY=1 to send the login page to the portal (?local=1 keeps the password form).
+      PORTAL_SECRET: ${PORTAL_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-}
+      PORTAL_ONLY: ${PORTAL_ONLY:-}
     ports:
       - "8000:8000"
     extra_hosts:

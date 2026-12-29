@@ -11,14 +11,14 @@ import type {
   TicketList, RiskExceptionRecord, RiskExceptionInput, CompensatingControl, CompensatingControlInput, RemediationPolicy,
   TrackingDetail, ScoringConfig, ScoringConfigUpdate, ScorePreview, ScorePreviewRequest, TelecomProfile, TelecomProfileUpdate,
   SopRule, SopRuleCreate, SopRuleUpdate, DashboardMetrics, CisoOverview, DeadlineList, ReprioritizeStatus, PriorityPreview,
-  NodeCriticalitySettings, PrioritizationTiers, SystemNotifications, AttackSurface, PortalTicketDetail,
+  NodeCriticalitySettings, PrioritizationTiers, SystemNotifications, AttackSurface, PortalTicketDetail, PortalInfo,
 } from "../../api/client";
 
 export type {
   AuthStatus, AuthUser, UniqueVulnerability, UniqueVulnerabilityDetail, UniqueVulnerabilityFilters, AssetSummary, AssetDetail, LineOfBusiness, ScanImport, ApiFinding,
   TicketSummary, TicketDetail, RiskExceptionRecord, RiskExceptionInput, CompensatingControl, CompensatingControlInput, RemediationPolicy,
   TrackingDetail, ScoringConfig, ScoringConfigUpdate, ScorePreview, ScorePreviewRequest, TelecomProfile, TelecomProfileUpdate, SopRule,
-  SopRuleCreate, SopRuleUpdate, DashboardMetrics, CisoOverview, DeadlineList, ReprioritizeStatus, VulnerabilityCounts, PortalTicketDetail,
+  SopRuleCreate, SopRuleUpdate, DashboardMetrics, CisoOverview, DeadlineList, ReprioritizeStatus, VulnerabilityCounts, PortalTicketDetail, PortalInfo,
 };
 
 /** List / detail row fields the backend added for the console (not in the classic client's types). */

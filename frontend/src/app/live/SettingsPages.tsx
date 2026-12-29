@@ -820,7 +820,7 @@ export function LiveUsersPage() {
                 <td><b>{u.name}</b><div className="faint xs">{u.email}</div></td>
                 <td><select className="select sm" value={u.role} disabled={u.id === me?.id || busy === u.id} onChange={(e) => patch(u, { role: e.target.value }, `${u.email} is now ${e.target.value}`)} aria-label={`Role of ${u.email}`}>{ROLES.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></td>
                 <td className="small">{u.external ? u.organization : u.lob_scope.length ? u.lob_scope.join(", ") : "All LOBs"}</td>
-                <td className="small">{u.auth_source === "ldap" ? "Active Directory" : "Local"}{u.must_change_password ? " · must change password" : ""}</td>
+                <td className="small">{u.auth_source === "portal" ? "Managed in Aether Portal" : u.auth_source === "ldap" ? "Active Directory" : "Local"}{u.portal_linked && u.auth_source !== "portal" ? " · linked to Aether Portal" : ""}{u.must_change_password ? " · must change password" : ""}</td>
                 <td className="small">{u.last_login_at ? new Date(u.last_login_at).toLocaleString() : "Never"}</td>
                 <td><button className={cx("btn sm", !u.is_active && "primary")} disabled={u.id === me?.id || busy === u.id} onClick={() => patch(u, { is_active: !u.is_active }, `${u.email} ${u.is_active ? "disabled" : "enabled"}`)}>{u.is_active ? "Disable" : "Enable"}</button></td>
               </tr>

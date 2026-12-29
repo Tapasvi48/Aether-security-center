@@ -88,13 +88,22 @@ def run(cmd: list[str], *, stdin=None, stdout=None, check: bool = True, env=None
     shown = " ".join(c if " " not in c else repr(c) for c in cmd)
     shown = re.sub(r"(://[^:/@\s]+:)[^@\s]+@", r"\1***@", shown)  # no database password in the log
     log(f"$ {shown}")
+    # Captured output is decoded as UTF-8 (Docker prints UTF-8 on every OS; Windows' default code
+    # page would fail on its status glyphs).
     res = subprocess.run(cmd, stdin=stdin, stdout=subprocess.PIPE if capture else stdout,
                          stderr=subprocess.PIPE if capture else None, env=env, cwd=cwd,
-                         text=capture)
+                         text=capture, encoding="utf-8" if capture else None,
+                         errors="replace" if capture else None)
     if check and res.returncode != 0:
         err = (res.stderr or "").strip() if capture else ""
         die(f"command failed ({res.returncode}): {shown}" + (f"\n{err}" if err else ""))
     return res
+
+
+def write_lf(path: Path, text: str) -> None:
+    """Write a text file with \n line ends, also on Windows: the bundle's .env and checksum files
+    are read on the Linux VM (docker compose, sha256sum -c), where a \r would end up in the value."""
+    path.write_bytes(text.encode("utf-8"))
 
 
 def now_tag() -> str:
@@ -203,7 +212,9 @@ def git_version(project_dir: Path) -> dict:
 def sqlite_backup(src: Path, dst: Path) -> None:
     """A consistent copy of a live SQLite database (External ASM's), WAL included."""
     dst.parent.mkdir(parents=True, exist_ok=True)
-    s = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+    # A file: URI built by pathlib: drive letters, backslashes, spaces and % in a Windows path are
+    # encoded the way SQLite reads them.
+    s = sqlite3.connect(Path(src).resolve().as_uri() + "?mode=ro", uri=True)
     d = sqlite3.connect(str(dst))
     try:
         s.backup(d)
@@ -338,7 +349,7 @@ def _export(args, db: "Db", consistent: bool) -> Path:
         with tarfile.open(out, "w") as tar:
             for p in sorted(stage.iterdir()):
                 tar.add(p, arcname=p.name)
-    (out.parent / (out.name + ".sha256")).write_text(f"{sha256(out)}  {out.name}\n")
+    write_lf(out.parent / (out.name + ".sha256"), f"{sha256(out)}  {out.name}\n")
     log(f"wrote {out} ({out.stat().st_size / 1e6:.1f} MB) and {out.name}.sha256")
     return out
 
@@ -513,8 +524,8 @@ def cmd_save_images(args) -> Path:
     imgs = images_for(args)
     out = Path(args.output).resolve() if args.output else Path.cwd() / f"vm-images-{args.tag}.tar"
     run(["docker", "save", "-o", str(out)] + imgs)
-    (out.parent / (out.name + ".sha256")).write_text(f"{sha256(out)}  {out.name}\n")
-    (out.parent / (out.name + ".list")).write_text("\n".join(imgs) + "\n")
+    write_lf(out.parent / (out.name + ".sha256"), f"{sha256(out)}  {out.name}\n")
+    write_lf(out.parent / (out.name + ".list"), "\n".join(imgs) + "\n")
     log(f"wrote {out} ({out.stat().st_size / 1e9:.2f} GB): {', '.join(imgs)}")
     return out
 
@@ -551,7 +562,13 @@ def cmd_bundle(args) -> None:
     guide = project / "docs" / "offline-vm.md"
     if guide.is_file():
         shutil.copy2(guide, out / "offline-vm.md")
-    (out / ".env").write_text(f"VM_TAG={args.tag}\nCONSOLE_PORT=8080\nOFFLINE_ALLOW_HOSTS=\n")
+    write_lf(out / ".env", (
+        f"VM_TAG={args.tag}\nCONSOLE_PORT=8080\nOFFLINE_ALLOW_HOSTS=\n"
+        "# Sign-in through the Aether Portal (docs/offline-vm.md). PORTAL_SECRET = the portal's\n"
+        "# PORTAL_VULN_SECRET (32+ characters; empty = off). PORTAL_URL = the portal's address in the\n"
+        "# browser (empty = this VM, port 8700). PORTAL_ONLY=1 sends the login page to the portal\n"
+        "# (http://<vm>:8080/?local=1 still shows the password form).\n"
+        "# PORTAL_SECRET=\n# PORTAL_URL=\n# PORTAL_ONLY=1\n"))
     (out / "data" / "uploads").mkdir(parents=True, exist_ok=True)
     (out / "data" / "easm").mkdir(parents=True, exist_ok=True)
     log(f"bundle ready: {out}\n  copy this folder to the VM, then there:\n"

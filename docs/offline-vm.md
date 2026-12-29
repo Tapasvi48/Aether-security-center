@@ -21,6 +21,13 @@ python3 scripts/offline/vmctl.py bundle  --copy-->   http://<vm>:8080   (OFFLINE
 | Disk | ~2 GB for the images + the data | the same, plus room for the database |
 
 `scripts/offline/vmctl.py` is one file with no dependencies; it works on Linux, macOS and Windows.
+On a Windows laptop run it from PowerShell, in the repository folder, with `python` and backslashes:
+
+```powershell
+python scripts\offline\vmctl.py bundle                 # first transfer: images + data
+python scripts\offline\vmctl.py bundle --data-only     # later: data only
+python scripts\offline\vmctl.py bundle --images-only   # later: new code only
+```
 
 ## 1. On the laptop
 
@@ -74,6 +81,12 @@ python3 vmctl.py import vm-data.tar                     # restore + start + heal
 4. `docker compose up -d`: the backend runs `alembic upgrade head`, then serves; waits for
    `http://127.0.0.1:8080/api/health` to answer `"status": "ok", "offline_mode": true`
    (another port: `--health-url http://127.0.0.1:<port>/api/health`).
+
+Keep this folder on the VM: it holds the `.env` (settings such as `POSTGRES_PASSWORD` and `PORTAL_*`)
+and the `data/` folders. Later transfers copy only the new `vm-data.tar` / `vm-images-*.tar` (with their
+`.sha256`, and the images' `.list`) into it. The compose file names its project `vulnmanagement-offline`,
+so even a command run from a newer bundle folder works on the same containers and database volume, but
+that folder has a fresh `.env`: copy your settings into it first.
 
 Open **http://&lt;vm&gt;:8080** and sign in with the laptop's console account. The top bar shows
 **Offline**. Day to day: `docker compose ps`, `docker compose logs -f backend`, `docker compose restart`.
@@ -129,7 +142,26 @@ deadlines, dashboards, reports and exports, External ASM's stored hosts, finding
 | `OFFLINE_ALLOW_HOSTS` | `.env` | empty. Comma-separated hosts the backend may still reach, e.g. another container you add to the compose file's `core` network; leave empty for a strict air gap |
 | `CONSOLE_PORT` | `.env` | `8080` |
 | `POSTGRES_PASSWORD` | `.env` | `vuln` (set it before the first `import`; it only applies to a new database volume) |
+| `PORTAL_SECRET`, `PORTAL_URL`, `PORTAL_ONLY` | `.env` | empty = off. Sign-in through the Aether Portal (below) |
 | admin switch | `PUT /api/system/offline {"offline_mode": true}` | off. Turns offline mode on at runtime on any install (e.g. the laptop, to try it). With `OFFLINE_MODE` set in the environment it cannot be switched off. |
+
+### Sign-in through the Aether Portal
+
+The Aether Portal (port 8700, shipped in the EASM image) is one login page for this console and External
+ASM, with a role per console. In the VM folder's `.env`:
+
+```
+PORTAL_SECRET=<the portal's PORTAL_VULN_SECRET, 32+ characters>
+PORTAL_URL=                # empty = http(s)://<this VM>:8700
+PORTAL_ONLY=1              # optional: the login page sends people to the portal
+```
+
+then `docker compose up -d`. The console's login page shows **Sign in with Aether Portal**; with
+`PORTAL_ONLY=1` the password form is only at `http://<vm>:8080/?local=1` (keep one local admin as a
+way in). The portal links an account by its portal id, else by email (the portal user's email, or
+`<username>@portal.local`), applies the role it gives at every sign-in, and disables the account when
+the console is taken away from the user (the portal's `PORTAL_VULN_INTERNAL_URL` must reach
+`http://<vm>:8080`). The last active admin is never disabled or demoted that way.
 
 ## 3. Refreshing the VM later
 
@@ -151,10 +183,13 @@ intel_miss, rlsa_cve_cache` (no foreign keys: replacing them touches nothing els
 
 ```bash
 # laptop
-python3 scripts/offline/vmctl.py bundle --data-only
-# VM
+python3 scripts/offline/vmctl.py bundle --data-only        # Windows: python scripts\offline\vmctl.py bundle --data-only
+# VM: copy vm-data.tar and vm-data.tar.sha256 into the folder of the first import, then there
 python3 vmctl.py import --replace vm-data.tar
 ```
+
+The VM's users come from the laptop's database too: accounts made on the VM only (by the portal or by
+hand) are replaced; the portal creates or links them again at their next sign-in.
 
 **New version of the code:** `python3 scripts/offline/vmctl.py bundle --images-only` on the laptop, then
 on the VM `python3 vmctl.py load-images vm-images-offline.tar && docker compose up -d` (the backend

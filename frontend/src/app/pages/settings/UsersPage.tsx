@@ -16,7 +16,7 @@ export const ROLES: { value: Role; label: string; desc: string; tone: string }[]
   { value: "msp", label: "MSP partner", desc: "Partner portal for managed service providers", tone: "high" },
 ];
 const roleLabel = (r: Role) => ROLES.find((x) => x.value === r)?.label ?? r;
-const AUTH_LABEL: Record<User["authSource"], string> = { local: "Local", ldap: "LDAP / AD", sso: "SSO" };
+const AUTH_LABEL: Record<User["authSource"], string> = { local: "Local", ldap: "LDAP / AD", sso: "SSO", portal: "Managed in Aether Portal" };
 
 export function UsersPage() {
   const users = usersSlice.use();
@@ -96,7 +96,7 @@ export function UsersPage() {
         toolbar={<>
           <SearchInput value={q} onChange={setQ} placeholder="Search name, email, organization" />
           <FilterChip label="Role" options={ROLES.map((r) => ({ value: r.value, label: r.label, count: users.filter((u) => u.role === r.value).length }))} selected={roles} onChange={setRoles} />
-          <FilterChip label="Auth source" options={(["local", "ldap", "sso"] as const).map((a) => ({ value: a, label: AUTH_LABEL[a] }))} selected={auth} onChange={setAuth} />
+          <FilterChip label="Auth source" options={(["local", "ldap", "sso", "portal"] as const).map((a) => ({ value: a, label: AUTH_LABEL[a] }))} selected={auth} onChange={setAuth} />
           <FilterChip label="Status" options={[{ value: "active", label: "Active" }, { value: "invited", label: "Invitation pending" }, { value: "disabled", label: "Deactivated" }]} selected={status} onChange={setStatus} />
         </>}
         empty={<div className="empty"><div className="strong">No users match</div><button className="btn sm" onClick={() => { setQ(""); setRoles([]); setAuth([]); setStatus([]); }}>Clear filters</button></div>} />

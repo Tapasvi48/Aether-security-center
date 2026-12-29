@@ -28,10 +28,14 @@ apiClient.interceptors.response.use(undefined, (error) => {
 
 export interface AuthUser {
   id: string; email: string; name: string; role: "admin" | "analyst" | "viewer" | "oem" | "msp"; role_label: string;
-  organization: string | null; lob_scope: string[]; auth_source: "local" | "ldap"; is_active: boolean;
+  organization: string | null; lob_scope: string[]; auth_source: "local" | "ldap" | "portal"; is_active: boolean;
+  /** Signed in through the Aether Portal at least once (role and organization come from the portal). */
+  portal_linked?: boolean;
   must_change_password: boolean; external: boolean; last_login_at: string | null;
 }
-export interface AuthStatus { setup_required: boolean; auth_enabled: boolean; ldap_enabled: boolean; user: AuthUser | null }
+/** Sign-in through the Aether Portal: on when PORTAL_SECRET is set; url "" = this host, port 8700; only = portal sign-in only (?local=1 shows the password form). */
+export interface PortalInfo { enabled: boolean; url: string; only: boolean }
+export interface AuthStatus { setup_required: boolean; auth_enabled: boolean; ldap_enabled: boolean; user: AuthUser | null; portal?: PortalInfo }
 
 export async function getAuthStatus(): Promise<AuthStatus> {
   const { data } = await apiClient.get<AuthStatus>("/api/auth/status");

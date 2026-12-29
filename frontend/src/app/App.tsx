@@ -19,9 +19,12 @@ import { area as insights } from "./pages/insights/area";
 import { area as inventory } from "./pages/inventory/area";
 import { area as easm } from "./pages/easm/area";
 import { initMode } from "./live/sync";
-import { LiveGate } from "./live/LiveGate";
+import { LiveGate, adoptPortalToken } from "./live/LiveGate";
 import { LiveSessionCtx, LiveToaster } from "./live/ui";
 import { LivePortal } from "./live/Portal";
+
+// After a sign-in through the Aether Portal the address is /#portal_token=...: keep the token, clear the hash.
+adoptPortalToken();
 
 const AREAS = [vulns, remediation, assets, settings, platform, insights, inventory, easm];
 

@@ -1,6 +1,6 @@
 /**
  * Live mode sign-in. Decides what the console shows once a backend is configured: first-run setup
- * (the backend says setup_required), sign-in (local or Active Directory), a forced password
+ * (the backend says setup_required), sign-in (local, Active Directory or the Aether Portal), a forced password
  * change, the partner portal only (OEM / MSP accounts), or the full console. Signs out on a 401.
  * With no backend configured none of this renders: the console stays on demo data.
  */
@@ -14,10 +14,37 @@ import "./live.css";
 type Phase =
   | { kind: "checking" }
   | { kind: "unreachable"; error: string }
-  | { kind: "setup" }
-  | { kind: "login"; ldap: boolean; note?: string }
+  | { kind: "setup"; portal?: api.PortalInfo }
+  | { kind: "login"; ldap: boolean; note?: string; portal?: api.PortalInfo }
   | { kind: "password"; user: api.AuthUser }
-  | { kind: "ready"; user: api.AuthUser | null; authEnabled: boolean };
+  | { kind: "ready"; user: api.AuthUser | null; authEnabled: boolean; portal?: api.PortalInfo };
+
+/** The Aether Portal's address in the browser: PORTAL_URL, else this host on port 8700. */
+export function portalHref(p?: api.PortalInfo | null): string {
+  return p?.url || `${window.location.protocol}//${window.location.hostname}:8700`;
+}
+
+/** The portal sends the browser to /#portal_token=<session token> after a portal sign-in: keep the
+ *  token like a password sign-in does and take it out of the address bar. Runs before the router
+ *  reads the hash. */
+export function adoptPortalToken(): boolean {
+  try {
+    const m = /(?:^#|&)portal_token=([^&]+)/.exec(window.location.hash);
+    if (!m) return false;
+    setBackendToken(decodeURIComponent(m[1]));
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    return true;
+  } catch { return false; }
+}
+
+function PortalButton({ portal }: { portal?: api.PortalInfo }) {
+  if (!portal?.enabled) return null;
+  return (
+    <a className="btn lg" href={portalHref(portal)} style={{ justifyContent: "center" }}>
+      <Icon name="external" size={15} /> Sign in with Aether Portal
+    </a>
+  );
+}
 
 const errText = (e: unknown) => (e instanceof Error ? e.message.replace(/^HTTP \d+ from \/api\/auth\/[a-z-]+: /, "") : String(e));
 
@@ -39,7 +66,7 @@ function AuthCard({ title, sub, children }: { title: string; sub: ReactNode; chi
 function Err({ text }: { text: string | null }) { return text ? <div className="lv-auth-err" role="alert"><Icon name="alert" size={15} />{text}</div> : null; }
 const PW_HINT = "10+ characters, upper and lower case and a number.";
 
-export function SetupScreen({ onDone }: { onDone: () => void }) {
+export function SetupScreen({ onDone, portal }: { onDone: () => void; portal?: api.PortalInfo }) {
   const [f, setF] = useState({ name: "", email: "", password: "" });
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,11 +83,14 @@ export function SetupScreen({ onDone }: { onDone: () => void }) {
         <Err text={err} />
         <button className="btn primary lg" type="submit" disabled={busy}>{busy ? "Creating…" : "Create admin and sign in"}</button>
       </form>
+      <PortalButton portal={portal} />
     </AuthCard>
   );
 }
 
-export function LoginScreen({ ldap, note, onDone }: { ldap: boolean; note?: string; onDone: () => void }) {
+export function LoginScreen({ ldap, note, onDone, portal }: { ldap: boolean; note?: string; onDone: () => void; portal?: api.PortalInfo }) {
+  // Portal-only consoles keep the password form as break-glass behind ?local=1.
+  const localForm = !(portal?.enabled && portal.only) || new URLSearchParams(window.location.search).get("local") === "1";
   const [method, setMethod] = useState<"local" | "ldap">("local");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -71,20 +101,21 @@ export function LoginScreen({ ldap, note, onDone }: { ldap: boolean; note?: stri
     try { const r = await api.auth.login({ email, password, method }); setBackendToken(r.token); onDone(); } catch (x) { setErr(errText(x)); } finally { setBusy(false); }
   };
   return (
-    <AuthCard title="Sign in" sub="Security team, OEM and MSP partners sign in here.">
+    <AuthCard title="Sign in" sub={localForm ? "Security team, OEM and MSP partners sign in here." : "This console signs in through the Aether Portal."}>
       {note && <div className="lv-auth-note"><Icon name="info" size={15} />{note}</div>}
-      {ldap && (
+      <PortalButton portal={portal} />
+      {localForm && ldap && (
         <div className="seg" style={{ alignSelf: "flex-start" }}>
           <button type="button" aria-pressed={method === "local"} onClick={() => setMethod("local")}>Email</button>
           <button type="button" aria-pressed={method === "ldap"} onClick={() => setMethod("ldap")}>Active Directory</button>
         </div>
       )}
-      <form className="lv-auth-form" onSubmit={submit}>
+      {localForm && <form className="lv-auth-form" onSubmit={submit}>
         <label>{method === "ldap" ? "AD user name" : "Email"}<input className="input" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus /></label>
         <label>Password<input className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
         <Err text={err} />
         <button className="btn primary lg" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-      </form>
+      </form>}
     </AuthCard>
   );
 }
@@ -113,7 +144,7 @@ export function PasswordScreen({ onDone }: { onDone: () => void }) {
 }
 
 /** Signed-in user and sign-out, for the shell (account menu) and the partner portal. */
-export interface LiveSession { user: api.AuthUser | null; authEnabled: boolean; signOut: () => void; refresh: () => void }
+export interface LiveSession { user: api.AuthUser | null; authEnabled: boolean; signOut: () => void; refresh: () => void; portal?: api.PortalInfo }
 
 export function LiveGate({ console: Console, portal: Portal }: { console: (s: LiveSession) => ReactNode; portal: (s: LiveSession) => ReactNode }) {
   const [phase, setPhase] = useState<Phase>({ kind: "checking" });
@@ -121,11 +152,11 @@ export function LiveGate({ console: Console, portal: Portal }: { console: (s: Li
     setPhase({ kind: "checking" });
     try {
       const s = await api.auth.status();
-      if (s.setup_required) return setPhase({ kind: "setup" });
-      if (s.auth_enabled && !s.user) { setBackendToken(""); return setPhase({ kind: "login", ldap: s.ldap_enabled, note }); }
+      if (s.setup_required) return setPhase({ kind: "setup", portal: s.portal });
+      if (s.auth_enabled && !s.user) { setBackendToken(""); return setPhase({ kind: "login", ldap: s.ldap_enabled, note, portal: s.portal }); }
       if (s.user?.must_change_password) return setPhase({ kind: "password", user: s.user });
       if (s.user) applyUser(s.user);
-      setPhase({ kind: "ready", user: s.user, authEnabled: s.auth_enabled });
+      setPhase({ kind: "ready", user: s.user, authEnabled: s.auth_enabled, portal: s.portal });
       if (!s.user?.external) void loadAll();
     } catch (e) {
       setPhase({ kind: "unreachable", error: errText(e) });
@@ -147,11 +178,11 @@ export function LiveGate({ console: Console, portal: Portal }: { console: (s: Li
         <button className="btn primary lg" onClick={() => void check()}><Icon name="refresh" size={15} /> Try again</button>
       </AuthCard>
     );
-    case "setup": return <SetupScreen onDone={() => void check()} />;
-    case "login": return <LoginScreen ldap={phase.ldap} note={phase.note} onDone={() => void check()} />;
+    case "setup": return <SetupScreen portal={phase.portal} onDone={() => void check()} />;
+    case "login": return <LoginScreen ldap={phase.ldap} note={phase.note} portal={phase.portal} onDone={() => void check()} />;
     case "password": return <PasswordScreen onDone={() => void check()} />;
     case "ready": {
-      const s: LiveSession = { user: phase.user, authEnabled: phase.authEnabled, signOut, refresh: () => void check() };
+      const s: LiveSession = { user: phase.user, authEnabled: phase.authEnabled, signOut, refresh: () => void check(), portal: phase.portal };
       return <>{phase.user?.external ? Portal(s) : Console(s)}</>;
     }
   }

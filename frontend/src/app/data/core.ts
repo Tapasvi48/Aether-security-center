@@ -275,7 +275,7 @@ export interface User {
   role: Role;
   organization?: string;
   lobScope: string[];
-  authSource: "local" | "ldap" | "sso";
+  authSource: "local" | "ldap" | "sso" | "portal";
   active: boolean;
   lastLogin?: string;
 }
