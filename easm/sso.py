@@ -48,7 +48,7 @@ except ImportError:  # pragma: no cover - old Authlib without joserfc
 from authlib.oauth2.rfc7636 import create_s256_code_challenge
 from authlib.oidc.core import CodeIDToken
 
-from . import auth, db, integrations
+from . import auth, basepath, db, integrations
 
 router = APIRouter()
 
@@ -433,7 +433,7 @@ def _safe_next(raw):
     """Only a path on this app — an open redirect after sign-in would hand the session to someone else."""
     p = str(raw or "")
     if not p.startswith("/") or p.startswith("//") or "\\" in p or "://" in p:
-        return "/"
+        return basepath.url("/")
     return p[:200]
 
 
@@ -613,8 +613,7 @@ def _supported_responses(meta):
 
 def _redirect_uri(request):
     """Where the IdP must send the browser back. Behind a proxy set EASM_PUBLIC_URL to the address users see."""
-    base = (os.environ.get("EASM_PUBLIC_URL") or str(request.base_url)).rstrip("/")
-    return base + "/api/easm/auth/sso/callback"
+    return auth.public_base(request).rstrip("/") + "/api/easm/auth/sso/callback"
 
 
 @router.get("/api/easm/auth/sso/callback")
@@ -815,4 +814,4 @@ def sso_link(request: Request, data: dict = Body(...)):
 def _back(request, msg):
     """Send the browser back to the sign-in page with the reason; the SPA shows it above the form."""
     q = urllib.parse.urlencode({"sso_error": str(msg)[:400]})
-    return RedirectResponse("/?" + q, status_code=302)
+    return RedirectResponse(basepath.url("/") + "?" + q, status_code=302)

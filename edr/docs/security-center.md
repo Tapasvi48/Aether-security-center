@@ -7,7 +7,29 @@ Two optional features, each switched on by environment variables. Without them t
 2. **Laptop → VM copy** — the console on the laptop keeps a read-only copy on a VM up to date.
 
 Code: `app/portalsso.py` (tickets), `app/auth.py` (sessions, roles), `app/mirror.py` (sync), tests in
-`tests/test_security_center.py`.
+`tests/test_security_center.py`; the URL prefix (one-port gateway): `app/basepath.py`, section 0.
+
+## 0. One port: the console under /edr
+
+On one VM with one port open, the Security Center gateway serves every module from one address: the portal at `/`,
+this console at `/edr/` (EASM `/easm/`, Vulnerability management `/vuln/`). The gateway passes paths through unchanged,
+so the console serves itself under `EDR_BASE_PATH` (default `/edr`, `app/basepath.py`):
+
+- every page, UI file and API answers under `/edr/...` (`/edr/api/...`, `/edr/_next/...`); the same paths without the
+  prefix still work on the console's own port 8765 (old bookmarks, health checks, a laptop pushing to an old URL), and
+  `/` redirects to `/edr/`;
+- the UI is built for the prefix (`next.config.ts` reads `EDR_BASE_PATH` at build time; the image's
+  `--build-arg EDR_BASE_PATH`, `./run.sh` rebuilds when the prefix changed);
+- the session cookie `edr_session` has `Path=/edr`, so the portal and the other consoles on the same address never get
+  it; browser storage keys are `edr:<name>` (the old names are copied once);
+- the portal is `PORTAL_URL=/`: a browser without a session goes to `/?app=edr`; after the portal's ticket the console
+  sends it to `/edr/`. On the console's own port (no gateway) a relative `PORTAL_URL` would point back at the console, so
+  it shows "Open this console from the Security Center portal" instead of redirecting;
+- writes check the browser's `Origin` against `Host` / `X-Forwarded-Host` (default ports ignored), and
+  `X-Forwarded-Proto: https` makes the cookie `Secure`;
+- laptop → VM copy over the one port: `EDR_MIRROR_URL=http://<vm>:8080/edr` (the console appends `/api/mirror/...`).
+
+Tests: `tests/test_security_center_prefix.py`.
 
 ## 1. Sign-in through the portal (RBAC)
 

@@ -284,6 +284,13 @@ def get_epss_scores(
         result = {row.cve_id: (row.score, row.percentile) for row in cached if row.fetched_at >= cutoff}
 
     from app import net_guard
+    from app.prioritization import intel_feeds
+
+    if not intel_feeds.is_on(db, "epss"):
+        # Switched off: no call; the stored scores, however old, are used as they are.
+        for row in cached:
+            result.setdefault(row.cve_id, (row.score, row.percentile))
+        return result
 
     api_base = str(get_setting(db, "epss_api_base"))
     stale = {row.cve_id: (row.score, row.percentile) for row in cached}

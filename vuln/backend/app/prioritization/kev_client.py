@@ -255,8 +255,10 @@ def get_kev_cve_set(db: Session) -> set[str]:
     to the env-driven defaults in app/config.py.
     """
     from app import net_guard
+    from app.prioritization import intel_feeds
 
-    if not net_guard.offline() and _is_refresh_due(db):
+    # Switched off (Feeds & external connections): the stored catalog is used as it is.
+    if not net_guard.offline() and intel_feeds.is_on(db, FEED_ID) and _is_refresh_due(db):
         started = datetime.now(timezone.utc)
         try:
             result = refresh_kev_catalog(db)

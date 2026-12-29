@@ -1,11 +1,17 @@
 import { toast } from "sonner";
 import { qs, type Params } from "./utils";
+import { withBase } from "./base";
 
 export class ApiError extends Error {}
 
+/** The portal's address as the server gave it: http(s)://... or a path on this origin ("/?app=edr" behind the gateway). */
+export function isPortalUrl(u: any): u is string {
+  return typeof u === "string" && (/^https?:\/\//i.test(u) || (u.startsWith("/") && !u.startsWith("//") && !u.startsWith("/\\")));
+}
+
 /** Security Center portal sign-in: a 401 that names the portal means the session ended; open the portal. */
 function toPortal(status: number, j: any): boolean {
-  if (status === 401 && j && j.detail === "not_signed_in" && typeof j.portal === "string" && /^https?:\/\//i.test(j.portal)) {
+  if (status === 401 && j && j.detail === "not_signed_in" && isPortalUrl(j.portal)) {
     window.location.href = j.portal;
     return true;
   }
@@ -19,7 +25,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     init.body = JSON.stringify(opts.body);
     (init.headers as Record<string, string>)["Content-Type"] = "application/json";
   }
-  const r = await fetch(path + qs(opts.params), init);
+  const r = await fetch(withBase(path) + qs(opts.params), init);
   if (!r.ok) {
     let msg = `${r.status} ${r.statusText}`;
     try {
@@ -36,7 +42,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
 export function downloadExcel(path: string, params?: Params) {
   toast.message("Preparing Excel export…");
   const a = document.createElement("a");
-  a.href = path + qs(params);
+  a.href = withBase(path) + qs(params);
   a.download = "";
   document.body.appendChild(a);
   a.click();
@@ -50,7 +56,7 @@ export function apiUpload<T = any>(path: string, body: FormData, onProgress: (p:
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const startedAt = Date.now();
-    xhr.open("POST", path);
+    xhr.open("POST", withBase(path));
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress({ loaded: e.loaded, total: e.total, startedAt });
     xhr.onload = () => {
       let j: any = null;

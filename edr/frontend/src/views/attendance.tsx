@@ -7,6 +7,7 @@ import { api, downloadExcel } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
 import { fmtDt, fmtN, today as todayStr } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { store } from "@/lib/base";
 import { Badge, Button, Callout, Card, CardHeader, Field, FilterSelect, Input, Kpi, KpiGrid, Loading, Modal, PageHeader, Segmented, Select, Tabs, useConfirm } from "@/components/ui";
 import { DateRange } from "@/components/date-range";
 import { SimpleTable } from "@/components/data-table";
@@ -92,7 +93,7 @@ function untilBody(mode: string, time: string) {
 function MyStatus({ data, M, meta }: { data: any; M: Record<string, Meta>; meta: Meta[] }) {
   const me = data.me;
   const inval = useInval();
-  const [pick, setPick] = React.useState<string>(() => (typeof window !== "undefined" && localStorage.getItem("attendance-me")) || "");
+  const [pick, setPick] = React.useState<string>(() => (typeof window !== "undefined" && store.get("attendance-me")) || "");
   const target = me.can_self ? me.analyst_id : me.choose || me.can_admin ? (pick ? +pick : null) : null;
   const mine = data.analysts.find((a: any) => a.id === target);
   const [note, setNote] = React.useState("");
@@ -129,7 +130,7 @@ function MyStatus({ data, M, meta }: { data: any; M: Record<string, Meta>; meta:
         hint={mine ? <span>{mine.name} · now <b className="text-fg">{M[mine.status]?.label}</b> for {since(mine.since)}{mine.until ? ` · until ${hm(mine.until)}` : ""}</span>
           : me.can_admin && !me.choose ? "your sign-in is not linked to a roster entry — pick a name to set it for someone, or use the board" : "pick who you are"}
         right={!me.can_self ? (
-          <Select className="w-48" value={pick} placeholder="I am…" onChange={(v) => { setPick(v); localStorage.setItem("attendance-me", v); }}
+          <Select className="w-48" value={pick} placeholder="I am…" onChange={(v) => { setPick(v); store.set("attendance-me", v); }}
             options={data.analysts.filter((a: any) => a.active).map((a: any) => ({ value: a.id, label: a.name }))} />) : undefined} />
       <div className="flex flex-col gap-3 px-4 pb-4">
         <div className="flex flex-wrap gap-1.5">

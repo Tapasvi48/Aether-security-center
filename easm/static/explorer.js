@@ -32,7 +32,7 @@
   EX.download = async (path, label) => {
     toast(`Preparing ${label || "the export"}…`);
     try {
-      const r = await fetch("/api/easm" + path, { credentials: "same-origin" });
+      const r = await fetch(easmUrl("/api/easm" + path), { credentials: "same-origin" });
       if (r.status === 401 && typeof onAuthLost === "function") onAuthLost();
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
       const blob = await r.blob();
@@ -280,8 +280,8 @@
 
     // rebuild client filters + visible columns from the URL (shared links, back/forward, and the full-view repaint)
     // the table opens with the columns that fit the page; "extra" ones are switched on under Columns, and the choice is kept
-    const saveCols = () => { try { localStorage.setItem("easm.assetCols", JSON.stringify(S.cols)); } catch (_e) { /* private window */ } };
-    let kept = {}; try { kept = JSON.parse(localStorage.getItem("easm.assetCols") || "{}") || {}; } catch (_e) { /* unreadable: defaults */ }
+    const saveCols = () => { try { localStorage.setItem(EASM_LS + "easm.assetCols", JSON.stringify(S.cols)); } catch (_e) { /* private window */ } };
+    let kept = {}; try { kept = JSON.parse(localStorage.getItem(EASM_LS + "easm.assetCols") || "{}") || {}; } catch (_e) { /* unreadable: defaults */ }
     COLDEFS.forEach((c) => { if (!(c.id in S.cols)) S.cols[c.id] = c.id in kept ? kept[c.id] !== false : !c.extra; });
     String(rq.cols || "").split(",").map((s) => s.trim()).filter(Boolean).forEach((id) => { const c = COLDEFS.find((x) => x.id === id); if (c && c.hideable !== false) S.cols[id] = false; });
     const filteredRows = () => data.rows || [];

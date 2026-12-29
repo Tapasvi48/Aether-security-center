@@ -175,6 +175,13 @@ def _start(background: BackgroundTasks, db: Session, sources: list[str] | None) 
     unknown = [s for s in wanted if s not in adv_sync.ADAPTERS]
     if unknown:
         raise HTTPException(status_code=404, detail=f"Unknown advisory source: {', '.join(unknown)}")
+    # A source that is switched off is never contacted, also when asked for by name.
+    cfg = adv_config.get_config(db)
+    off = [s for s in wanted if adv_sync._needs_network(s) and not cfg[s].get("enabled")]
+    wanted = [s for s in wanted if s not in off]
+    if off and not wanted:
+        raise HTTPException(status_code=409, detail=f"{', '.join(adv_sync.ADAPTERS[s].LABEL for s in off)} "
+                                                    "is switched off. Switch it on to sync.")
     if net_guard.offline():
         # Offline installations still build CrowdStrike's advisories from the local data.
         wanted = [s for s in wanted if not adv_sync._needs_network(s)]
@@ -250,6 +257,9 @@ def put_settings(payload: SettingsIn, db: Session = Depends(get_db)) -> dict:
     if master is not None:
         adv_config.set_master_enabled(db, master)
     db.commit()
+    from app.prioritization import intel_feeds
+
+    intel_feeds.refresh_guard(db)  # switched-off sources are refused at once (net_guard)
     return _settings_out(db)
 
 

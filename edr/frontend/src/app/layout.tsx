@@ -2,14 +2,16 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { Providers } from "@/components/providers";
 import { Shell } from "@/components/shell";
+import { STORAGE_MIGRATE_SCRIPT, withBase } from "@/lib/base";
 
 export const metadata: Metadata = {
   title: "EDR Console · Aether Security Center",
   description: "CrowdStrike Falcon asset inventory, health and LOB coverage",
-  icons: { icon: "/favicon.svg" },
+  icons: { icon: withBase("/favicon.svg") },
 };
 
-const themeScript = `try{var t=localStorage.getItem('theme');var d=t?t==='dark':matchMedia('(prefers-color-scheme: dark)').matches;if(d)document.documentElement.classList.add('dark')}catch(e){}`;
+// namespaced storage keys ("edr:"): copy the old keys once, then apply the theme before the first paint
+const themeScript = STORAGE_MIGRATE_SCRIPT;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

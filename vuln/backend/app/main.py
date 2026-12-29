@@ -671,3 +671,9 @@ def health(db=Depends(get_db)):
 from app import ui_static as _ui_static  # noqa: E402
 
 _ui_static.mount(app)
+
+# One-port gateway (app/base_path.py): every page, asset and API also answers under VULN_BASE_PATH (default /vuln),
+# "/" goes to "<prefix>/". Added last, so it is the outermost middleware: everything above sees /api/... as before.
+from app.base_path import BasePathMiddleware as _BasePathMiddleware  # noqa: E402
+
+app.add_middleware(_BasePathMiddleware)

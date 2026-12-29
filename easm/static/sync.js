@@ -140,7 +140,7 @@
         <input id="mi-enabled" type="checkbox" ${mc.enabled ? "checked" : ""} ${dis ? "disabled" : ""} class="size-4 accent-[#2f6bed]"/>
         <span class="text-[13px] font-medium">Keep the VM mirror up to date</span></label>
       <div class="mt-4 grid md:grid-cols-2 gap-4">
-        <div><div class="text-[12.5px] font-medium text-fg2 mb-1.5">VM console URL</div><input id="mi-url" class="${mInp} font-mono" placeholder="https://10.20.30.40" value="${esc(mc.url || "")}" ${dis ? "disabled" : ""}/></div>
+        <div><div class="text-[12.5px] font-medium text-fg2 mb-1.5">VM console URL</div><input id="mi-url" class="${mInp} font-mono" placeholder="http://10.20.30.40:8080/easm" title="Through the one-port gateway: http://VM:8080/easm (or the console port directly)" value="${esc(mc.url || "")}" ${dis ? "disabled" : ""}/></div>
         <div><div class="text-[12.5px] font-medium text-fg2 mb-1.5">Mirror token <span class="text-muted font-normal">(from the VM)</span></div><input id="mi-token" type="password" autocomplete="new-password" class="${mInp} font-mono" placeholder="${mc.token_set ? "•••••••• saved" : "aem_…"}" ${dis ? "disabled" : ""}/></div>
       </div>
       <div class="mt-3 flex flex-wrap items-center gap-3 text-[12.5px] text-fg2">

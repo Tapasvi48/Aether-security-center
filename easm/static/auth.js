@@ -11,7 +11,7 @@ function authHeaders() { const t = csrfCookie(); return t ? { "X-CSRF-Token": t 
 function onAuthLost() { if (AUTH.lost || !AUTH.user) return; AUTH.lost = true; location.reload(); }
 
 async function authCall(path, method = "GET", body) {
-  const r = await fetch("/api/easm/auth" + path, { method, credentials: "same-origin",
+  const r = await fetch(easmUrl("/api/easm/auth" + path), { method, credentials: "same-origin",
     headers: { "Content-Type": "application/json", ...authHeaders() }, body: body ? JSON.stringify(body) : undefined });
   return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) };
 }
@@ -116,6 +116,16 @@ async function showPortalDoor(page) {
       ${ph("squares-four", "text-[15px]")}<span>Sign in with Aether Portal</span></a>
     ${only ? "" : `<div class="flex items-center gap-3 text-[11px] uppercase tracking-wide text-muted">
       <span class="h-px flex-1 bg-[#e5e8ee]"></span>or use a password<span class="h-px flex-1 bg-[#e5e8ee]"></span></div>`}`;
+  /* one-port gateway (PORTAL_URL "/" -> "/?app=easm", same origin): portal-only sign-in goes straight to the portal.
+     Once per 30 s at most, so a session that does not stick shows this page instead of bouncing between the two. */
+  const sameOrigin = /^\/(?![\/\\])/.test(cfg.url || "");
+  if (only && sameOrigin && !new URLSearchParams(location.search).get("sso_error")) {
+    let last = 0; try { last = +sessionStorage.getItem(EASM_LS + "portalHop") || 0; } catch (e) { /* storage off */ }
+    if (Date.now() - last > 30000) {
+      try { sessionStorage.setItem(EASM_LS + "portalHop", String(Date.now())); } catch (e) { /* storage off */ }
+      location.replace(cfg.url); return true;
+    }
+  }
   if (only) {
     page.querySelectorAll("[data-local]").forEach((n) => { n.style.display = "none"; });
     $("[data-sub]", page).textContent = "Sign-in to this console goes through Aether Portal.";
@@ -142,7 +152,7 @@ async function showSsoDoor(page) {
   $("[data-sub]", page).textContent = `${st.label} for company accounts`
     + (gate ? ` (${gate})` : "") + `, passwords for the accounts created here.`;
   /* next = where to land after the directory answers; only a path on this app is accepted server-side */
-  $("[data-sso-go]", door).onclick = () => { location.href = "/api/easm/auth/sso/start?next=" + encodeURIComponent(location.pathname || "/"); };
+  $("[data-sso-go]", door).onclick = () => { location.href = easmUrl("/api/easm/auth/sso/start") + "?next=" + encodeURIComponent(location.pathname || easmUrl("/")); };
 }
 
 function renderAuthDown(r) {
@@ -496,7 +506,7 @@ async function ssoView(v) {
   const [s, st, users] = await Promise.all([api("/settings").catch(() => ({})), authCall("/sso/status").then((r) => r.data || {}).catch(() => ({})),
     api("/auth/users").catch(() => ({ users: [] }))]);
   if (typeof viewStale === "function" && viewStale(v)) return;
-  const redirect = location.origin + "/api/easm/auth/sso/callback";
+  const redirect = location.origin + easmUrl("/api/easm/auth/sso/callback");
   const linked = (users.users || users.rows || users || []).filter?.((u) => u.sso_subject || u.source === "sso") || [];
   // the working copy of the form: switching provider keeps what was typed
   const f = { sso_provider: SSO_PROVIDERS[s.sso_provider] ? s.sso_provider : "entra" };

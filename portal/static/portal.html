@@ -126,6 +126,12 @@ main { max-width: 1240px; margin: 0 auto; padding: 30px 24px 60px; }
 .ico.edr { background: linear-gradient(135deg, #22b8a0, #0b6e66); }
 .tiles-empty { padding: 40px 28px; text-align: center; color: rgb(var(--c-muted)); }
 .tiles-empty h3 { color: rgb(var(--c-fg)); font-size: 16px; margin-bottom: 6px; }
+.signed-as { margin-left: auto; font-size: 12.5px; color: rgb(var(--c-muted)); align-self: flex-end; }
+.signed-as b { color: rgb(var(--c-fg)); font-weight: 600; }
+.signed-as a, .auth .next a { color: rgb(var(--c-accent)); font-weight: 600; text-decoration: none; cursor: pointer; }
+.note { margin: 0 0 18px; padding: 10px 14px; border-radius: 10px; font-size: 13px; border: 1px solid rgb(var(--c-warn) / .3);
+  background: rgb(var(--c-warn) / .08); color: rgb(var(--c-fg)); }
+.auth .next { margin: -12px 0 18px; font-size: 12.5px; color: rgb(var(--c-accent)); font-weight: 600; }
 
 /* module access in the user editor: one row per module, a switch, and the role (shown when the module is on) */
 .mods { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
@@ -230,6 +236,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
     <div class="brand"><svg class="brand-mark"><use href="#i-mark"/></svg><span class="brand-word">Aether</span><span class="pill">Security Center</span></div>
     <h1>Sign in</h1>
     <p class="sub">One sign-in for Aether EASM, VulnManagement and the EDR Asset Console.</p>
+    <p class="next hidden" id="si-next"></p>
     <div class="field"><label class="lbl" for="si-user">User name</label><input id="si-user" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
     <div class="field"><label class="lbl" for="si-pass">Password</label><input id="si-pass" type="password" name="password" autocomplete="current-password" required></div>
     <button class="btn btn-accent" type="submit" id="si-btn">Sign in</button>
@@ -277,7 +284,9 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
 
   <main>
     <section id="p-apps" class="anim">
-      <div class="head"><div><div class="eyebrow">Your modules</div><h2 id="hello">Welcome</h2><p>Pick a module. You are signed in to it with the role an admin gave you here.</p></div></div>
+      <div class="head"><div><div class="eyebrow">Your modules</div><h2 id="hello">Welcome</h2><p>Pick a module. You are signed in to it with the role an admin gave you here.</p></div>
+        <div class="signed-as">Signed in as <b id="sa-name"></b> · <a href="#" id="sa-out" role="button">Sign out</a></div></div>
+      <div class="note hidden" id="app-note" role="status"></div>
       <div class="tiles" id="tiles"></div>
     </section>
 
@@ -387,7 +396,11 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
                             oem: "OEM — one organization's view", msp: "MSP — managed customers' view" } };
   var PARAMS = new URLSearchParams(location.search);
   var MOD_ICON = { easm: "radar", vuln: "shield", edr: "cpu" };
+  var MOD_NAME = { easm: "Aether EASM", vuln: "VulnManagement", edr: "EDR Asset Console" };
+  // "/?app=<module>": a console sent a signed-out browser here; after sign-in go straight into that module
   var WANT_APP = /^(easm|vuln|edr)$/.test(PARAMS.get("app") || "") ? PARAMS.get("app") : "";
+  var APP_NOTE = "";
+  if (WANT_APP) { $("si-next").textContent = "Sign in to continue to " + MOD_NAME[WANT_APP] + "."; $("si-next").classList.remove("hidden"); }
 
   function el(tag, attrs, kids) {
     var n = document.createElement(tag);
@@ -452,14 +465,20 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
       ME = me; CSRF = me.csrf; CATALOG = me.catalog;
       if (me.must_change) { $("mc-user").value = me.username; show("mustchange"); setTimeout(function () { $("mc-cur").focus(); }, 30); return; }
       if (WANT_APP) {
-        var a = me.apps.filter(function (x) { return x.id === WANT_APP; })[0];
-        WANT_APP = ""; history.replaceState(null, "", location.pathname + location.hash);
-        if (a && a.configured) { location.href = "/api/portal/go/" + a.id; return; }
+        var a = me.apps.filter(function (x) { return x.id === WANT_APP; })[0], want = MOD_NAME[WANT_APP];
+        WANT_APP = ""; $("si-next").classList.add("hidden");
+        history.replaceState(null, "", location.pathname + location.hash);
+        if (a && a.configured) { location.replace("/api/portal/go/" + a.id); return; }
+        APP_NOTE = a ? want + " is not set up in the Security Center yet. Ask an administrator."
+                     : "Your account has no access to " + want + ". Ask a Security Center admin, or pick another module below.";
       }
       renderShell(); show("shell");
       var h = (location.hash || "").slice(1); page(/^(apps|users|audit)$/.test(h) ? h : "apps");
     }).catch(function (e) { if (e.status === 401) show("signin"); else toast(e.message, true); });
   }
+
+  // a module URL is absolute (another VM / port) or a path on this origin behind the one-port gateway ("/edr")
+  function shownUrl(u) { u = u || ""; return u.charAt(0) === "/" ? location.host + u : u.replace(/^https?:\/\//, ""); }
 
   function renderShell() {
     var name = ME.display_name || ME.username;
@@ -468,6 +487,8 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
     $("dp-user").value = ME.username;
     document.querySelectorAll(".admin-only").forEach(function (n) { n.classList.toggle("hidden", ME.portal_role !== "admin"); });
     $("hello").textContent = "Welcome, " + name;
+    $("sa-name").textContent = ME.username;
+    $("app-note").textContent = APP_NOTE; $("app-note").classList.toggle("hidden", !APP_NOTE); APP_NOTE = "";
     var tiles = $("tiles"); tiles.textContent = "";
     // the server sends only the modules this user can open
     if (!ME.apps.length) {
@@ -483,7 +504,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
       var t = el(ready ? "a" : "div", ready ? { cls: "card tile", href: "/api/portal/go/" + a.id, title: "Open " + a.name }
         : { cls: "card tile off", "aria-disabled": "true", title: a.name + " is not set up in the Security Center yet" }, [
         el("div", { cls: "row" }, [el("div", { cls: "ico " + a.id }, [icon(MOD_ICON[a.id] || "grid")]),
-          el("div", null, [el("h3", { text: a.name }), el("div", { cls: "url mono", text: a.url.replace(/^https?:\/\//, "") })])]),
+          el("div", null, [el("h3", { text: a.name }), el("div", { cls: "url mono", text: shownUrl(a.url) })])]),
         el("p", { cls: "desc", text: a.blurb }),
         el("div", { cls: "foot" }, foot)
       ]);
@@ -503,6 +524,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
     api("POST", "/api/portal/logout").catch(function () {}).then(function () { ME = null; $("who-menu").classList.add("hidden"); show("signin"); });
   }
   $("m-out").addEventListener("click", signOut);
+  $("sa-out").addEventListener("click", function (ev) { ev.preventDefault(); signOut(); });
   $("mc-out").addEventListener("click", function (ev) { ev.preventDefault(); signOut(); });
 
   function changePassword(cur, nw, nw2, errEl) {

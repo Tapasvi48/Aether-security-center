@@ -11,7 +11,7 @@
   const tile = (label, value, tone = "") => `<div class="rounded-lg bg-surface2 px-4 py-3 min-w-[130px]"><div class="text-[11.5px] text-muted">${esc(label)}</div><div class="text-[17px] font-semibold tnum ${tone}">${esc(value)}</div></div>`;
   const table = (cols, rows, empty) => rows.length ? `<div class="overflow-x-auto"><table class="w-full text-[12.5px]"><thead><tr class="text-left text-muted border-b border-border">${cols.map((c) => `<th class="px-2 py-2 font-medium">${esc(c[0])}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr class="border-b border-border/40">${cols.map((c) => `<td class="px-2 py-1.5 align-top">${c[1](r)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : `<div class="text-[12.5px] text-muted py-4">${esc(empty || "Nothing to show.")}</div>`;
   const qs = (o) => Object.entries(o).filter(([, v]) => v !== "" && v != null).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
-  const link = (path, label, icon) => `<a class="btn btn-ghost h-8 px-3 inline-flex items-center gap-1.5 text-[12.5px]" href="/api/easm${path}" target="_blank" rel="noopener">${ph(icon || "download-simple", "text-[13px]")}${esc(label)}</a>`;
+  const link = (path, label, icon) => `<a class="btn btn-ghost h-8 px-3 inline-flex items-center gap-1.5 text-[12.5px]" href="${easmUrl("/api/easm" + path)}" target="_blank" rel="noopener">${ph(icon || "download-simple", "text-[13px]")}${esc(label)}</a>`;
   let seeds = [];
 
   async function view(v) {

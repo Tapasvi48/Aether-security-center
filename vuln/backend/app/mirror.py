@@ -8,7 +8,8 @@ One image (aether-vuln), two roles:
 
   laptop   (default role) pushes when its data changed, every VULN_MIRROR_SECONDS (300; 0 = only on demand), and on
            demand (POST /api/mirror/push-now, `python -m app.mirror --push-now`).
-             VULN_MIRROR_URL=https://10.20.30.40:8080   the VM console
+             VULN_MIRROR_URL=https://10.20.30.40:8080   the VM console (behind the one-port gateway:
+                                                        http://10.20.30.40:8080/vuln; the path is kept)
              VULN_MIRROR_TOKEN=avm_...                  the token the VM accepts
              VULN_MIRROR_SECONDS=300                    0 = push only when asked
              VULN_MIRROR_CA=/certs/vm-ca.crt            optional: the CA that signed the VM's HTTPS certificate
@@ -208,9 +209,22 @@ def easm_db_name() -> str:
     return os.path.basename(os.environ.get("EASM_DB_PATH", "").strip() or "easm.db")
 
 
+def _vm_base(raw: str) -> str:
+    """VULN_MIRROR_URL as the base the API paths are appended to. Its path is KEPT: behind the one-port gateway the VM
+    console is http://<vm>:8080/vuln, so the push goes to http://<vm>:8080/vuln/api/mirror/... A query or fragment
+    is dropped, and so is a trailing slash."""
+    url = (raw or "").strip()
+    if not url:
+        return ""
+    parts = urllib.parse.urlsplit(url)
+    if not parts.scheme or not parts.netloc:
+        return url.rstrip("/")
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
+
+
 def config() -> dict:
     return {
-        "url": os.environ.get("VULN_MIRROR_URL", "").strip().rstrip("/"),
+        "url": _vm_base(os.environ.get("VULN_MIRROR_URL", "")),
         "token": os.environ.get("VULN_MIRROR_TOKEN", "").strip(),
         "ca_file": os.environ.get("VULN_MIRROR_CA", "").strip(),
         "insecure": _truthy(os.environ.get("VULN_MIRROR_INSECURE")),

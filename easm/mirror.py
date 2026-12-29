@@ -1004,7 +1004,7 @@ def mirror_config_put(data: dict = Body(default={})):
     if "url" in data:
         url = str(data.get("url") or "").strip().rstrip("/")
         if url and not re.match(r"^https?://[^\s/?#]+(:\d+)?(/[^\s?#]*)?$", url, re.I):
-            raise HTTPException(400, "The VM console URL must look like https://10.20.30.40 or http://10.20.30.40:8770")
+            raise HTTPException(400, "The VM console URL must look like http://10.20.30.40:8080/easm (the one-port gateway), https://10.20.30.40 or http://10.20.30.40:8770")
         upd["vm_mirror_url"] = url
     tok = str(data.get("token") or "").strip()
     if tok and tok != db.SECRET_MASK:

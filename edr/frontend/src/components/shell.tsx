@@ -16,6 +16,7 @@ import { useHostDrawer } from "./host-drawer";
 import { ChatDock } from "./ai/chat";
 import { nextSyncLabel, useSyncStatus } from "./sync-progress";
 import { MirrorBanner, UserMenu } from "./access";
+import { store } from "@/lib/base";
 
 const NAV: { section?: string; items: { href: string; label: string; icon: React.ElementType }[] }[] = [
   { items: [
@@ -133,9 +134,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const [paletteOpen, setPaletteOpen] = React.useState(false);
   // desktop: hide the navigation panel for more room (remembered; Ctrl/⌘ + B toggles)
   const [navHidden, setNavHidden] = React.useState(false);
-  React.useEffect(() => { try { setNavHidden(localStorage.getItem("nav-hidden") === "1"); } catch {} }, []);
+  React.useEffect(() => { try { setNavHidden(store.get("nav-hidden") === "1"); } catch {} }, []);
   const toggleNav = React.useCallback(() => setNavHidden((v) => {
-    try { localStorage.setItem("nav-hidden", v ? "0" : "1"); } catch {}
+    try { store.set("nav-hidden", v ? "0" : "1"); } catch {}
     return !v;
   }), []);
   const { status, start } = useSync();
@@ -162,12 +163,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
   // sidebar sections fold away; the section of the current page is always open; your choice is remembered
   const [openSections, setOpenSections] = React.useState<Set<string>>(new Set());
   React.useEffect(() => {
-    try { const v = localStorage.getItem("nav-open"); if (v) setOpenSections(new Set(JSON.parse(v))); } catch {}
+    try { const v = store.get("nav-open"); if (v) setOpenSections(new Set(JSON.parse(v))); } catch {}
   }, []);
   const toggleSection = (sec: string) => setOpenSections((prev) => {
     const n = new Set(prev);
     n.has(sec) ? n.delete(sec) : n.add(sec);
-    try { localStorage.setItem("nav-open", JSON.stringify([...n])); } catch {}
+    try { store.set("nav-open", JSON.stringify([...n])); } catch {}
     return n;
   });
   if (pathname.startsWith("/ai")) return <>{children}</>; // AI SOC in its own full window / new tab
@@ -295,17 +296,17 @@ function ThemeToggle() {
   const [dark, setDark] = React.useState(false);
   React.useEffect(() => {
     let t: ThemeChoice = "system";
-    try { const v = localStorage.getItem("theme"); if (v === "light" || v === "dark") t = v; } catch {}
+    try { const v = store.get("theme"); if (v === "light" || v === "dark") t = v; } catch {}
     setChoice(t);
     setDark(document.documentElement.classList.contains("dark"));
     const mq = matchMedia("(prefers-color-scheme: dark)");
-    const onChange = () => { if ((localStorage.getItem("theme") || "system") === "system") { applyTheme("system"); setDark(mq.matches); } };
+    const onChange = () => { if ((store.get("theme") || "system") === "system") { applyTheme("system"); setDark(mq.matches); } };
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
   const pick = (t: ThemeChoice) => {
     setChoice(t);
-    try { t === "system" ? localStorage.removeItem("theme") : localStorage.setItem("theme", t); } catch {}
+    try { t === "system" ? store.remove("theme") : store.set("theme", t); } catch {}
     applyTheme(t);
     setDark(document.documentElement.classList.contains("dark"));
   };

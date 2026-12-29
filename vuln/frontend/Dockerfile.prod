@@ -7,6 +7,8 @@ RUN npm ci --no-audit --no-fund
 COPY . .
 # The console calls the API on its own origin (nginx below proxies /api to the backend).
 ENV VITE_API_BASE_URL=same-origin
+# nginx serves the build at its root (the one-port image vuln/Dockerfile builds it under /vuln/ instead).
+ENV VITE_BASE_PATH=/
 RUN npx vite build
 
 FROM nginx:1.27-alpine

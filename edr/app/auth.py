@@ -10,6 +10,9 @@ Three modes, chosen by the environment:
                 console opens its own session (cookie `edr_session`, HttpOnly, SameSite=Lax, Secure over https, 8 h,
                 60 min idle) with the role the portal gave: viewer (read only) or admin (everything). A page opened
                 without a session is sent to the portal (PORTAL_URL + "/?app=edr"); an API call gets 401.
+                Behind the Security Center one-port gateway PORTAL_URL is "/" (the portal at the root of the same
+                origin): the browser goes to "/?app=edr". The session cookie's Path is the console's prefix
+                (EDR_BASE_PATH, default /edr; app/basepath.py), so the other apps on that origin never receive it.
                 APP_USERNAME / APP_PASSWORD, when set, stay as the break-glass admin (Basic auth; open /?local=1 in a
                 browser to be asked for them).
 
@@ -36,7 +39,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Body, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from . import config, mirror, portalsso
+from . import basepath, config, mirror, portalsso
 
 SESSION_COOKIE = "edr_session"
 SESSION_HOURS = float(os.environ.get("EDR_SESSION_HOURS") or 8)
@@ -211,15 +214,33 @@ def client_ip(request):
         return ""
 
 
+def _forwarded(request, name):
+    return (request.headers.get(name) or "").split(",")[0].strip().lower()
+
+
 def _is_https(request):
-    return request.url.scheme == "https"
+    # behind the gateway (or any TLS-terminating proxy) the browser's scheme is in X-Forwarded-Proto; trusting it only
+    # decides the cookie's Secure flag
+    return request.url.scheme == "https" or _forwarded(request, "x-forwarded-proto") == "https"
+
+
+def via_gateway(request):
+    """The request came through the Security Center gateway: it carries the console's prefix (or the console is at the
+    root) and the proxy's X-Forwarded-Host."""
+    return bool(_forwarded(request, "x-forwarded-host")) and (bool(request.scope.get(basepath.SCOPE_KEY)) or not basepath.BASE)
 
 
 def portal_home(request):
-    """The portal's address for this browser: PORTAL_URL, else this host on port 8700 with this scheme."""
+    """The portal's address for this browser: PORTAL_URL, else this host on port 8700 with this scheme.
+    A relative PORTAL_URL ("/": the portal at the gateway's root) is used only for requests that came through the
+    gateway; on the console's own port that path would lead back to the console itself (a redirect loop), so ""."""
     u = portalsso.portal_url()
+    if u.startswith("/"):
+        return u if via_gateway(request) else ""
     if u:
         return u
+    if via_gateway(request):
+        return "/"                                      # one VM, one port: the portal is at the gateway's root
     host = request.url.hostname or ""
     if not host or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.:-" for ch in host):
         return ""
@@ -230,7 +251,7 @@ def portal_home(request):
 def portal_entry(request):
     """Where a browser without a session is sent: the portal's page, opened on this console's tile."""
     home = portal_home(request)
-    return f"{home}/?app=edr" if home else ""
+    return f"{home.rstrip('/')}/?app=edr" if home else ""
 
 
 def _basic_configured():
@@ -274,8 +295,26 @@ def _same_origin(request):
         return False
     # behind a reverse proxy that rewrites Host, X-Forwarded-Host carries the browser's host (a cross-site page cannot set
     # it: a non-simple header needs a CORS preflight, which this console never grants)
-    hosts = {(request.headers.get(h) or "").split(",")[0].strip().lower() for h in ("host", "x-forwarded-host")}
-    return bool(o.netloc) and o.netloc.lower() in hosts - {""}
+    # (the Security Center gateway sets X-Forwarded-Host too, and passes the browser's Host through)
+    def norm(netloc):
+        n = netloc.lower()
+        default = {"http": ":80", "https": ":443"}.get((o.scheme or "").lower())
+        return n[: -len(default)] if default and n.endswith(default) else n
+    hosts = {norm((request.headers.get(h) or "").split(",")[0].strip()) for h in ("host", "x-forwarded-host")}
+    return bool(o.netloc) and norm(o.netloc) in hosts - {""}
+
+
+def session_tokens(request):
+    """Every edr_session value the browser sent. Cookies ignore the port, so a browser may hold an older cookie with
+    Path=/ (set before the /edr prefix) beside the current one; request.cookies would keep only one of them."""
+    out = []
+    for part in (request.headers.get("cookie") or "").split(";"):
+        name, sep, value = part.strip().partition("=")
+        if sep and name.strip() == SESSION_COOKIE:
+            value = value.strip().strip('"')
+            if value and value not in out:
+                out.append(value)
+    return out[:4]
 
 
 def _json(status, detail, **extra):
@@ -290,9 +329,11 @@ def identify(request):
                 return None, _basic_challenge()
             return {"username": config.APP_USERNAME, "name": config.APP_USERNAME, "role": "admin", "source": "basic"}, None
         return {"username": None, "name": None, "role": "admin", "source": "open"}, None
-    user = session_user(request.cookies.get(SESSION_COOKIE, ""))
-    if user:
-        return user, None
+    user = None
+    for token in session_tokens(request):
+        user = session_user(token)
+        if user:
+            return user, None
     basic = _basic_state(request)
     if basic is True:
         return {"username": config.APP_USERNAME, "name": config.APP_USERNAME, "role": "admin", "source": "basic"}, None
@@ -359,7 +400,8 @@ h1{{font-size:17px;margin:0 0 8px}}p{{margin:0 0 14px;color:#3f4b5a}}a{{color:#1
 
 
 def _set_cookie(resp, request, token):
-    resp.set_cookie(SESSION_COOKIE, token, max_age=int(SESSION_HOURS * 3600), path="/", httponly=True,
+    # Path = the console's prefix (/edr): behind the gateway the portal, EASM and VulnManagement share this origin
+    resp.set_cookie(SESSION_COOKIE, token, max_age=int(SESSION_HOURS * 3600), path=basepath.cookie_path(), httponly=True,
                     samesite="lax", secure=_is_https(request))
 
 
@@ -399,7 +441,8 @@ def portal_signin(request: Request, ticket: str = ""):
         c.commit()
     finally:
         c.close()
-    end_session(request.cookies.get(SESSION_COOKIE, ""))   # whoever this browser was signed in as before
+    for old_token in session_tokens(request):              # whoever this browser was signed in as before
+        end_session(old_token)
     token = create_session(sub, request)
     detail = {"sub": sub, "role": role}
     if old and old["role"] != role:
@@ -407,7 +450,9 @@ def portal_signin(request: Request, ticket: str = ""):
     if old and old["disabled"]:
         detail["enabled_again"] = True
     log(username, "portal sign-in", request, 302, **detail)
-    resp = RedirectResponse("/", status_code=302, headers={"Cache-Control": "no-store"})
+    resp = RedirectResponse(basepath.url("/"), status_code=302, headers={"Cache-Control": "no-store"})
+    if basepath.cookie_path() != "/":    # drop a cookie from before the prefix (Path=/), or it would shadow the new one
+        resp.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="lax", secure=_is_https(request))
     _set_cookie(resp, request, token)
     return resp
 
@@ -451,10 +496,12 @@ def me(request: Request):
 @router.post("/api/auth/logout")
 def logout(request: Request):
     user = getattr(request.state, "user", None) or {}
-    end_session(request.cookies.get(SESSION_COOKIE, ""))
+    for token in session_tokens(request):
+        end_session(token)
     if user.get("source") == "portal":
         log(user.get("username"), "logout", request, 200, sub=user.get("sub"))
     resp = JSONResponse({"ok": True, "portal": portal_entry(request) if portalsso.enabled() else ""},
                         headers={"Cache-Control": "no-store"})
-    resp.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="lax", secure=_is_https(request))
+    for path in dict.fromkeys((basepath.cookie_path(), "/")):   # "/" too: a cookie set before the prefix existed
+        resp.delete_cookie(SESSION_COOKIE, path=path, httponly=True, samesite="lax", secure=_is_https(request))
     return resp

@@ -56,7 +56,7 @@
     if (f.startsWith("ph:")) { const [, g, c] = f.split(":"); return ph(g, "shrink-0").replace("<i ", `<i style="font-size:${px + 2}px;color:${c}" `); }
     // near-black marks need a light plate on the dark theme
     const plate = /(amazonwebservices|django|express|flask|angular|apachekafka|confluence|mikrotik|netgear|owncloud|squarespace|vercel)\.svg$|^github/.test(f) ? "dark:bg-white dark:rounded-sm dark:p-px" : "";
-    return `<img src="/static/logos/${f}" alt="" class="${plate} shrink-0 object-contain inline-block" style="width:${px}px;height:${px}px">`;
+    return `<img src="${easmUrl("/static/logos/" + f)}" alt="" class="${plate} shrink-0 object-contain inline-block" style="width:${px}px;height:${px}px">`;
   };
   /* a CA signs with short-named intermediates (R11, WR2); say whose they are */
   const caName = (i) => { const n = String(i || ""); return /^(R|E|YE|YR)\d{1,2}$/.test(n) ? `Let's Encrypt ${n}` : /^W[RE]\d$|^GTS /.test(n) ? `Google Trust Services ${n}` : n; };

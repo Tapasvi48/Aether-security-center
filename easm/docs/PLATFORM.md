@@ -33,7 +33,8 @@ open http://127.0.0.1:8770
 | `EASM_SESSION_HOURS` / `EASM_SESSION_IDLE_MINUTES` | Session lifetime (8 h) and idle timeout (60 min). |
 | `EASM_LOGIN_MAX_FAILS` / `EASM_LOGIN_MAX_FAILS_PER_IP` / `EASM_LOGIN_WINDOW_SECONDS` | Password sign-in rate limits: 5 per user name, 20 per address, in a 15-minute window. |
 | `EASM_COOKIE_SECURE` | `auto` (default) sets `Secure` on the session cookie when the request arrived over HTTPS; `1`/`0` force it. |
-| `EASM_TRUST_PROXY` | `1` reads `X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Host` — set only when a reverse proxy that overwrites them is in front, or a client can spoof its own address into the audit log. |
+| `EASM_TRUST_PROXY` | `1` reads `X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Host` — set only when a reverse proxy that overwrites them is in front, or a client can spoof its own address into the audit log. A comma-separated list of addresses / CIDR ranges (e.g. `172.16.0.0/12,10.0.0.0/8` for the one-port gateway on the Docker network) trusts them only from those peers. |
+| `EASM_BASE_PATH` | Path prefix the console is served under (default `/easm`; empty or `/` = the root). `/easm/...` and the plain paths both work; `/` redirects to `/easm/`; the UI builds every URL from it; session cookies get `Path=/easm` when signed in under it. See `easm/basepath.py`. |
 | `EASM_PUBLIC_URL` | The address users actually open (e.g. `https://easm.example.com`). It decides the single sign-on redirect URI the identity provider must accept. |
 | `EASM_AUDIT_KEEP_DAYS` | How long audit rows are kept (see [sso-entra.md](sso-entra.md) for what gets recorded). |
 | `TZ` | Timezone for timestamps. |

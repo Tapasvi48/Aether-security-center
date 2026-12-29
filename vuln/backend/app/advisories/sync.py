@@ -114,6 +114,10 @@ def run_source(db: Session, source: str, *, session_factory: Callable[[], Sessio
     if net_guard.offline() and _needs_network(source):
         return {"source": source, "status": "skipped", "reason": "offline"}
     cfg = adv_config.source_config(db, source)
+    if _needs_network(source) and not (cfg.get("enabled") and adv_config.master_enabled(db)):
+        # Switched off (Advisory sources / Feeds & external connections): no outbound call; the
+        # advisories already stored stay as they are.
+        return {"source": source, "status": "skipped", "reason": "switched_off"}
     previous = feed_status.get(db, module.FEED_ID)
     state = dict((previous.details or {}).get("state") or {}) if previous is not None else {}
     totals = store.UpsertResult()

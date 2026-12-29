@@ -66,6 +66,7 @@ import { SelectFilterDef, useTableFilters } from "../components/tables/useTableF
 import { badgeInk, COLOR } from "../theme/stitch";
 import { VulnerabilityExplorer } from "../components/uvm/VulnerabilityExplorer";
 import { LobContactsTab } from "../components/lob/LobContactsTab";
+import { APP_BASE } from "../basePath";
 
 // Pipeline states are tonal, not hued: in-flight is the mid neutral, done is the darkest
 // ink, and only a genuine failure is allowed to be red.
@@ -1105,7 +1106,7 @@ function StatBadge({
 
 // Report links are plain <a href> (browser download), not axios, so they need the
 // same base the API client uses.
-const API_BASE = (["same-origin", "/"].includes(import.meta.env.VITE_API_BASE_URL ?? "") ? "" : import.meta.env.VITE_API_BASE_URL || "http://localhost:8000");
+const API_BASE = (["same-origin", "/"].includes(import.meta.env.VITE_API_BASE_URL ?? "") ? APP_BASE : import.meta.env.VITE_API_BASE_URL || "http://localhost:8000");
 
 export function LobWorkspacePage() {
   const { lobId = "" } = useParams();

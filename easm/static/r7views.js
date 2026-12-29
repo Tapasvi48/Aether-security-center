@@ -1437,7 +1437,7 @@
   const r7logo = (c, size = 44) => {
     const f = R7_LOGO[c.id];
     const box = `size-[${size}px] rounded-xl grid place-items-center shrink-0 overflow-hidden`;
-    if (f) return `<span class="${box} bg-[#f6f7f9] border border-[#e4e6eb]"><img src="/static/logos/${f}" alt="${esc(c.p || c.n)} logo" loading="lazy" class="size-[${Math.round(size * 0.62)}px] object-contain"/></span>`;
+    if (f) return `<span class="${box} bg-[#f6f7f9] border border-[#e4e6eb]"><img src="${easmUrl("/static/logos/" + f)}" alt="${esc(c.p || c.n)} logo" loading="lazy" class="size-[${Math.round(size * 0.62)}px] object-contain"/></span>`;
     if (/^Aether$/.test(c.p || "") && typeof AETHER_LOGO === "function") return `<span class="${box}">${AETHER_LOGO(size)}</span>`;
     const h = [...c.n].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
     const [bg, fg] = R7_LOGO_TINT[h % R7_LOGO_TINT.length].split(":");

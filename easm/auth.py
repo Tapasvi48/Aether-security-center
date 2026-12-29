@@ -46,7 +46,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import db, mirror, portalsso
+from . import basepath, db, mirror, portalsso
 
 ROLES = ("viewer", "admin")
 RANK = {r: i for i, r in enumerate(ROLES)}
@@ -241,12 +241,66 @@ def reset_rate_limits():
 
 
 # ------------------------------------------------------------------ request helpers
+def trusted_proxy(request):
+    """Whether this request's X-Forwarded-* headers may be believed. EASM_TRUST_PROXY=1 trusts any peer (a proxy on the
+    same host, the old setting); a comma-separated list of addresses or CIDR ranges (the one-port gateway on the private
+    Docker network, e.g. 172.16.0.0/12,10.0.0.0/8) trusts only those peers; anything else (the default 0) trusts none."""
+    raw = os.environ.get("EASM_TRUST_PROXY", "").strip()
+    if raw.lower() in ("1", "true", "yes", "on"):
+        return True
+    if not raw or raw.lower() in ("0", "false", "no", "off"):
+        return False
+    import ipaddress
+    try:
+        peer = ipaddress.ip_address((request.client.host if request.client else "").split("%")[0])
+    except ValueError:
+        return False
+    for part in raw.split(","):
+        try:
+            if part.strip() and peer in ipaddress.ip_network(part.strip(), strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def forwarded(request, name):
+    """The first value of an X-Forwarded-<name> header from a trusted proxy, else ""."""
+    if not trusted_proxy(request):
+        return ""
+    return request.headers.get("x-forwarded-" + name, "").split(",")[0].strip()
+
+
 def client_ip(request):
-    if os.environ.get("EASM_TRUST_PROXY") == "1":
-        fwd = request.headers.get("x-forwarded-for", "")
-        if fwd:
-            return fwd.split(",")[0].strip()[:64]
+    fwd = forwarded(request, "for")
+    if fwd:
+        return fwd[:64]
     return (request.client.host if request.client else "")[:64]
+
+
+def request_scheme(request):
+    proto = forwarded(request, "proto").lower()
+    return "https" if (proto or request.url.scheme) == "https" else "http"
+
+
+def public_base(request):
+    """This console's address as the browser sees it: EASM_PUBLIC_URL, else scheme and host of this request (from a
+    trusted proxy's X-Forwarded-*). A request that came in under EASM_BASE_PATH (the gateway, the UI) gets the prefix
+    (http://vm:8080/easm), one straight to the console's port without it does not (http://vm:8770), so a redirect or
+    callback returns the browser to where its cookies are."""
+    scope = getattr(request, "scope", None)
+    prefix = basepath.base_path() if isinstance(scope, dict) and scope.get("easm_base_path") else ""
+    pub = os.environ.get("EASM_PUBLIC_URL", "").strip()
+    if pub:
+        return basepath.under_prefix(pub, prefix)
+    host = forwarded(request, "host")
+    if host and re.match(r"^[A-Za-z0-9.:\[\]-]+$", host):
+        return f"{request_scheme(request)}://{host}{prefix}"
+    base = str(request.base_url).rstrip("/")
+    proto = forwarded(request, "proto").lower()
+    if proto in ("http", "https"):
+        base = re.sub(r"^https?(?=://)", proto, base)
+    return base + prefix
 
 
 def _cookie_secure(request):
@@ -255,19 +309,21 @@ def _cookie_secure(request):
         return True
     if mode in ("0", "false", "no"):
         return False
-    proto = request.headers.get("x-forwarded-proto", "") if os.environ.get("EASM_TRUST_PROXY") == "1" else ""
-    return request.url.scheme == "https" or proto == "https"
+    return request_scheme(request) == "https"
 
 
 def _origin_ok(request):
-    """A browser-sent Origin (or Referer) must name this host. Absent headers are allowed (curl, the TestClient)."""
+    """A browser-sent Origin (or Referer) must name this host (the gateway's host when the request came through a
+    trusted proxy). Absent headers are allowed (curl, the TestClient)."""
     src = request.headers.get("origin") or request.headers.get("referer")
     if not src or src == "null":
         return src != "null"
-    host = request.headers.get("host", "")
-    if os.environ.get("EASM_TRUST_PROXY") == "1":
-        host = request.headers.get("x-forwarded-host", host)
-    return urlsplit(src).netloc.lower() == host.lower()
+    netloc = urlsplit(src).netloc.lower()
+    hosts = {request.headers.get("host", "").lower()}
+    if trusted_proxy(request):
+        hosts.add(forwarded(request, "host").lower())
+    hosts.discard("")
+    return netloc in hosts
 
 
 def api_token():
@@ -569,16 +625,26 @@ async def middleware(request, call_next):
 router = APIRouter()
 
 
+def cookie_path(request):
+    """The session cookies' Path: the prefix when the request came in under it (the gateway: other apps on the same
+    origin never see them), "/" when it came straight to the console's port without it."""
+    return basepath.cookie_path() if request.scope.get("easm_base_path") else "/"
+
+
 def set_session_cookies(resp, request, token, csrf):
     age = int(session_seconds())
     secure = _cookie_secure(request)
-    resp.set_cookie(SESSION_COOKIE, token, max_age=age, httponly=True, samesite="strict", secure=secure, path="/")
-    resp.set_cookie(CSRF_COOKIE, csrf, max_age=age, httponly=False, samesite="strict", secure=secure, path="/")
+    path = cookie_path(request)
+    if path != "/":   # a cookie left at "/" by an earlier sign-in on the console's own port would shadow the new one
+        _clear_cookies(resp, paths=("/",))
+    resp.set_cookie(SESSION_COOKIE, token, max_age=age, httponly=True, samesite="strict", secure=secure, path=path)
+    resp.set_cookie(CSRF_COOKIE, csrf, max_age=age, httponly=False, samesite="strict", secure=secure, path=path)
 
 
-def _clear_cookies(resp):
-    resp.delete_cookie(SESSION_COOKIE, path="/", samesite="strict", httponly=True)
-    resp.delete_cookie(CSRF_COOKIE, path="/", samesite="strict")
+def _clear_cookies(resp, paths=None):
+    for path in (paths or dict.fromkeys(("/", basepath.cookie_path()))):
+        resp.delete_cookie(SESSION_COOKIE, path=path, samesite="strict", httponly=True)
+        resp.delete_cookie(CSRF_COOKIE, path=path, samesite="strict")
 
 
 @router.get("/api/easm/health")
@@ -817,12 +883,12 @@ class _PortalRefused(Exception):
 
 
 def _portal_home(request):
-    """Where the error page sends people back to: PORTAL_URL, else this host on the portal's port with this scheme."""
-    u = portalsso.portal_url()
+    """Where the error page sends people back to: PORTAL_URL (a relative one, "/" on the one-port gateway, as
+    "/?app=easm"), else this host on the portal's port with this scheme."""
+    u = portalsso.portal_link()
     if u:
         return u
-    proto = request.headers.get("x-forwarded-proto", "") if os.environ.get("EASM_TRUST_PROXY") == "1" else ""
-    scheme = "https" if (proto or request.url.scheme) == "https" else "http"
+    scheme = request_scheme(request)
     host = request.url.hostname or ""
     if not re.match(r"^[A-Za-z0-9.:-]+$", host):
         return "/"
@@ -935,7 +1001,7 @@ def portal_signin(request: Request, ticket: str = ""):
     token, csrf = create_session(u["id"], ip, request.headers.get("user-agent", ""), via="portal")
     audit(u["username"], "portal sign-in", role=u["role"], via="portal", ip=ip, method="GET", target=u["username"],
           status=302, detail=detail)
-    resp = RedirectResponse("/", status_code=302, headers={"Cache-Control": "no-store"})
+    resp = RedirectResponse(basepath.url("/"), status_code=302, headers={"Cache-Control": "no-store"})
     set_session_cookies(resp, request, token, csrf)
     return resp
 

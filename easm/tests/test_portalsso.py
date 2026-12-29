@@ -17,7 +17,7 @@ import time
 import unittest
 from unittest import mock
 
-from easm import auth, db, mirror, portalsso
+from easm import auth, basepath, db, mirror, portalsso
 from . import test_auth
 from .test_auth import ApiAuthBase, PW
 
@@ -65,7 +65,7 @@ class PortalBase(ApiAuthBase):
     def signed_in(self, ticket):
         c, r = self.redeem(ticket)
         self.assertEqual(r.status_code, 302, r.text)
-        self.assertEqual(r.headers["location"], "/")
+        self.assertEqual(r.headers["location"], basepath.url("/"))
         c.headers["X-CSRF-Token"] = c.cookies.get(auth.CSRF_COOKIE)
         return c
 

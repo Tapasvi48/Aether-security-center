@@ -4,6 +4,7 @@ import { Download, ListChecks, Play } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { fmtDt, fmtN } from "@/lib/format";
+import { withBase } from "@/lib/base";
 import { Badge, Button, Card, CardHeader, Chip, PageHeader, type Tone } from "@/components/ui";
 import { SimpleTable } from "@/components/data-table";
 import { EmptyState, HostLink, Mono, SevCounts, When } from "@/components/badges";
@@ -23,7 +24,7 @@ export default function Lookup() {
   };
   const exportXlsx = async () => {
     try {
-      const r = await fetch("/api/lookup/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+      const r = await fetch(withBase("/api/lookup/export"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
       if (!r.ok) {
         // an error answer (JSON {detail}) must not be saved as bulk_lookup.xlsx
         const j = await r.json().catch(() => null);

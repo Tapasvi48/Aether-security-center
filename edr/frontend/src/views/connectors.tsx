@@ -7,6 +7,7 @@ import { ArrowUpRight, Check, RefreshCw, Save } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { fmtRel } from "@/lib/format";
+import { withBase } from "@/lib/base";
 import { Badge, Button, Callout, Checkbox, Chip, Field, Input, Loading, Modal, PageHeader, Select } from "@/components/ui";
 
 /** One Connectors page for every integration: configure CrowdStrike, Splunk, ServiceNow, Tenable and the rest
@@ -198,7 +199,7 @@ function ConnectorCard({ c, st, onConfigure }: { c: Connector; st: { tone: any; 
       <div className="flex items-start gap-3">
         <span className="grid size-11 shrink-0 place-items-center rounded-xl ring-1 ring-inset ring-border" style={{ backgroundColor: c.color + "1a" }}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={c.logo} alt={`${c.vendor} logo`} className="size-7 object-contain" />
+          <img src={withBase(c.logo)} alt={`${c.vendor} logo`} className="size-7 object-contain" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="text-[15px] font-semibold leading-tight" title={`${c.vendor} ${c.name}`.trim()}>{c.vendor}{c.name && <span className="text-fg-2"> {c.name}</span>}</div>
@@ -242,7 +243,7 @@ function ConfigModal({ c, onClose }: { c: Connector; onClose: () => void }) {
   };
   return (
     <Modal open onOpenChange={(o) => !o && onClose()} wide
-      title={<span className="flex items-center gap-2">{/* eslint-disable-next-line @next/next/no-img-element */}<img src={c.logo} alt="" className="size-5" />{c.vendor}{c.name ? " " + c.name : ""}</span>}>
+      title={<span className="flex items-center gap-2">{/* eslint-disable-next-line @next/next/no-img-element */}<img src={withBase(c.logo)} alt="" className="size-5" />{c.vendor}{c.name ? " " + c.name : ""}</span>}>
       <p className="text-[12.5px] text-fg-2">{c.blurb}</p>
       <div className="mt-1 flex gap-1.5">{c.methods.map((m) => <span key={m} className={cn("rounded px-1.5 py-0.5 text-[10.5px] font-semibold uppercase", METHOD_TONE[m])}>{m}</span>)}</div>
       {!vals ? <div className="py-6"><Loading /></div> : (
@@ -286,7 +287,7 @@ function SeceonModal({ onClose }: { onClose: () => void }) {
     catch (e: any) { toast.error(e.message); }
   };
   return (
-    <Modal open onOpenChange={(o) => !o && onClose()} wide title={<span className="flex items-center gap-2">{/* eslint-disable-next-line @next/next/no-img-element */}<img src="/logos/seceon.svg" alt="" className="size-5" />Seceon aiXDR / OTM</span>}>
+    <Modal open onOpenChange={(o) => !o && onClose()} wide title={<span className="flex items-center gap-2">{/* eslint-disable-next-line @next/next/no-img-element */}<img src={withBase("/logos/seceon.svg")} alt="" className="size-5" />Seceon aiXDR / OTM</span>}>
       <p className="text-[12.5px] text-fg-2">Pull alerts, incidents and NEDR data over Seceon's REST API, and / or let Seceon push alerts to the webhook below. Both are kept once per alert.</p>
       {!cfg ? <div className="py-6"><Loading /></div> : (
         <div className="my-4 grid gap-3">

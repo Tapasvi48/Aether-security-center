@@ -527,7 +527,9 @@ def test(db: Session, source_id: str | None = None, *, timeout: float = DEFAULT_
     wanted = [s for s in sources(db) if source_id in (None, "", s.id)]
 
     def run(s: Source) -> dict:
-        result = {"id": s.id, "name": s.name, **probe(s.test_url, timeout=timeout, public=s.public)}
+        # An admin's connectivity test reaches a feed even while its switch is off (nothing is stored).
+        with net_guard.feed_test_bypass():
+            result = {"id": s.id, "name": s.name, **probe(s.test_url, timeout=timeout, public=s.public)}
         with _last_lock:
             _last[s.id] = result
         return result

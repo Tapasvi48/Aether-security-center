@@ -14,7 +14,7 @@ import unittest
 from datetime import timedelta
 from unittest import mock
 
-from easm import db, notify, reports, scanner, seedimport, server, workflow
+from easm import basepath, db, notify, reports, scanner, seedimport, server, workflow
 
 _TMP = None
 _ORIG_DB = None
@@ -665,7 +665,7 @@ class PageTests(Base):
         for path in ("/reports/digest", "/reports/executive", "/reports/export/", "/reports/certificates", "/workflow/sla",
                      "/workflow/findings", "/seeds/import", "/seeds/budget"):
             self.assertIn(path, page)
-        self.assertIn('<script src="/static/reports.js"></script>', self.ok(self.client.get("/")).text)
+        self.assertIn(f'<script src="{basepath.url("/static/reports.js")}"></script>', self.ok(self.client.get("/")).text)
         self.assertIn('["reports", "Reports & SLA"', self.ok(self.client.get("/static/app.js")).text)
 
 

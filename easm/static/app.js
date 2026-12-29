@@ -7,7 +7,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const fmt = (n) => (n ?? 0).toLocaleString();
 const api = async (path, opts) => {
   // auth.js adds the CSRF header to writes and sends the reader back to the sign-in page when the session ends
-  const r = await fetch("/api/easm" + path, { headers: { "Content-Type": "application/json", ...(typeof authHeaders === "function" ? authHeaders() : {}) }, ...opts, body: opts?.body ? JSON.stringify(opts.body) : undefined });
+  const r = await fetch(easmUrl("/api/easm" + path), { headers: { "Content-Type": "application/json", ...(typeof authHeaders === "function" ? authHeaders() : {}) }, ...opts, body: opts?.body ? JSON.stringify(opts.body) : undefined });
   if (r.status === 401 && typeof onAuthLost === "function") onAuthLost();
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
   return r.json();
@@ -27,7 +27,7 @@ const rel = (iso) => { if (!iso) return "—"; const s = (Date.now() - tsDate(is
 const dshort = (iso) => { if (!iso) return "—"; const d = tsDate(iso); return isNaN(d) ? "—" : d.toLocaleDateString(undefined, { day: "numeric", month: "short" }); };
 const dform = (iso) => { if (!iso) return "—"; const d = tsDate(iso); return isNaN(d) ? "—" : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }); };
 const jparse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
-const store = { get: (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+const store = { get: (k, d) => { try { const v = localStorage.getItem(EASM_LS + k); return v === null ? d : JSON.parse(v); } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(EASM_LS + k, JSON.stringify(v)); } catch {} } };
 
 /* Phosphor icon font (one icon family, one weight) */
 /* Phosphor's filled weight is a class before the icon name (ph-fill ph-star), never a -fill suffix, so a caller
@@ -95,7 +95,7 @@ const ENGINE_ICON = { masscan: "lightning", naabu: "radar", discovery: "magnifyi
 const engIcon = (t, size = "16px") => {
   const raw = String(t || "").toLowerCase(), k = engKey(raw), base = raw.split("-")[0];
   const logo = ENGINE_LOGO[k] || ENGINE_LOGO[base];
-  if (logo) return `<img src="/static/logos/${logo}" alt="" class="shrink-0 object-contain" style="width:${size};height:${size}"/>`;
+  if (logo) return `<img src="${easmUrl("/static/logos/" + logo)}" alt="" class="shrink-0 object-contain" style="width:${size};height:${size}"/>`;
   return ph(ENGINE_ICON[k] || ENGINE_ICON[base] || "plug", "shrink-0 text-muted").replace("<i ", `<i style="font-size:${size}" `);
 };
 const engTile = (t, withLabel) => { const [label] = engMeta(t);
@@ -183,7 +183,7 @@ function brandIcon(name, px = 14) {
   if (!hit) return "";
   const v = hit[1];
   if (v.startsWith("ph:")) { const [, icon, color] = v.split(":"); return `<i class="ph ph-${icon} shrink-0" style="font-size:${px + 1}px;color:${color}" aria-hidden="true"></i>`; }
-  return `<img src="/static/logos/tech/${v}.svg" alt="" aria-hidden="true" class="shrink-0 inline-block" style="width:${px}px;height:${px}px" loading="lazy">`;
+  return `<img src="${easmUrl(`/static/logos/tech/${v}.svg`)}" alt="" aria-hidden="true" class="shrink-0 inline-block" style="width:${px}px;height:${px}px" loading="lazy">`;
 }
 /* the kind of service on a port, as a Phosphor glyph (service name first, then the well-known port) */
 const SVC_GLYPH = [[/^(ssh|sftp)/, "terminal-window"], [/https|ssl|tls/, "lock-simple"], [/http|www|web/, "globe"], [/smtp|imap|pop3|submission|mail/, "envelope-simple"],
@@ -1084,7 +1084,7 @@ async function openHost(ip) {
             ${w.screenshot ? shotThumb(ip, w) : `<div class="w-40 h-28 shrink-0 rounded-xl border border-border bg-surface2 grid place-items-center text-muted">${ph("image", "text-[22px]")}</div>`}
             <div class="min-w-0 flex-1"><div class="flex items-center flex-wrap gap-2 text-[14px]"><a href="${esc(w.scheme)}://${esc(urlHost(ip))}:${w.port}" target="_blank" rel="noopener" class="font-mono hover:text-accent">${esc(w.scheme)}://${esc(urlHost(ip))}:${w.port}</a>
               <span class="${w.status < 400 ? "text-good" : "text-warn"} tnum">${w.status || ""}</span><span class="text-muted truncate">${esc(w.title || "")}</span></div>
-              <div class="flex items-center flex-wrap gap-1.5 mt-2">${w.login_form ? `<span class="inline-flex items-center gap-1 rounded-full border border-warn/30 bg-warn/5 px-2 py-0.5 text-[11px] text-warn">${ph("lock-key", "text-[12px]")}Login form</span>` : ""}${w.favicon_hash != null ? `<span class="inline-flex items-center rounded-full border border-border px-2 py-0.5 text-[11px] font-mono text-fg2" title="Favicon hash (Shodan-compatible)">favicon ${esc(String(w.favicon_hash))}</span>` : ""}${w.snapshot_path ? `<a href="/api/easm/web/snapshot?ip=${encodeURIComponent(ip)}&port=${w.port}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-accent hover:underline">${ph("file-code", "text-[12px]")}View HTML snapshot</a>` : ""}${w.tls_grade ? gradePill(w.tls_grade) : ""}${w.waf ? chip(w.waf, "text-info") : ""}${w.cdn && w.cdn !== w.waf ? chip(w.cdn) : ""}${(jparse(w.tech, []) || []).map((x) => techChip(x)).join("")}</div>
+              <div class="flex items-center flex-wrap gap-1.5 mt-2">${w.login_form ? `<span class="inline-flex items-center gap-1 rounded-full border border-warn/30 bg-warn/5 px-2 py-0.5 text-[11px] text-warn">${ph("lock-key", "text-[12px]")}Login form</span>` : ""}${w.favicon_hash != null ? `<span class="inline-flex items-center rounded-full border border-border px-2 py-0.5 text-[11px] font-mono text-fg2" title="Favicon hash (Shodan-compatible)">favicon ${esc(String(w.favicon_hash))}</span>` : ""}${w.snapshot_path ? `<a href="${easmUrl("/api/easm/web/snapshot")}?ip=${encodeURIComponent(ip)}&port=${w.port}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-accent hover:underline">${ph("file-code", "text-[12px]")}View HTML snapshot</a>` : ""}${w.tls_grade ? gradePill(w.tls_grade) : ""}${w.waf ? chip(w.waf, "text-info") : ""}${w.cdn && w.cdn !== w.waf ? chip(w.cdn) : ""}${(jparse(w.tech, []) || []).map((x) => techChip(x)).join("")}</div>
               <div class="flex flex-wrap items-center gap-1.5 mt-2 text-[11.5px] text-muted">${srcCell(w, "max-w-[320px]")}</div>
               ${w.server ? `<div class="text-[12px] text-muted mt-2">${ph("server", "text-[13px] mr-1")} ${esc(w.server)}</div>` : ""}
               <div class="mt-2 text-[11.5px]">${mh.length ? `<span class="text-warn inline-flex items-start gap-1">${ph("warning", "text-[13px] mt-px")}Missing headers: ${esc(mh.join(", "))}</span>` : `<span class="text-good inline-flex items-center gap-1">${ph("check-circle", "text-[13px]")}Security headers present</span>`}</div>
@@ -1198,7 +1198,7 @@ function certHtml(t) {
 }
 function shotThumb(ip, w, big) {
   if (!w.screenshot) return "";
-  const u = "/shots/" + encodeURIComponent(w.screenshot);
+  const u = easmUrl("/shots/" + encodeURIComponent(w.screenshot));
   return `<a href="${u}" target="_blank" rel="noopener" class="block rounded-lg overflow-hidden border border-border bg-black/30 ${big ? "" : "w-28 shrink-0"}" title="Open full screenshot"><img src="${u}" alt="Screenshot of ${esc(w.scheme)}://${esc(urlHost(ip))}:${w.port}" loading="lazy" class="w-full ${big ? "max-h-[260px]" : "h-20"} object-cover object-top"/></a>`;
 }
 
@@ -2092,13 +2092,13 @@ function openShotViewer(items, index, tab) {
     body.style.alignItems = cur === "shot" ? "center" : "flex-start";
     if (cur === "shot") {
       body.innerHTML = it.file
-        ? `<img src="/shots/${encodeURIComponent(it.file)}" alt="Screenshot of ${esc(it.url)}" style="max-width:100%;max-height:calc(100vh - 210px);object-fit:contain;border-radius:8px;background:#fff;box-shadow:0 20px 50px rgba(0,0,0,.5)"/>`
+        ? `<img src="${easmUrl("/shots/" + encodeURIComponent(it.file))}" alt="Screenshot of ${esc(it.url)}" style="max-width:100%;max-height:calc(100vh - 210px);object-fit:contain;border-radius:8px;background:#fff;box-shadow:0 20px 50px rgba(0,0,0,.5)"/>`
         : `<div style="color:rgba(255,255,255,.7);font-size:13px;padding:24px">No screenshot was taken for this page.</div>`;
     } else if (cur === "html") {
       body.innerHTML = `<div style="color:rgba(255,255,255,.6);font-size:12.5px">Loading the HTML this page served…</div>`;
       if (!it.htmlUrl) { body.innerHTML = `<div style="color:rgba(255,255,255,.7);font-size:13px;padding:24px">No HTML was saved for this page.</div>`; return; }
       try {
-        const r = await fetch(`/api/easm/page-html?url=${encodeURIComponent(it.htmlUrl || it.url)}`);
+        const r = await fetch(easmUrl("/api/easm/page-html") + `?url=${encodeURIComponent(it.htmlUrl || it.url)}`);
         if (cur !== "html" || items[i] !== it) return;
         if (!r.ok) { const d = await r.json().catch(() => ({})); body.innerHTML = `<div style="color:rgba(255,255,255,.7);font-size:13px;padding:24px">${esc(d.detail || "No HTML saved for this page yet.")}</div>`; return; }
         body.innerHTML = `<pre style="width:100%;margin:0;white-space:pre-wrap;word-break:break-all;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:1.55;color:rgba(255,255,255,.92);background:rgba(0,0,0,.3);border-radius:8px;padding:16px"></pre>`;
@@ -2484,9 +2484,9 @@ if (!window.__colResize) {
   // old cache died with it. Re-applying the saved widths after every repaint keeps the layout from jumping.
   const cwKey = (table) => table.dataset.colkey || [...table.querySelectorAll("thead th")].map((x) => (x.textContent || "").replace(/\s+/g, " ").trim()).join("|");
   const cwStore = window.__cwStore = window.__cwStore || (() => {
-    try { const v = JSON.parse(localStorage.getItem("easm.colWidths") || "{}"); return v && typeof v === "object" ? v : {}; } catch (_e) { return {}; }
+    try { const v = JSON.parse(localStorage.getItem(EASM_LS + "easm.colWidths") || "{}"); return v && typeof v === "object" ? v : {}; } catch (_e) { return {}; }
   })();
-  const cwSave = () => { try { localStorage.setItem("easm.colWidths", JSON.stringify(cwStore)); } catch (_e) { /* private mode / quota */ } };
+  const cwSave = () => { try { localStorage.setItem(EASM_LS + "easm.colWidths", JSON.stringify(cwStore)); } catch (_e) { /* private mode / quota */ } };
   const cwApply = (table) => {
     const widths = cwStore[cwKey(table)];
     if (!widths || !widths.length) return;
@@ -3323,7 +3323,7 @@ const VIEWS = {
     const keep = (p) => st.f === "all" || (st.f === "shot" && p.file) || (st.f === "html" && !p.file && p.html) || (st.f === "err" && p.error) || (st.f === "stale" && p.stale);
     const thumb = (p, idx) => {
       const ratio = "aspect-[16/10]";
-      if (p.file) return `<button data-shot="${idx}" data-tab="shot" class="block w-full ${ratio} overflow-hidden bg-surface2 border-b border-border" aria-label="Open screenshot of ${esc(p.url)}"><img src="/shots/${encodeURIComponent(p.file)}" alt="" loading="lazy" class="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"/></button>`;
+      if (p.file) return `<button data-shot="${idx}" data-tab="shot" class="block w-full ${ratio} overflow-hidden bg-surface2 border-b border-border" aria-label="Open screenshot of ${esc(p.url)}"><img src="${easmUrl("/shots/" + encodeURIComponent(p.file))}" alt="" loading="lazy" class="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"/></button>`;
       const [icon, line] = p.error ? ["warning-circle", `HTTP ${p.status} — the server returned an error page`] : p.html ? ["code", "HTML saved · no screenshot"] : ["image", "No screenshot"];
       return `<button data-shot="${idx}" data-tab="${p.html ? "html" : "shot"}" class="w-full ${ratio} grid place-items-center bg-surface2/70 border-b border-border text-muted" aria-label="Open ${esc(p.url)}"><span class="flex flex-col items-center gap-1.5 px-4 text-center text-[11.5px]">${ph(icon, "text-[22px]")}${line}</span></button>`;
     };
@@ -4411,7 +4411,7 @@ const VIEWS = {
           <p class="text-[11.5px] text-muted mt-3 leading-snug">Turn engines, passive data sources and alert channels on or off here, and enter the credentials they read.</p>
           <a href="#connectors" class="btn btn-ghost h-8 px-3 text-[12px] inline-flex items-center gap-1.5 mt-3">Open Connectors ${ph('arrow-right', 'text-[13px]')}</a></div>
         <div class="rounded-xl border border-border/70 px-4 py-4"><div class="flex items-center gap-2.5"><span class="size-8 rounded-lg grid place-items-center bg-[#eef3fb] text-[#2f6bed] shrink-0">${ph('download-simple', 'text-[15px]')}</span><div class="min-w-0"><div class="text-[13.5px] font-medium">Export the surface</div><div class="text-[11.5px] text-muted">Vulnerabilities, hosts, ports and web findings</div></div></div>
-          <div class="flex flex-wrap gap-2 mt-3">${['vulns', 'hosts', 'ports', 'web'].flatMap((k) => [['csv', 'CSV'], ['json', 'JSON']].map(([fmtk, l]) => `<a href="/api/easm/export/${k}?fmt=${fmtk}" class="btn btn-ghost h-8 px-2.5 text-[11.5px] inline-flex items-center gap-1">${k} · ${l}</a>`)).join('')}</div></div></div>`;
+          <div class="flex flex-wrap gap-2 mt-3">${['vulns', 'hosts', 'ports', 'web'].flatMap((k) => [['csv', 'CSV'], ['json', 'JSON']].map(([fmtk, l]) => `<a href="${easmUrl(`/api/easm/export/${k}`)}?fmt=${fmtk}" class="btn btn-ghost h-8 px-2.5 text-[11.5px] inline-flex items-center gap-1">${k} · ${l}</a>`)).join('')}</div></div></div>`;
 
     const danger = `<div class="rounded-xl border border-crit/25 bg-crit/[.03] px-4 py-4">
         <div class="flex flex-wrap items-start gap-4">
@@ -4564,7 +4564,7 @@ if (typeof authBoot === "function") authBoot(() => whenLoaded(bootPaint)); else 
 
 /* the running build, beside the product name: makes a stale image obvious */
 (function easmVersion() {
-  fetch("/api/easm/version", { credentials: "same-origin" }).then((r) => r.ok ? r.json() : null).then((d) => {
+  fetch(easmUrl("/api/easm/version"), { credentials: "same-origin" }).then((r) => r.ok ? r.json() : null).then((d) => {
     const el = document.getElementById("easm-ver");
     if (d && el) el.textContent = d.version;
     else if (d) setTimeout(() => { const e2 = document.getElementById("easm-ver"); if (e2) e2.textContent = d.version; }, 1500);

@@ -7,6 +7,7 @@ import { api, downloadExcel } from "@/lib/api";
 import { fmtN } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button, Card, Empty, Input } from "./ui";
+import { store } from "@/lib/base";
 
 export type Column<T = any> = {
   key: string;
@@ -82,14 +83,14 @@ export function DataTable<T extends Record<string, any>>(p: Props<T>) {
   React.useEffect(() => {
     if (!p.storageKey) return;
     try {
-      const s = localStorage.getItem("cols:" + p.storageKey);
+      const s = store.get("cols:" + p.storageKey);
       if (s) setHidden(new Set(JSON.parse(s)));
     } catch {}
   }, [p.storageKey]);
   const saveHidden = (h: Set<string>) => {
     setHidden(new Set(h));
     try {
-      if (p.storageKey) localStorage.setItem("cols:" + p.storageKey, JSON.stringify([...h]));
+      if (p.storageKey) store.set("cols:" + p.storageKey, JSON.stringify([...h]));
     } catch {}
   };
   // user-chosen column order (drag in the Columns menu), saved per table
@@ -97,14 +98,14 @@ export function DataTable<T extends Record<string, any>>(p: Props<T>) {
   React.useEffect(() => {
     if (!p.storageKey) return;
     try {
-      const s = localStorage.getItem("colorder:" + p.storageKey);
+      const s = store.get("colorder:" + p.storageKey);
       if (s) setOrder(JSON.parse(s));
     } catch {}
   }, [p.storageKey]);
   const saveOrder = (o: string[]) => {
     setOrder(o);
     try {
-      if (p.storageKey) localStorage.setItem("colorder:" + p.storageKey, JSON.stringify(o));
+      if (p.storageKey) store.set("colorder:" + p.storageKey, JSON.stringify(o));
     } catch {}
   };
   const ordered = React.useMemo(() => {

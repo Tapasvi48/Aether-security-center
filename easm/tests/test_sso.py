@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-from easm import auth, db, sso
+from easm import auth, basepath, db, sso
 from . import test_auth
 from .test_auth import ApiAuthBase, PW
 
@@ -186,7 +186,7 @@ class SsoBase(ApiAuthBase):
     def refused(self, r):
         """A refused sign-in is a redirect back to the sign-in page carrying the reason."""
         self.assertEqual(r.status_code, 302, r.text)
-        self.assertTrue(r.headers["location"].startswith("/?"), r.headers["location"])
+        self.assertTrue(r.headers["location"].startswith(basepath.url("/") + "?"), r.headers["location"])
         return urllib.parse.parse_qs(urllib.parse.urlsplit(r.headers["location"]).query).get("sso_error", [""])[0]
 
     def audit_rows(self):
@@ -274,8 +274,8 @@ class FlowTests(SsoBase):
     def test_an_open_redirect_attempt_is_clamped_to_the_site(self):
         c = self.client()
         self.start(c, next="https://evil.test/steal")
-        self.assertEqual(db.one("SELECT next FROM sso_state WHERE state=?", (self.q["state"],))["next"], "/")
-        self.assertEqual(self.callback(c).headers["location"], "/")
+        self.assertEqual(db.one("SELECT next FROM sso_state WHERE state=?", (self.q["state"],))["next"], basepath.url("/"))
+        self.assertEqual(self.callback(c).headers["location"], basepath.url("/"))
 
     def test_the_idp_refuses_a_verifier_that_does_not_match_the_challenge(self):
         self.start()

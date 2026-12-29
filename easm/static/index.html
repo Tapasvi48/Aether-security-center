@@ -14,8 +14,24 @@
   <link rel="stylesheet" href="/static/vendor/phosphor/bold/style.css">
   <link rel="stylesheet" href="/static/vendor/phosphor/fill/style.css">
   <script>
-    /* theme before first paint: saved choice (aether.theme = dark|light) or the OS setting; theme.js adds the toggle */
-    (function () { try { var t = localStorage.getItem("aether.theme"), d = t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    /* The console may live under a path prefix (EASM_BASE_PATH, "/easm" behind the one-port gateway): the server sets
+       window.EASM_BASE at the top of this page and every URL the scripts build goes through easmUrl(). Browser storage
+       is shared by every app on the gateway's origin, so this console's keys start with EASM_LS ("easm:"); keys saved
+       before that (aether.*, easm.*) are copied over once. */
+    window.EASM_BASE = window.EASM_BASE || "";
+    window.EASM_LS = "easm:";
+    window.easmUrl = function (p) {
+      p = String(p == null ? "/" : p); var b = window.EASM_BASE;
+      return b && p.charAt(0) === "/" && p.charAt(1) !== "/" && p !== b && p.indexOf(b + "/") !== 0 ? b + p : p;
+    };
+    (function () { var f = window.fetch, b = window.EASM_BASE; if (!f || !b) return;   /* safety net: any /api/ call */
+      window.fetch = function (u, o) { if (typeof u === "string" && /^\/(api|static|shots)\//.test(u)) u = b + u; return f.call(this, u, o); }; })();
+    (function () { try { if (localStorage.getItem("easm:migrated")) return; var ks = [], i, k;
+      for (i = 0; i < localStorage.length; i++) { k = localStorage.key(i); if (/^(aether|easm)\./.test(k)) ks.push(k); }
+      ks.forEach(function (k) { if (localStorage.getItem("easm:" + k) === null) localStorage.setItem("easm:" + k, localStorage.getItem(k)); });
+      localStorage.setItem("easm:migrated", "1"); } catch (e) {} })();
+    /* theme before first paint: saved choice (easm:aether.theme = dark|light) or the OS setting; theme.js adds the toggle */
+    (function () { try { var t = localStorage.getItem(EASM_LS + "aether.theme"), d = t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
       var r = document.documentElement; r.classList.toggle("dark", d); r.style.colorScheme = d ? "dark" : "light"; } catch (e) {} })();
   </script>
   <link rel="stylesheet" href="/static/theme-colors.css">

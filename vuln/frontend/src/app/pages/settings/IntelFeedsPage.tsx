@@ -19,6 +19,7 @@ import { inBackground } from "../../data/platform";
 import type { IntelFeedStatus, IntelRefreshJob, IntelStatus, NewCveStatus, SyncAllSource, SyncAllState } from "../../live/api";
 import { SettingsFrame, Section } from "./common";
 import { ConnectivitySection, CrowdStrikeCard, PrioritizationInputs } from "./IntelConnectivity";
+import { FeedSwitchesSection } from "./FeedSwitches";
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const HOUR = 3_600_000;
@@ -744,6 +745,7 @@ export function IntelFeedsPage() {
         </Callout>
       )}
 
+      {(status || loadError) && <FeedSwitchesSection admin={admin} onChanged={reload} />}
       {(status || loadError) && <SyncAllSection admin={admin} now={now} offline={!!status?.offline} onDone={reload} />}
 
       {status && job && (

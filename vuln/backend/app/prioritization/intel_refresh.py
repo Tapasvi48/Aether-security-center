@@ -146,8 +146,11 @@ def start_job(db: Session, trigger: str) -> dict:
 
 
 def _refresh_kev(db: Session, cves: set[str]) -> set[str]:
+    from app.prioritization import intel_feeds
     from app.prioritization.kev_client import FEED_ID, pending_rescore, refresh_kev_catalog
 
+    if not intel_feeds.is_on(db, FEED_ID):
+        return set()  # switched off: the stored catalog stays as it is
     started = _now()
     # Changes the scoring path's own KEV pull made since the last refresh: still to rescore.
     pending = pending_rescore(db)
@@ -205,8 +208,11 @@ def _refresh_epss_bulk(db: Session, cves: set[str]) -> set[str] | None:
 
 
 def _refresh_epss(db: Session, cves: set[str]) -> set[str]:
+    from app.prioritization import intel_feeds
     from app.prioritization.epss_client import FEED_ID, refresh_epss_scores
 
+    if not intel_feeds.is_on(db, FEED_ID):
+        return set()  # switched off: stored scores are used as they are
     fallback_note = None
     if use_epss_bulk(db, len(cves)):
         changed = _refresh_epss_bulk(db, cves)
@@ -250,8 +256,11 @@ def _refresh_epss(db: Session, cves: set[str]) -> set[str]:
 
 
 def _refresh_nvd(db: Session, cves: set[str]) -> set[str]:
+    from app.prioritization import intel_feeds
     from app.prioritization.nvd_client import FEED_ID, refresh_missing_cvss, sync_changes
 
+    if not intel_feeds.is_on(db, FEED_ID):
+        return set()  # switched off: stored records are used as they are
     started = _now()
     try:
         sync = sync_changes(db, cves)
@@ -325,8 +334,10 @@ def _refresh_nvd(db: Session, cves: set[str]) -> set[str]:
 
 def _refresh_exploits(db: Session, cves: set[str]) -> tuple[set[str], set[str]]:
     """(open CVEs whose exploit sources changed, of those the VulnCheck-KEV ones)."""
-    from app.prioritization import exploit_intel
+    from app.prioritization import exploit_intel, intel_feeds
 
+    if not any(intel_feeds.is_on(db, f) for f in (*exploit_intel.BULK_SOURCES, "vulncheck_kev")):
+        return set(), set()  # every exploit list switched off: the stored links stay as they are
     try:
         result = exploit_intel.refresh_exploit_refs(db)
     except Exception as exc:  # noqa: BLE001
@@ -401,7 +412,11 @@ def run_intel_refresh(
                     logger.exception("Teams watch after the intel refresh failed")
                     db.rollback()
 
+            from app.prioritization import intel_feeds
+
             summary = {
+                "switched_off": [f for f in ("cisa_kev", "epss", "nvd", "exploitdb", "metasploit", "nuclei",
+                                             "vulncheck_kev") if not intel_feeds.is_on(db, f)],
                 "open_cves": len(cves),
                 "kev_changed": sorted(kev),
                 "epss_changed": len(epss),
@@ -551,6 +566,31 @@ def status(db: Session) -> dict:
 # ---------------------------------------------------------------------------
 
 NEW_CVES_FEED = "new_cves"
+
+
+def _lookup_feeds_on(db: Session | None) -> bool:
+    """The new-CVE lookup asks EPSS and NVD; with both switched off there is nothing to ask."""
+    if db is None:
+        return True
+    from app.prioritization import intel_feeds
+
+    return intel_feeds.is_on(db, "epss") or intel_feeds.is_on(db, "nvd")
+
+
+def _lookup_feeds_on_new_session(session_factory: Callable[[], Session]) -> bool:
+    """_lookup_feeds_on with a short-lived session, before a background pass starts."""
+    try:
+        db = session_factory()
+    except Exception:  # noqa: BLE001 - a check never blocks the pass
+        return True
+    try:
+        return _lookup_feeds_on(db)
+    except Exception:  # noqa: BLE001
+        return True
+    finally:
+        db.close()
+
+
 _new_cve_lock = threading.Lock()
 
 
@@ -614,6 +654,16 @@ def new_cve_status(db: Session) -> dict:
 # ---------------------------------------------------------------------------
 
 SYNC_ALL_KEY = "intel_sync_all"
+SWITCHED_OFF_NOTE = "Switched off in Feeds & external connections: not contacted, stored data is used"
+# Sync-all row -> the feed switches behind it (the row is skipped when all of them are off).
+_SYNC_ALL_SWITCHES = {"cisa_kev": ("cisa_kev",), "epss": ("epss",), "nvd": ("nvd",),
+                      "exploit_refs": ("exploitdb", "metasploit", "nuclei"), "vulncheck_kev": ("vulncheck_kev",)}
+
+
+class _SwitchedOff(Exception):
+    """A Sync-all step whose feed is switched off."""
+
+
 _sync_all_lock = threading.Lock()
 # A manual "Sync all" keeps looking up new CVEs pass after pass until none are left, NVD
 # throttles, or this many passes ran (each pass is the per-run NVD budget).
@@ -729,7 +779,10 @@ def run_sync_all(db: Session, session_factory: Callable[[], Session] | None, sta
     # 1. CrowdStrike ------------------------------------------------------------------
     from app.settings_store import get_secret
 
+    from app.prioritization import intel_feeds
+
     configured = bool(get_secret(db, "crowdstrike_client_id") and get_secret(db, "crowdstrike_client_secret"))
+    cs_intel_on = intel_feeds.is_on(db, "crowdstrike")
     if not configured:
         put("crowdstrike_hosts", "skipped", "CrowdStrike is not connected")
         put("crowdstrike_cves", "skipped", "CrowdStrike is not connected")
@@ -751,6 +804,8 @@ def run_sync_all(db: Session, session_factory: Callable[[], Session] | None, sta
             put("crowdstrike_hosts", "failed", feed_status.describe_error(exc))
         phase("CrowdStrike ExPRT lookup", "crowdstrike_cves")
         try:
+            if not cs_intel_on:
+                raise _SwitchedOff()
             result = cs.sync(db) or {}
             if result.get("status") == "failed":
                 put("crowdstrike_cves", "failed", result.get("error"))
@@ -760,6 +815,8 @@ def run_sync_all(db: Session, session_factory: Callable[[], Session] | None, sta
                     "; ".join(str(n) for n in notes[:2]) if notes else
                     f"{result.get('looked_up', 0):,} CVEs looked up, {result.get('cves_written', 0):,} rated",
                     result.get("cves_written"))
+        except _SwitchedOff:
+            put("crowdstrike_cves", "skipped", SWITCHED_OFF_NOTE)
         except Exception as exc:  # noqa: BLE001
             db.rollback()
             put("crowdstrike_cves", "failed", feed_status.describe_error(exc))
@@ -780,14 +837,17 @@ def run_sync_all(db: Session, session_factory: Callable[[], Session] | None, sta
         else:
             for key in public:
                 st, msg, items = _feed_row_result(db, key, since)
-                if refresh.get("status") == "failed" and st == "skipped":
+                if st == "skipped" and not any(intel_feeds.is_on(db, f) for f in _SYNC_ALL_SWITCHES[key]):
+                    st, msg = "skipped", SWITCHED_OFF_NOTE
+                elif refresh.get("status") == "failed" and st == "skipped":
                     st, msg = "failed", refresh.get("error")
                 put(key, st, msg, items)
         rescored = int(refresh.get("vulns_rescored") or 0)
 
         phase("New CVE lookup", "new_cves")
         passes, looked, left, throttled, error, new_changed = 0, 0, 0, False, None, 0
-        if _new_cve_lock.acquire(timeout=600):
+        lookup_on = _lookup_feeds_on(db)
+        if lookup_on and _new_cve_lock.acquire(timeout=600):
             try:
                 while passes < SYNC_ALL_MAX_PASSES:
                     pending = cves_without_intel(db)
@@ -809,9 +869,11 @@ def run_sync_all(db: Session, session_factory: Callable[[], Session] | None, sta
                         break
             finally:
                 _new_cve_lock.release()
-        else:
+        elif lookup_on:
             error = "Another lookup was busy for 10 minutes"
-        if error:
+        if not lookup_on:
+            put("new_cves", "skipped", "EPSS and NVD are " + SWITCHED_OFF_NOTE[0].lower() + SWITCHED_OFF_NOTE[1:])
+        elif error:
             put("new_cves", "failed", error, looked)
         elif throttled:
             put("new_cves", "warning", f"NVD throttled the lookup; {left:,} CVE(s) wait for the next pass", looked)
@@ -869,8 +931,11 @@ def enrich_new_cves(
             chunk = wanted[start:start + 5000]
             have_epss |= {r[0] for r in db.query(EpssCache.cve_id).filter(EpssCache.cve_id.in_(chunk)).all()}
             have_nvd |= {r[0] for r in db.query(CveEnrichment.cve_id).filter(CveEnrichment.cve_id.in_(chunk)).all()}
-        need_epss = [c for c in wanted if c not in have_epss]
-        need_nvd = [c for c in wanted if c not in have_nvd]
+        from app.prioritization import intel_feeds
+
+        # A switched-off feed is not asked (Feeds & external connections).
+        need_epss = [c for c in wanted if c not in have_epss] if intel_feeds.is_on(db, "epss") else []
+        need_nvd = [c for c in wanted if c not in have_nvd] if intel_feeds.is_on(db, "nvd") else []
         epss = epss_client.get_epss_scores(db, need_epss) if need_epss else {}
         nvd = nvd_client.refresh_missing_cvss(
             db, need_nvd, max_fetch=max_nvd if max_nvd is not None else nvd_client.max_fetch_per_run(db),
@@ -910,7 +975,7 @@ def enrich_new_cves(
 def enrich_new_cves_if_any(db: Session, session_factory: Callable[[], Session] | None = None) -> dict | None:
     """Scheduler step (integrations tick): enriches open CVEs still without intel, if any.
     Skipped while the daily refresh or another enrichment runs."""
-    if net_guard.offline() or _run_lock.locked() or _new_cve_lock.locked():
+    if net_guard.offline() or _run_lock.locked() or _new_cve_lock.locked() or not _lookup_feeds_on(db):
         return None
     if not cves_without_intel(db, limit=1):
         return None
@@ -948,7 +1013,8 @@ def rescore_pending_kev(db: Session, session_factory: Callable[[], Session] | No
 def start_new_cve_enrichment(session_factory: Callable[[], Session]) -> bool:
     """Background: enrich_new_cves for whatever an import just brought. Returns False when a
     pass is already running (it, or the next tick, picks the new CVEs up)."""
-    if net_guard.offline() or not _new_cve_lock.acquire(blocking=False):
+    if net_guard.offline() or not _lookup_feeds_on_new_session(session_factory) \
+            or not _new_cve_lock.acquire(blocking=False):
         return False
 
     def run() -> None:

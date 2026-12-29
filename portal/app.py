@@ -12,13 +12,22 @@ Modules and roles (portal ids):
 Environment (per module, <MOD> = EASM | VULN | EDR):
     PORTAL_<MOD>_SECRET        shared with that console's PORTAL_SECRET; at least 32 characters, one per module
                                (`python -m portal --new-secret`). Empty or short = the module shows as "not set up".
-    PORTAL_<MOD>_URL           the console's address as the *browser* reaches it, e.g. https://easm-vm:8770.
-                               Empty = the host name the browser used for the portal, with the module's default port
-                               (easm 8770, vuln 8080, edr 8765) and the same scheme. That default only fits when all
-                               consoles run on the portal's own machine.
+    PORTAL_<MOD>_URL           the console's address as the *browser* reaches it: an absolute http(s) URL such as
+                               https://easm-vm:8770, or a path on the portal's own origin such as /easm (one-port
+                               gateway). Anything else (//host, a scheme without "//", a backslash, "..") is ignored.
+                               Empty = with PORTAL_GATEWAY=1 the module's gateway path (/easm, /vuln, /edr); otherwise
+                               the host name the browser used for the portal, with the module's default port (easm
+                               8770, vuln 8080, edr 8765) and the same scheme, which only fits when all consoles run on
+                               the portal's own machine.
     PORTAL_<MOD>_INTERNAL_URL  the console's address as the *portal server* reaches it, used only for the best-effort
-                               revoke push when a role is removed or a user is disabled / deleted. Empty = no push (the
-                               change still applies at the user's next sign-in through the portal).
+                               revoke push when a role is removed or a user is disabled / deleted. It may carry the
+                               console's path prefix (http://aether-edr:8765/edr): the revoke path is appended to it.
+                               Empty = no push (the change still applies at the user's next sign-in via the portal).
+
+One port, one VM (PORTAL_GATEWAY=1): the gateway (Caddy) serves the portal at "/" and the consoles under /easm, /vuln
+and /edr on the same origin. The tiles and /api/portal/go/<module> then use those paths, a console that sends a
+signed-out browser to "/?app=<module>" gets it straight into that module after sign-in, and with PORTAL_TRUST_PROXY=1
+the Origin check and the cookie Secure flag follow the gateway's X-Forwarded-Host / X-Forwarded-Proto.
 
 Three VMs (one per console): the portal runs on one of them (by default the EASM VM) and every module's console is on
 its own machine, so PORTAL_EASM_URL, PORTAL_VULN_URL and PORTAL_EDR_URL MUST be set, for example
@@ -89,12 +98,53 @@ def app_secret(project):
     return os.environ.get(f"PORTAL_{PROJECTS[project]['env']}_SECRET", "")
 
 
+_BAD_URL_CHARS = re.compile(r"[\\\s\x00-\x1f\x7f]")      # backslash, whitespace, control characters
+_REL_PATH_RE = re.compile(r"^(?:/[A-Za-z0-9._~-]+)+$")      # /seg[/seg...]: no "//", no query, no scheme, no "%"
+
+
+def gateway():
+    return _env("PORTAL_GATEWAY") == "1"
+
+
 def _http_url(v):
+    """An absolute http(s) URL (host required, no user info, query or fragment), without a trailing "/"; else ""."""
     v = (v or "").strip().rstrip("/")
-    if not v:
+    if not v or _BAD_URL_CHARS.search(v):
         return ""
-    sp = urlsplit(v)
-    return v if sp.scheme in ("http", "https") and sp.netloc else ""
+    try:
+        sp = urlsplit(v)
+        sp.port   # raises ValueError on a bad port
+    except ValueError:
+        return ""
+    if sp.scheme not in ("http", "https") or not sp.netloc or "@" in sp.netloc or sp.query or sp.fragment \
+            or "?" in v or "#" in v or not sp.hostname:
+        return ""
+    return v
+
+
+def _rel_path(v):
+    """A path on the portal's own origin such as "/edr" or "/tools/edr" (trailing "/" dropped); else "".
+    Refuses what a browser could read as another host or scheme: "//evil", "/\\evil", "https:evil", "/%2f..", ".."."""
+    v = (v or "").strip()
+    if len(v) > 1:
+        v = v.rstrip("/")
+    if not v or len(v) > 200 or not _REL_PATH_RE.match(v):
+        return ""
+    if any(seg in (".", "..") for seg in v.split("/")[1:]):
+        return ""
+    return v
+
+
+def module_url(v):
+    """PORTAL_<MOD>_URL as accepted: an absolute http(s) URL or an origin-relative path; "" when empty or refused."""
+    v = (v or "").strip()
+    if v.startswith("/"):
+        return _rel_path(v)
+    return _http_url(v)
+
+
+def configured_url(project):
+    return module_url(os.environ.get(f"PORTAL_{PROJECTS[project]['env']}_URL", ""))
 
 
 def client_ip(request):
@@ -129,21 +179,47 @@ def _cookie_secure(request):
     return _scheme(request) == "https"
 
 
+_DEFAULT_PORT = {"http": "80", "https": "443"}
+
+
+def _norm_netloc(netloc, scheme):
+    """host[:port] in lower case, with the scheme's default port dropped (https://vm:443 is the origin https://vm)."""
+    netloc = (netloc or "").strip().lower()
+    port = _DEFAULT_PORT.get(scheme)
+    if port and netloc.endswith(":" + port) and not netloc.endswith("]"):
+        netloc = netloc[: -len(port) - 1]
+    return netloc
+
+
 def _origin_ok(request):
     """A browser-sent Origin (or Referer) must name this host *and port* (a page of a console on another port of the same
-    host is another origin). Absent headers are allowed (curl, the TestClient)."""
+    host is another origin). Behind the one-port gateway (PORTAL_TRUST_PROXY=1) "this host" is the gateway's
+    X-Forwarded-Host, and the scheme must match X-Forwarded-Proto when the gateway sends it. Absent headers are
+    allowed (curl, the TestClient)."""
     src = request.headers.get("origin") or request.headers.get("referer")
     if not src or src == "null":
         return src != "null"
-    return urlsplit(src).netloc.lower() == _host_header(request).lower()
+    try:
+        sp = urlsplit(src)
+    except ValueError:
+        return False
+    scheme = (sp.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return False
+    if trust_proxy() and request.headers.get("x-forwarded-proto") and scheme != _scheme(request):
+        return False
+    return bool(sp.netloc) and _norm_netloc(sp.netloc, scheme) == _norm_netloc(_host_header(request), scheme)
 
 
 def app_url(request, project):
-    """The console's browser URL: PORTAL_<APP>_URL, else this request's host name with the console's port, same scheme."""
+    """The console's browser URL: PORTAL_<APP>_URL (absolute, or a path such as /edr), else the gateway path when
+    PORTAL_GATEWAY=1, else this request's host name with the console's port, same scheme."""
     p = PROJECTS[project]
-    configured = _http_url(os.environ.get(f"PORTAL_{p['env']}_URL", ""))
+    configured = configured_url(project)
     if configured:
         return configured
+    if gateway():
+        return p["path"]
     try:
         hostname = urlsplit("//" + _host_header(request)).hostname or ""
     except ValueError:
@@ -391,11 +467,11 @@ def create_app(db_path=None, *, bootstrap=True, out=None):
         store.one("SELECT 1")
         modules = {pid: {"name": p["name"],
                          "configured": ticket.secret_ok(app_secret(pid)),
-                         "url_set": bool(_http_url(os.environ.get(f"PORTAL_{p['env']}_URL", ""))),
+                         "url_set": bool(configured_url(pid)),
                          "revoke_push": bool(internal_url(pid))}
                    for pid, p in PROJECTS.items()}
         return {"ok": True, "service": "aether-portal", "product": "Aether Security Center",
-                "schema": store.schema_version(), "modules": modules,
+                "schema": store.schema_version(), "gateway": gateway(), "modules": modules,
                 "configured": [pid for pid in MODULES if modules[pid]["configured"]]}
 
     # -------------------------------------------------------------- sign-in
@@ -630,10 +706,15 @@ def serve():
     app = create_app(out=sys.stdout)
     host = _env("PORTAL_HOST", "0.0.0.0")
     port = int(_env("PORTAL_PORT", "8700") or 8700)
-    print(f"[portal] Aether Security Center on http://{host}:{port} (db {app.state.store.path})", flush=True)
+    print(f"[portal] Aether Security Center on http://{host}:{port} (db {app.state.store.path})"
+          + (" behind the one-port gateway" if gateway() else ""), flush=True)
     for pid in MODULES:
         p = PROJECTS[pid]
         state = "set up" if ticket.secret_ok(app_secret(pid)) else f"not set up (PORTAL_{p['env']}_SECRET missing or short)"
-        where = _http_url(os.environ.get(f"PORTAL_{p['env']}_URL", "")) or f"<portal host>:{p['port']} (PORTAL_{p['env']}_URL empty)"
+        raw = _env(f"PORTAL_{p['env']}_URL")
+        if raw and not configured_url(pid):
+            print(f"[portal]   WARNING PORTAL_{p['env']}_URL is not an http(s) URL or a /path; ignored", flush=True)
+        where = configured_url(pid) or (f"{p['path']} (gateway default)" if gateway()
+                                        else f"<portal host>:{p['port']} (PORTAL_{p['env']}_URL empty)")
         print(f"[portal]   {pid:<5} {p['name']}: {state}; browser URL {where}", flush=True)
     uvicorn.run(app, host=host, port=port, proxy_headers=False, server_header=False, log_level="info")

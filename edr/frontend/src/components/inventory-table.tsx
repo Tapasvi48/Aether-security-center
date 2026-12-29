@@ -11,6 +11,7 @@ import { Badge, Button, Card, Checkbox, Field, Input, KV, Loading, Menu, Modal, 
 import { DataTable, SimpleTable, type Column } from "./data-table";
 import { useMeta } from "@/lib/hooks";
 import { ActualBadge, FeasibleBadge, OsCell, DupBadge, dupReasons, CoverageBadge, COVERAGE_HELP, HostLink, Live, Mono, VERIFICATION_HELP, VerifBadge, When, YN } from "./badges";
+import { store } from "@/lib/base";
 
 export const VERIFICATIONS = Object.keys(VERIFICATION_HELP);
 export const COVERAGE_STATUSES = Object.keys(COVERAGE_HELP);
@@ -402,7 +403,7 @@ function MspTagDialog({ lobId, keys, filter, count, onClose }: { lobId: number; 
     setBusy(true);
     try {
       let by = "";
-      try { by = localStorage.getItem("uploader") || ""; } catch {}
+      try { by = store.get("uploader") || ""; } catch {}
       const r = await api<any>(`/api/lobs/${lobId}/inventory/msp`, { method: "POST",
         body: clear ? { keys, filter, clear: true, tagged_by: by } : { keys, filter, msp_id: msp && msp !== "new" ? +msp : undefined, msp_name: msp === "new" || !msp ? name : undefined, tagged_by: by } });
       toast.success(r.message);

@@ -6,6 +6,7 @@ import { Check, FileSpreadsheet, Sheet as SheetIcon, UploadCloud } from "lucide-
 import { api } from "@/lib/api";
 import { fmtN } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { store } from "@/lib/base";
 import { Badge, Button, Callout, Checkbox, Field, Input, Modal, Segmented, Select, Spinner } from "@/components/ui";
 import { SimpleTable } from "@/components/data-table";
 
@@ -50,7 +51,7 @@ export function MatrixUpload({ open, onOpenChange }: { open: boolean; onOpenChan
   const doPreview = () => run(async () => setPreview(await api("/api/comm/workbook/preview", { method: "POST", body: body() })));
   const doCommit = () => run(async () => {
     let uploadedBy = "";
-    try { uploadedBy = localStorage.getItem("uploader") || ""; } catch {}
+    try { uploadedBy = store.get("uploader") || ""; } catch {}
     const r = await api<any>("/api/comm/workbook/commit", { method: "POST", body: { ...body(), uploaded_by: uploadedBy } });
     setDone(r);
     qc.invalidateQueries();

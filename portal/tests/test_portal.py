@@ -822,5 +822,188 @@ class EdrRevokeTests(PortalBase):
         self.assertTrue(self.store.rows("SELECT * FROM audit_log WHERE action='revoke push edr' AND detail LIKE '%skipped%'"))
 
 
+# ---------------------------------------------------------------------------------------------------- one-port gateway
+class ModuleUrlTests(unittest.TestCase):
+    """PORTAL_<MOD>_URL may be an absolute http(s) URL or a path on the portal's own origin (behind the gateway)."""
+
+    def test_relative_paths_accepted(self):
+        for v, want in (("/edr", "/edr"), ("/edr/", "/edr"), (" /vuln ", "/vuln"), ("/tools/easm", "/tools/easm"),
+                        ("/a-b_c.d~e", "/a-b_c.d~e")):
+            self.assertEqual(portal_app.module_url(v), want, v)
+
+    def test_tricky_values_refused(self):
+        for v in ("//evil.com", "//evil.com/edr", "///evil.com", "/\\evil.com", "\\\\evil.com", "\\evil", "https:evil",
+                  "https:/evil", "http:evil.com/edr", "javascript:alert(1)", "data:text/html,x", "/%2f%2fevil.com",
+                  "/edr%0d%0aX: y", "/edr\nX: y", "/edr?x=1", "/edr#f", "/..", "/edr/../x", "/./edr", "/", "edr",
+                  "/ed r", "/ed\tr", "x" * 10, "/" + "a" * 300):
+            self.assertEqual(portal_app.module_url(v), "", repr(v))
+
+    def test_absolute_urls(self):
+        self.assertEqual(portal_app.module_url("https://vm:8443/edr/"), "https://vm:8443/edr")
+        self.assertEqual(portal_app.module_url("http://easm-vm:8770"), "http://easm-vm:8770")
+        for v in ("ftp://vm/edr", "https://", "https://u:p@evil.com", "https://evil.com\\@vm", "https://vm/edr?x=1",
+                  "https://vm/edr#x", "https://vm:99999", "https://vm/ed r"):
+            self.assertEqual(portal_app.module_url(v), "", repr(v))
+
+    def test_internal_url_keeps_its_path_prefix(self):
+        with mock.patch.dict(os.environ, {"PORTAL_EDR_INTERNAL_URL": "http://aether-edr:8765/edr/",
+                                          "PORTAL_VULN_INTERNAL_URL": "http://aether-vuln:8080/vuln?x=1",
+                                          "PORTAL_EASM_INTERNAL_URL": "/easm"}):
+            self.assertEqual(portal_app.internal_url("edr"), "http://aether-edr:8765/edr")
+            self.assertEqual(portal_app.internal_url("vuln"), "")   # a query string is refused
+            self.assertEqual(portal_app.internal_url("easm"), "")   # server to server needs an absolute URL
+
+
+class GatewayTests(PortalBase):
+    """PORTAL_GATEWAY=1 + PORTAL_TRUST_PROXY=1: the portal at "/" of the one port, consoles under /easm /vuln /edr."""
+    ENV = {"PORTAL_GATEWAY": "1", "PORTAL_TRUST_PROXY": "1"}
+    FWD = {"X-Forwarded-Host": "sc.vm:8080", "X-Forwarded-Proto": "http", "X-Forwarded-For": "10.8.0.5"}
+
+    def _ticket_from(self, r, aud, secret):
+        self.assertEqual(r.status_code, 302, r.text)
+        loc = urlsplit(r.headers["location"])
+        return loc, ticket.verify(parse_qs(loc.query)["ticket"][0], secret, aud=aud, typ="login")
+
+    def gw_client(self, **fwd):
+        c = self.client()
+        c.headers.update({**self.FWD, **fwd})
+        return c
+
+    def gw_login(self, username="root", origin="http://sc.vm:8080", **fwd):
+        c = self.gw_client(**fwd)
+        r = c.post("/api/portal/login", json={"username": username, "password": PW}, headers={"Origin": origin})
+        return c, r
+
+    def test_gateway_defaults_are_the_module_paths(self):
+        c = self.login()
+        me = c.get("/api/portal/me").json()
+        self.assertEqual({a["id"]: a["url"] for a in me["apps"]}, {"easm": "/easm", "vuln": "/vuln", "edr": "/edr"})
+        h = self.client().get("/api/portal/health").json()
+        self.assertTrue(h["gateway"])
+        self.assertFalse(any(m["url_set"] for m in h["modules"].values()))
+        with mock.patch.dict(os.environ, {"PORTAL_EDR_URL": "https://edr-vm:8765"}):   # an explicit URL still wins
+            self.assertEqual([a["url"] for a in c.get("/api/portal/me").json()["apps"] if a["id"] == "edr"], ["https://edr-vm:8765"])
+        with mock.patch.dict(os.environ, {"PORTAL_GATEWAY": "0"}):                      # gateway off: host + port as before
+            urls = {a["id"]: a["url"] for a in c.get("/api/portal/me").json()["apps"]}
+            self.assertEqual(urls["edr"], "http://testserver:8765")
+
+    def test_go_redirects_to_the_relative_redeem_path(self):
+        self.make_user("vic", roles={"edr": "viewer", "easm": "admin", "vuln": "analyst"})
+        c = self.login("vic")
+        for mod, secret, path in (("edr", EDR_SECRET, "/edr/api/auth/portal"), ("easm", EASM_SECRET, "/easm/api/easm/auth/portal"),
+                                  ("vuln", VULN_SECRET, "/vuln/api/auth/portal")):
+            r = c.get(f"/api/portal/go/{mod}", follow_redirects=False)
+            self.assertTrue(r.headers["location"].startswith(path + "?ticket=pt1."), r.headers["location"])
+            loc, p = self._ticket_from(r, mod, secret)
+            self.assertEqual((loc.scheme, loc.netloc, loc.path), ("", "", path))
+            self.assertEqual(p["username"], "vic")
+        self.assertEqual(self.store.one("SELECT detail FROM audit_log WHERE action='open edr'")["detail"].count('"/edr"'), 1)
+
+    def test_explicit_relative_url_without_gateway_and_bad_values_ignored(self):
+        self.make_user("vic", roles={"edr": "viewer"})
+        c = self.login("vic")
+        with mock.patch.dict(os.environ, {"PORTAL_GATEWAY": "0", "PORTAL_EDR_URL": "/tools/edr/"}):
+            loc, _ = self._ticket_from(c.get("/api/portal/go/edr", follow_redirects=False), "edr", EDR_SECRET)
+            self.assertEqual((loc.netloc, loc.path), ("", "/tools/edr/api/auth/portal"))
+        for bad in ("//evil.com", "https:evil.com", "/\\evil.com", "\\\\evil.com"):
+            with mock.patch.dict(os.environ, {"PORTAL_EDR_URL": bad}):
+                r = c.get("/api/portal/go/edr", follow_redirects=False)
+                self.assertTrue(r.headers["location"].startswith("/edr/api/auth/portal?"), (bad, r.headers["location"]))
+            with mock.patch.dict(os.environ, {"PORTAL_EDR_URL": bad, "PORTAL_GATEWAY": "0"}):
+                loc, _ = self._ticket_from(c.get("/api/portal/go/edr", follow_redirects=False), "edr", EDR_SECRET)
+                self.assertEqual(loc.netloc, "testserver:8765", bad)
+                self.assertNotIn("evil", r.headers["location"])
+            with mock.patch.dict(os.environ, {"PORTAL_EDR_URL": bad}):
+                self.assertFalse(self.client().get("/api/portal/health").json()["modules"]["edr"]["url_set"])
+
+    def test_app_param_flow(self):
+        uid = self.make_user("vic", roles={"edr": "viewer"})
+        anon = self.gw_client()
+        r = anon.get("/api/portal/go/edr", follow_redirects=False)            # a console's "Sign in" link, signed out
+        self.assertEqual((r.status_code, r.headers["location"]), (303, "/?app=edr"))
+        page = anon.get("/?app=edr")                                           # the root page with the module wanted
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('id="si-next"', page.text)
+        self.assertIn('PARAMS.get("app")', page.text)
+        self.assertIn("location.replace(\"/api/portal/go/\" + a.id)", page.text)
+        self.assertIn("has no access to", page.text)                          # the short note for a module they lack
+        c, r = self.gw_login("vic")
+        self.assertEqual(r.status_code, 200, r.text)
+        loc, p = self._ticket_from(c.get("/api/portal/go/edr", follow_redirects=False), "edr", EDR_SECRET)
+        self.assertEqual((loc.path, p["sub"]), ("/edr/api/auth/portal", str(uid)))
+        self.assertEqual([a["id"] for a in c.get("/api/portal/me").json()["apps"]], ["edr"])   # what the page checks ?app against
+        r = c.get("/api/portal/go/vuln", follow_redirects=False)              # a module they do not have
+        self.assertEqual(r.status_code, 403)
+        self.assertNotIn("location", r.headers)
+        must = self.make_user("newbie", roles={"edr": "viewer"}, must_change=True)
+        c2, _ = self.gw_login("newbie")
+        r = c2.get("/api/portal/go/edr", follow_redirects=False)              # password change comes first
+        self.assertEqual((r.status_code, r.headers["location"]), (303, "/"))
+        self.assertTrue(must)
+
+    def test_proxy_headers_origin_and_cookies(self):
+        c, r = self.gw_login()
+        self.assertEqual(r.status_code, 200, r.text)                          # the gateway's origin is accepted
+        for h in r.headers.get_list("set-cookie"):
+            self.assertRegex(h.lower(), r"(^|;)\s*path=/\s*(;|$)")             # the portal lives at the root
+            self.assertIn("samesite=strict", h.lower())
+            self.assertNotIn("secure", h.lower())                             # plain-HTTP gateway
+        row = self.store.one("SELECT ip FROM audit_log WHERE action='login' ORDER BY id DESC")
+        self.assertEqual(row["ip"], "10.8.0.5")
+        c.headers["X-CSRF-Token"] = c.cookies.get(portal_app.CSRF_COOKIE)
+        ok = c.post("/api/portal/users", json={"username": "gwuser"}, headers={"Origin": "http://sc.vm:8080"})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        for origin in ("http://evil.vm:8080", "http://sc.vm:8770", "https://sc.vm:8080", "null", "ftp://sc.vm:8080"):
+            r = c.post("/api/portal/users", json={"username": "gwuser2"}, headers={"Origin": origin})
+            self.assertEqual(r.status_code, 403, origin)
+            _, r = self.gw_login(origin=origin)
+            self.assertEqual(r.status_code, 403, origin)
+        # HTTPS gateway (SC_TLS=internal) on 443: Origin without the default port, X-Forwarded-Host with or without it
+        for host in ("sc.vm", "sc.vm:443"):
+            _, r = self.gw_login(origin="https://sc.vm", **{"X-Forwarded-Host": host, "X-Forwarded-Proto": "https"})
+            self.assertEqual(r.status_code, 200, host)
+            sess = [h for h in r.headers.get_list("set-cookie") if h.startswith("portal_session=")][0].lower()
+            self.assertIn("secure", sess)
+        _, r = self.gw_login(origin="http://sc.vm", **{"X-Forwarded-Host": "sc.vm", "X-Forwarded-Proto": "https"})
+        self.assertEqual(r.status_code, 403)                                  # scheme must match the gateway's
+        self.assertEqual(self.client().get("/api/portal/health").status_code, 200)
+
+    def test_forwarded_headers_ignored_without_trust_proxy(self):
+        with mock.patch.dict(os.environ, {"PORTAL_TRUST_PROXY": "0"}):
+            _, r = self.gw_login()                                            # Host is "testserver", not sc.vm:8080
+            self.assertEqual(r.status_code, 403)
+            c = self.client()
+            r = c.post("/api/portal/login", json={"username": "root", "password": PW},
+                       headers={"Origin": "http://testserver", "X-Forwarded-Host": "evil.vm"})
+            self.assertEqual(r.status_code, 200, r.text)
+
+
+class GatewayRevokeTests(PortalBase):
+    ENV = {"PORTAL_GATEWAY": "1", "PORTAL_EASM_INTERNAL_URL": "http://aether-easm:8770/easm/",
+           "PORTAL_VULN_INTERNAL_URL": "http://aether-vuln:8080/vuln", "PORTAL_EDR_INTERNAL_URL": "http://aether-edr:8765/edr"}
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+        opener = mock.Mock()
+        opener.open.side_effect = lambda req, timeout=None: (self.calls.append(req.full_url), _Resp())[1]
+        self._p = mock.patch.object(portal_app, "_OPENER", opener)
+        self._p.start()
+
+    def tearDown(self):
+        self._p.stop()
+        super().tearDown()
+
+    def test_revoke_url_keeps_the_prefix(self):
+        uid = self.make_user("erin", roles={"easm": "viewer", "vuln": "viewer", "edr": "viewer"})
+        c = self.login()
+        r = c.put(f"/api/portal/users/{uid}", json={"disabled": True})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(sorted(self.calls), ["http://aether-easm:8770/easm/api/easm/auth/portal/revoke",
+                                              "http://aether-edr:8765/edr/api/auth/portal/revoke",
+                                              "http://aether-vuln:8080/vuln/api/auth/portal/revoke"])
+        self.assertTrue(all(x["ok"] for x in r.json()["revoke"]))
+
+
 if __name__ == "__main__":
     unittest.main()

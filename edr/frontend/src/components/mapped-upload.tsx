@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { Button, Callout, Field, Input, Modal, Select, Spinner } from "./ui";
 import { SimpleTable } from "./data-table";
 import { Mono, SeverityBadge } from "./badges";
+import { store } from "@/lib/base";
 
 type Kind = "vulns" | "edr" | "niam" | "sod" | "comm" | "ndr" | "vapub";
 const TEXT: Record<Kind, { title: string; drop: string; help: React.ReactNode; commit: string }> = {
@@ -115,7 +116,7 @@ export function MappedUpload({ kind, open, onOpenChange, lobId }: { kind: Kind; 
   });
   const doCommit = () => run(async () => {
     let uploadedBy = "";
-    try { uploadedBy = localStorage.getItem("uploader") || ""; } catch {}
+    try { uploadedBy = store.get("uploader") || ""; } catch {}
     let r = await api<any>(kind === "vulns" ? `/api/lobs/${lob}/vulns/commit` : `${base}/commit`,
       { method: "POST", body: { ...body(), uploaded_by: uploadedBy, job: kind === "vulns" ? preview?.job : undefined } });
     if (kind === "vulns" && r.job && r.rows === undefined) r = (await pollJob(r.job, ["done"])).result;

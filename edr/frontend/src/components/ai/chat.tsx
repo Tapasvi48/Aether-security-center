@@ -12,6 +12,7 @@ import { Badge } from "../ui";
 import { BriefView } from "./brief";
 import { IocResult } from "./ioc";
 import { CqlMsg, SummarizeButton } from "./cql";
+import { store, withBase } from "@/lib/base";
 
 /* ---------------- app-wide chat state: any page can open the chat, ask, or attach a brief ---------------- */
 type Ctx = {
@@ -30,8 +31,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = React.useState(false);
   const [sid, setSidState] = React.useState<number | null>(null);
   const [pending, setPending] = React.useState<string | null>(null);
-  React.useEffect(() => { try { const v = localStorage.getItem("ai-chat-sid"); if (v) setSidState(+v); } catch {} }, []);
-  const setSid = (v: number | null) => { setSidState(v); try { v ? localStorage.setItem("ai-chat-sid", String(v)) : localStorage.removeItem("ai-chat-sid"); } catch {} };
+  React.useEffect(() => { try { const v = store.get("ai-chat-sid"); if (v) setSidState(+v); } catch {} }, []);
+  const setSid = (v: number | null) => { setSidState(v); try { v ? store.set("ai-chat-sid", String(v)) : store.remove("ai-chat-sid"); } catch {} };
   const newChat = async () => {
     const cur: any = sid ? qc.getQueryData(["chat-session", sid]) : null;
     if (cur && !cur.messages?.length) return sid as number; // reuse an empty conversation
@@ -62,7 +63,7 @@ export function useOpenStudio() {
   const router = useRouter();
   const c = React.useContext(ChatCtx);
   return (cql: string, q: string) => {
-    try { sessionStorage.setItem("studio-open", JSON.stringify({ cql, q })); } catch {}
+    try { store.set("studio-open", JSON.stringify({ cql, q }), "session"); } catch {}
     c?.setOpen(false);
     router.push(`/falcon-mcp/?tab=studio&t=${Date.now()}`);
   };
@@ -148,7 +149,7 @@ export function ChatPanel({ docked, onClose, fill }: { docked?: boolean; onClose
           </button>
           <div className="flex-1" />
           <IconBtn title="New conversation" onClick={() => c.newChat()}><MessageSquarePlus /></IconBtn>
-          {!fill && <IconBtn title="Full-screen chat in a new tab" onClick={() => window.open("/ai/?focus=chat", "_blank", "noopener")}><ExternalLink /></IconBtn>}
+          {!fill && <IconBtn title="Full-screen chat in a new tab" onClick={() => window.open(withBase("/ai/?focus=chat"), "_blank", "noopener")}><ExternalLink /></IconBtn>}
           {docked && <Link href="/falcon-mcp/" onClick={onClose}><IconBtn title="Open full page"><Maximize2 /></IconBtn></Link>}
           {onClose && <IconBtn title="Close" onClick={onClose}><X /></IconBtn>}
         </div>

@@ -370,6 +370,19 @@ async def access(request: Request, call_next):
     return await auth.guard(request, call_next)
 
 
+# Security Center one-port gateway: the console lives under EDR_BASE_PATH (default /edr; app/basepath.py). This pure
+# ASGI layer is added last, so it is the outermost: it strips the prefix before anything else sees the path (access
+# rules, the API cache and the field filter, the routes and the UI files all keep seeing /api/... and /<page>/), and a
+# bare "/" redirects to "/edr/". Requests without the prefix still work (direct port, old bookmarks, health checks).
+import os as _os  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+from . import basepath  # noqa: E402
+# FRONTEND_DIR: serve another built UI (development / previews); default the one built in frontend/out
+FRONTEND = _Path(_os.environ["FRONTEND_DIR"]) if _os.environ.get("FRONTEND_DIR") else config.BASE_DIR / "frontend" / "out"
+basepath.configure(FRONTEND)
+app.add_middleware(basepath.BasePathMiddleware)
+
+
 app.include_router(auth.router)
 app.include_router(mirror.router)
 mirror.AFTER_APPLY.append(lambda: (_CACHE.clear(), _INFLIGHT.clear(), _FF_KEEP.clear()))
@@ -1858,10 +1871,7 @@ app.include_router(attendance.router)
 from . import seceon_api  # noqa: E402  Seceon aiXDR / NEDR REST pull (/ndr/)
 app.include_router(seceon_api.router)
 
-# FRONTEND_DIR: serve another built UI (development / previews); default the one built in frontend/out
-import os as _os  # noqa: E402
-from pathlib import Path as _Path  # noqa: E402
-FRONTEND = _Path(_os.environ["FRONTEND_DIR"]) if _os.environ.get("FRONTEND_DIR") else config.BASE_DIR / "frontend" / "out"
+# FRONTEND (the built UI, frontend/out or FRONTEND_DIR) is set above, next to the base path middleware
 
 
 class NextStaticFiles(StaticFiles):
@@ -1871,6 +1881,12 @@ class NextStaticFiles(StaticFiles):
     async def get_response(self, path, scope):
         try:
             resp = await super().get_response(path, scope)
+            if resp.status_code in (301, 302, 307, 308):
+                # Starlette adds a missing trailing slash with an absolute URL built from the path it was given, which
+                # has lost the /edr prefix (app/basepath.py) and the gateway's scheme: answer with a relative path
+                qs = (scope.get("query_string") or b"").decode("latin-1")
+                loc = scope.get(basepath.SCOPE_KEY, "") + scope["path"].rstrip("/") + "/" + ("?" + qs if qs else "")
+                return Response(status_code=resp.status_code, headers={"Location": loc, "Cache-Control": "no-store"})
             if resp.status_code != 404:
                 if path.replace("\\", "/").startswith("_next/static/"):
                     # content-hashed file names: a new build gets new names, so the browser can keep these for good

@@ -196,7 +196,7 @@
 
   /* ---------------------------------------------------------------- every plain <table>, on the TanStack engine */
   const STORE = new Map();   // table key -> TanStack state (columnFilters, sorting, columnVisibility): survives a repaint
-  const HKEY = "easm.hiddenCols";
+  const HKEY = (window.EASM_LS || "easm:") + "easm.hiddenCols";
   const hiddenAll = () => { try { return JSON.parse(localStorage.getItem(HKEY) || "{}") || {}; } catch (_e) { return {}; } };
   const headText = (th) => { const c = th.cloneNode(true); c.querySelectorAll("button:not([data-sl-sort]),i,svg,.tu-s").forEach((n) => n.remove()); return c.textContent.replace(/\s+/g, " ").trim(); };
 

@@ -81,6 +81,10 @@ def load_setting(db: Session) -> None:
     except Exception:  # noqa: BLE001 - never block startup; env OFFLINE_MODE still applies
         logger.exception("Could not load the offline mode setting")
         db.rollback()
+    # The per-feed switches (Feeds & external connections) go to the same guard.
+    from app.prioritization import intel_feeds
+
+    intel_feeds.load(db)
 
 
 def status() -> dict:

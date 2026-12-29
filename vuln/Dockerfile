@@ -9,8 +9,14 @@
 #   - the Security Center sign-in portal (portal/), so `python -m portal` can run from this image on this VM.
 # The database stays the stock postgres:16-alpine image.
 
-# ---- 1. the UI: Vite build, the API on the same origin (/api) ----
+# The path prefix the console is served under (the Security Center one-port gateway: http://<vm>:8080/vuln/). The UI is
+# built for it and the backend serves under it (VULN_BASE_PATH, app/base_path.py); "/" redirects there and requests
+# without the prefix keep working (direct access on 8080). --build-arg VULN_BASE_PATH= builds it for the root.
+ARG VULN_BASE_PATH=/vuln
+
+# ---- 1. the UI: Vite build, the API on the same origin (<prefix>/api) ----
 FROM node:20-alpine AS ui
+ARG VULN_BASE_PATH
 WORKDIR /ui
 COPY vuln/frontend/package.json vuln/frontend/package-lock.json ./
 # Optional, behind a TLS-inspecting proxy (Zscaler and the like): its root CA for the BUILD only, never stored in
@@ -20,7 +26,8 @@ RUN --mount=type=secret,id=build_ca,required=false \
     npm ci --no-audit --no-fund
 COPY vuln/frontend/ ./
 # The console calls the API on its own origin: the backend below serves both.
-ENV VITE_API_BASE_URL=same-origin
+ENV VITE_API_BASE_URL=same-origin \
+    VITE_BASE_PATH=${VULN_BASE_PATH}/
 RUN npx vite build
 
 # ---- 2. PostgreSQL 16 client tools and the shared libraries they need (Debian build, like the runtime below) ----
@@ -34,6 +41,7 @@ RUN set -e; mkdir -p /opt/pgclient/bin /opt/pgclient/lib; \
 
 # ---- 3. the backend (Python 3.12) with the built UI ----
 FROM python:3.12-slim
+ARG VULN_BASE_PATH
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -68,6 +76,7 @@ ENV UI_DIR=/app/ui \
     UPLOAD_DIR=/data/uploads \
     EASM_DB_PATH=/data/easm/easm.db \
     VULN_MIRROR_DIR=/data/mirror \
+    VULN_BASE_PATH=${VULN_BASE_PATH} \
     PORT=8080 \
     FORWARDED_ALLOW_IPS=127.0.0.1
 

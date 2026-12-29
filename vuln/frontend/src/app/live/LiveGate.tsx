@@ -19,12 +19,14 @@ type Phase =
   | { kind: "password"; user: api.AuthUser }
   | { kind: "ready"; user: api.AuthUser | null; authEnabled: boolean; portal?: api.PortalInfo };
 
-/** The Aether Portal's address in the browser: PORTAL_URL, else this host on port 8700. */
+/** The Aether Portal's address in the browser, opened on this console's tile (?app=vuln): PORTAL_URL, else this host
+ *  on port 8700. Under the one-port gateway PORTAL_URL is "/" (the portal is at the root): "/?app=vuln". */
 export function portalHref(p?: api.PortalInfo | null): string {
-  return p?.url || `${window.location.protocol}//${window.location.hostname}:8700`;
+  const url = p?.url || `${window.location.protocol}//${window.location.hostname}:8700/`;
+  return /[?#]/.test(url) ? url : `${url}?app=vuln`;
 }
 
-/** The portal sends the browser to /#portal_token=<session token> after a portal sign-in: keep the
+/** The portal sends the browser to /vuln/#portal_token=<session token> after a portal sign-in: keep the
  *  token like a password sign-in does and take it out of the address bar. Runs before the router
  *  reads the hash. */
 export function adoptPortalToken(): boolean {

@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { Badge, Button, Callout, Checkbox, Field, Input, Modal, ProgressPanel, Select, Tabs } from "./ui";
 import { SimpleTable } from "./data-table";
 import { Live, Mono, YN } from "./badges";
+import { store } from "@/lib/base";
 
 const STEPS = ["Choose file", "Map columns", "Review changes", "Done"];
 type Task = { label: string; detail?: string; startedAt: number; progress?: UploadProgress };
@@ -41,7 +42,7 @@ export function UploadWizard({ lob, open, onOpenChange, mspId, typeId }: { lob: 
   const [tplName, setTplName] = React.useState("");
   const [setDefault, setSetDefault] = React.useState(true);
   const [note, setNote] = React.useState("");
-  const [uploadedBy, setUploadedBy] = React.useState(() => { try { return localStorage.getItem("uploader") || ""; } catch { return ""; } });
+  const [uploadedBy, setUploadedBy] = React.useState(() => { try { return store.get("uploader") || ""; } catch { return ""; } });
   const [preview, setPreview] = React.useState<any>(null);
   const [result, setResult] = React.useState<any>(null);
   const [drag, setDrag] = React.useState(false);
@@ -128,7 +129,7 @@ export function UploadWizard({ lob, open, onOpenChange, mspId, typeId }: { lob: 
     });
   const commit = () =>
     run("Saving the new version and matching it against Falcon", async () => {
-      try { localStorage.setItem("uploader", uploadedBy); } catch {}
+      try { store.set("uploader", uploadedBy); } catch {}
       const r = await api(`/api/lobs/${lob.id}/upload/commit`, {
         method: "POST",
         body: { ...body(), note, uploaded_by: uploadedBy, template_id: templateId ? +templateId : null, save_template_name: saveTpl ? tplName : "", set_default_template: saveTpl ? setDefault : !!templateId && setDefault },

@@ -11,6 +11,7 @@ import { GraphExplorer, OntologyView } from "@/components/ai/graph";
 import { useUrlState } from "@/lib/hooks";
 import { fmtDt, fmtN, fmtRel } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { store, withBase } from "@/lib/base";
 import { Badge, Button, Callout, Card, CardHeader, Field, FilterSelect, Input, Loading, Modal, PageHeader, SearchInput, Segmented, Sheet, Tabs, useConfirm } from "@/components/ui";
 
 const TABS = [["chat", "Assistant", Sparkles], ["studio", "Hunt studio", Crosshair], ["fabric", "Data fabric", Network], ["kb", "Knowledge", BookOpen], ["history", "Activity", History_]] as const;
@@ -45,7 +46,7 @@ export default function FalconMcp({ full }: { full?: boolean } = {}) {
           </div>
           <div className="flex-1" />
           {!full && <Link href={`/ai/${tab === "chat" ? "" : `?tab=${tab}`}`}><Button className="border-white/25 bg-white/10 text-white hover:bg-white/20" title="AI SOC without the console navigation"><Maximize2 /> Full window</Button></Link>}
-          <Button className="border-white/25 bg-white/10 text-white hover:bg-white/20" title="Open the AI SOC in a new browser tab" onClick={() => window.open(`/ai/${tab === "chat" ? "" : `?tab=${tab}`}`, "_blank", "noopener")}><ExternalLink /> New tab</Button>
+          <Button className="border-white/25 bg-white/10 text-white hover:bg-white/20" title="Open the AI SOC in a new browser tab" onClick={() => window.open(withBase(`/ai/${tab === "chat" ? "" : `?tab=${tab}`}`), "_blank", "noopener")}><ExternalLink /> New tab</Button>
           <Button className="border-white/25 bg-white/10 text-white hover:bg-white/20" onClick={() => setCfg(true)}><Settings2 /> Settings</Button>
         </div>
         <div className="relative mt-3.5 flex flex-wrap gap-2">
@@ -85,7 +86,7 @@ const Pill = ({ ok, warn, label, value, title, action }: { ok: boolean; warn?: b
 function Studio({ t }: { t?: string }) {
   const [init, setInit] = React.useState<{ cql?: string; q?: string } | undefined>();
   React.useEffect(() => {
-    try { const v = sessionStorage.getItem("studio-open"); if (v) { setInit(JSON.parse(v)); sessionStorage.removeItem("studio-open"); } } catch {}
+    try { const v = store.get("studio-open", "session"); if (v) { setInit(JSON.parse(v)); store.remove("studio-open", "session"); } } catch {}
   }, [t]);
   return <HuntStudio initial={init} />;
 }

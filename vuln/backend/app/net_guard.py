@@ -10,6 +10,7 @@ the admin configured (CrowdStrike, Tenable.sc, ServiceNow) are never short-circu
 The per-host state is also what the UI shows as "public sources reachable or not".
 """
 
+import contextvars
 import logging
 import threading
 import time
@@ -120,6 +121,47 @@ def offline() -> bool:
             or offline_mode())
 
 
+# Per-feed switches (app/prioritization/intel_feeds.py): URL prefixes of the feeds an admin turned
+# off. A request under one of them is refused here, before any connection is made, so a feed that
+# is off makes no outbound call even from a code path that forgot to check its switch. The
+# feed's own Test button runs inside feed_test_bypass(), the one exception.
+_feed_blocks: tuple[tuple[str, str], ...] = ()
+_feed_bypass = contextvars.ContextVar("feed_test_bypass", default=False)
+
+
+def set_feed_blocks(blocks) -> None:
+    """[(url prefix, feed name)] of the feeds that are switched off; replaces the previous list."""
+    global _feed_blocks
+    _feed_blocks = tuple((str(p).strip().lower(), str(n)) for p, n in blocks if str(p or "").strip())
+
+
+def feed_blocks() -> tuple[tuple[str, str], ...]:
+    return _feed_blocks
+
+
+def blocked_feed(url) -> str | None:
+    """The name of the switched-off feed this URL belongs to, or None."""
+    if not _feed_blocks or _feed_bypass.get():
+        return None
+    text = str(url).lower()
+    for prefix, name in _feed_blocks:
+        if text.startswith(prefix):
+            return name
+    return None
+
+
+class feed_test_bypass:
+    """Context manager: lets one admin connection test reach a feed that is switched off."""
+
+    def __enter__(self):
+        self._token = _feed_bypass.set(True)
+        return self
+
+    def __exit__(self, *exc):
+        _feed_bypass.reset(self._token)
+        return False
+
+
 def public_exception(request: httpx.Request) -> bool:
     """Apply the admin exception only to anonymous reads from known feed hosts."""
     if _verify_public or request.method != "GET" or request.url.scheme != "https":
@@ -165,6 +207,10 @@ def _guarded(self, request: httpx.Request) -> httpx.Response:
     host = request.url.host
     if offline_mode() and not allowed_host(host):
         raise httpx.ConnectError(offline_message(host), request=request)
+    switched_off = blocked_feed(request.url)
+    if switched_off:
+        raise httpx.ConnectError(f"{host} not contacted: {switched_off} is switched off "
+                                 "(Feeds & external connections)", request=request)
     if not _public(host):
         return _original(self, request)
     if offline():
@@ -245,6 +291,10 @@ _original_async = httpx.AsyncHTTPTransport.handle_async_request
 async def _guarded_async(self, request: httpx.Request) -> httpx.Response:
     if offline_mode() and not allowed_host(request.url.host):
         raise httpx.ConnectError(offline_message(request.url.host), request=request)
+    switched_off = blocked_feed(request.url)
+    if switched_off:
+        raise httpx.ConnectError(f"{request.url.host} not contacted: {switched_off} is switched off "
+                                 "(Feeds & external connections)", request=request)
     return await _original_async(self, request)
 
 

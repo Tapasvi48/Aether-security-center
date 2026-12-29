@@ -927,6 +927,14 @@ def sync(db: Session, *, full: bool = False, include_estate: bool | None = None)
     """
     if include_estate is not None:  # older callers: "include estate" meant the big sync
         full = full or include_estate
+    from app.prioritization import intel_feeds
+
+    if not intel_feeds.is_on(db, "crowdstrike"):
+        # Switched off (Feeds & external connections): nothing is asked; the stored ratings stay.
+        # The last sync's state is left as it was.
+        return {"status": "skipped", "reason": "switched_off", "mode": "full" if full else "incremental",
+                "notes": ["CrowdStrike intelligence is switched off in Feeds & external connections; the "
+                          "ratings already stored are used."]}
     started = datetime.now(timezone.utc).isoformat()
     mode = "full" if full else "incremental"
     notes: list[str] = []
@@ -1034,6 +1042,10 @@ def sync_if_due(db: Session) -> dict | None:
     """Scheduler hook (hourly): looks up new scan CVEs only - a no-op, with no API call, when
     CrowdStrike is not configured, a sync is running, or every scan CVE is fresh."""
     if not (get_secret(db, "crowdstrike_client_id") and get_secret(db, "crowdstrike_client_secret")):
+        return None
+    from app.prioritization import intel_feeds
+
+    if not intel_feeds.is_on(db, "crowdstrike"):
         return None
     state = get_crowdstrike_sync_state(db) or {}
     if state.get("status") == "running":

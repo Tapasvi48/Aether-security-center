@@ -16,10 +16,20 @@ done
 PY=${PYTHON:-$(command -v python3.12 || command -v python3.11 || command -v python3)}
 if [ ! -d .venv ]; then "$PY" -m venv .venv; fi
 .venv/bin/pip install -q -r requirements.txt
-if [ ! -d frontend/out ] || [ "$REBUILD" == "1" ]; then
-  (cd frontend && npm install --no-audit --no-fund && npm run build)
-fi
 [ -f .env ] || cp .env.example .env
+# URL prefix (default /edr): from the environment, else .env; the UI is rebuilt when it was built for another prefix
+if [ -z "${EDR_BASE_PATH+x}" ] && grep -qE '^EDR_BASE_PATH=' .env; then
+  export EDR_BASE_PATH="$(grep -E '^EDR_BASE_PATH=' .env | tail -1 | cut -d= -f2-)"
+fi
+BP="${EDR_BASE_PATH-/edr}"; BP="/${BP#/}"; BP="${BP%/}"
+if [ -f frontend/out/index.html ] && ! grep -q "\"$BP/_next/static/" frontend/out/index.html; then
+  echo "The web UI was built for another URL prefix: rebuilding it for '${BP:-/}'"; REBUILD=1
+fi
+if [ ! -d frontend/out ] || [ "$REBUILD" == "1" ]; then
+  (cd frontend && npm install --no-audit --no-fund && EDR_BASE_PATH="$BP" npm run build)
+fi
 HOST=$(grep -E '^HOST=' .env | cut -d= -f2); PORT=$(grep -E '^PORT=' .env | cut -d= -f2)
 [ -n "$DEMO" ] && echo "Sample data mode: data/demo.db (your real database is not used)"
+echo "EDR console: http://${HOST:-127.0.0.1}:${PORT:-8000}${BP}/"
+export EDR_BASE_PATH="$BP"
 exec .venv/bin/uvicorn app.main:app --host "${HOST:-127.0.0.1}" --port "${PORT:-8000}"

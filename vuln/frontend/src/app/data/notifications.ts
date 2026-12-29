@@ -15,14 +15,16 @@ import {
 } from "./governance";
 import { exceptionStatus, exceptionsSlice } from "./remediation";
 import { alertsSlice, backendBase, backendFetch, focusConfigSlice, integrationsSlice } from "./platform";
+import { APP_BASE } from "../../basePath";
 import { inventoryNodesSlice } from "./inventory";
 import { NOTIFY_EVENTS, notifySettingsSlice, type ChannelPrefs, type NotifyEventId } from "./settings";
 
 export const CONSOLE_URL = "https://console.telecomsec.io";
-/** Base of console links in emails: the demo's address, or (live mode) where this console runs. */
+/** Base of console links in emails: the demo's address, or (live mode) where this console runs, with its prefix
+ *  (/vuln behind the one-port gateway). */
 export function consoleUrl(): string {
   if (!isLiveMode()) return CONSOLE_URL;
-  try { return window.location.origin && window.location.origin !== "null" ? window.location.origin : ""; } catch { return ""; }
+  try { return window.location.origin && window.location.origin !== "null" ? window.location.origin + APP_BASE : ""; } catch { return ""; }
 }
 const DAY = 86_400_000;
 const ago = (d: number) => new Date(Date.now() - d * DAY).toISOString();

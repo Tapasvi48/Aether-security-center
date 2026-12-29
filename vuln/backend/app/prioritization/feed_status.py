@@ -93,3 +93,19 @@ def record(
     existing = db.identity_map.get(db.identity_key(IntelFeedStatus, feed))
     if existing is not None:
         db.expire(existing)
+
+
+def record_lookups(db: Session, feed: str, *, started: datetime, attempted: int, fetched: int,
+                   errors: list[str]) -> None:
+    """Status row of a per-CVE lookup source (CIRCL, PoC-in-GitHub, trickest, Sploitus, AttackerKB,
+    GreyNoise): written only when the pass asked the source anything. Every request failing is a
+    failed attempt; some failing is a success with a warning. Does not commit."""
+    if attempted <= 0:
+        return
+    if errors and fetched == 0:
+        record(db, feed, started=started, error=f"{len(errors)} lookup(s) failed: {errors[-1]}",
+               details={"attempted": attempted, "fetched": 0, "failed": len(errors)})
+        return
+    record(db, feed, started=started, item_count=fetched,
+           warning=f"{len(errors)} of {attempted} lookup(s) failed: {errors[-1]}" if errors else None,
+           details={"attempted": attempted, "fetched": fetched, "failed": len(errors)})

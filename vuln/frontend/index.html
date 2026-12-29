@@ -10,7 +10,8 @@
          date pickers, scrollbars) and the page background never flash the wrong palette. -->
     <script>
       try {
-        var m = JSON.parse(localStorage.getItem("tsuvm.ui.mode") || '"light"') === "dark" ? "dark" : "light";
+        // "vuln:" namespace: src/storageNamespace.ts (the old key is read until the console moves it).
+        var m = JSON.parse(localStorage.getItem("vuln:tsuvm.ui.mode") || localStorage.getItem("tsuvm.ui.mode") || '"light"') === "dark" ? "dark" : "light";
         document.documentElement.setAttribute("data-mode", m);
         document.documentElement.style.colorScheme = m;
       } catch (e) {}

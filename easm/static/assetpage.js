@@ -377,7 +377,7 @@
             ${mh.map((x) => `<span class="inline-flex items-center gap-1 rounded-md bg-crit/8 border border-crit/25 text-crit px-1.5 py-0.5 text-[11px]">${ph("x", "text-[11px]")}${esc(x)}</span>`).join("")}
             ${present.map((x) => `<span class="inline-flex items-center gap-1 rounded-md bg-good/8 border border-good/25 text-good px-1.5 py-0.5 text-[11px]">${ph("check", "text-[11px]")}${esc(x)}</span>`).join("")}
             ${!mh.length && !present.length ? `<span class="text-[12px] text-muted">Not recorded</span>` : ""}</div></div>
-          <div class="mt-3 flex flex-wrap items-center gap-3 text-[12px]">${evPill(w)}${w.snapshot_path ? `<a href="/api/easm/web/snapshot?ip=${enc(h.ip)}&port=${w.port}" target="_blank" rel="noopener" class="text-accent hover:underline inline-flex items-center gap-1">${ph("file-code", "text-[13px]")}HTML snapshot</a>` : ""}
+          <div class="mt-3 flex flex-wrap items-center gap-3 text-[12px]">${evPill(w)}${w.snapshot_path ? `<a href="${easmUrl("/api/easm/web/snapshot")}?ip=${enc(h.ip)}&port=${w.port}" target="_blank" rel="noopener" class="text-accent hover:underline inline-flex items-center gap-1">${ph("file-code", "text-[13px]")}HTML snapshot</a>` : ""}
             ${w.favicon_hash != null ? `<span class="text-muted font-mono" title="Favicon hash">favicon ${esc(String(w.favicon_hash))}</span>` : ""}</div>
         </div></section>`; }).join("")}</div>`;
   }

@@ -24,18 +24,19 @@ DEFAULT_DB_PATH = "/data/portal/portal.db"
 
 PORTAL_ROLES = ("admin", "user")
 # Each module (console) behind the portal. env: the PORTAL_<env>_SECRET / _URL / _INTERNAL_URL variables; port: where
-# the console listens when PORTAL_<env>_URL is empty (same host as the portal); redeem / revoke: the console's endpoints
-# for tickets; roles: "none" first (= module off), then the roles an admin can pick; org_roles need an organization.
+# the console listens when PORTAL_<env>_URL is empty (same host as the portal); path: the console's prefix behind the
+# one-port gateway (the default browser URL when PORTAL_GATEWAY=1); redeem / revoke: the console's endpoints for
+# tickets; roles: "none" first (= module off), then the roles an admin can pick; org_roles need an organization.
 PROJECTS = {
-    "easm": {"name": "Aether EASM", "short": "EASM", "env": "EASM", "port": 8770,
+    "easm": {"name": "Aether EASM", "short": "EASM", "env": "EASM", "port": 8770, "path": "/easm",
              "roles": ("none", "viewer", "admin"), "org_roles": (),
              "redeem": "/api/easm/auth/portal", "revoke": "/api/easm/auth/portal/revoke",
              "blurb": "External attack surface: assets, services, exposures and scans."},
-    "vuln": {"name": "VulnManagement", "short": "Vuln", "env": "VULN", "port": 8080,
+    "vuln": {"name": "VulnManagement", "short": "Vuln", "env": "VULN", "port": 8080, "path": "/vuln",
              "roles": ("none", "viewer", "analyst", "admin", "oem", "msp"), "org_roles": ("oem", "msp"),
              "redeem": "/api/auth/portal", "revoke": "/api/auth/portal/revoke",
              "blurb": "Vulnerability inventory, prioritisation and remediation tracking."},
-    "edr": {"name": "EDR Asset Console", "short": "EDR", "env": "EDR", "port": 8765,
+    "edr": {"name": "EDR Asset Console", "short": "EDR", "env": "EDR", "port": 8765, "path": "/edr",
             "roles": ("none", "viewer", "admin"), "org_roles": (),
             "redeem": "/api/auth/portal", "revoke": "/api/auth/portal/revoke",
             "blurb": "Endpoint assets from the EDR: inventory, coverage gaps and asset details."},

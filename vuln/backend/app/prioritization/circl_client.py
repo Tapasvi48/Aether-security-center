@@ -142,6 +142,12 @@ def get_circl_references(
     unique = sorted({c.strip().upper() for c in cve_ids if c and c.strip()})
     if not unique:
         return {}
+    from app.prioritization import intel_feeds
+
+    live = intel_feeds.is_on(db, "circl")
+    if not live:
+        # Switched off (Feeds & external connections): the stored lists, however old, no call.
+        force, max_fetch = False, 0
 
     ttl = get_float_setting(db, "circl_cache_ttl_hours") or 168.0
     cutoff = datetime.now(timezone.utc) - timedelta(hours=ttl)
@@ -156,6 +162,11 @@ def get_circl_references(
             if row.fetched_at >= cutoff
         }
         missing = [cve for cve in unique if cve not in result]
+    if not live:
+        for cve in missing:
+            if cve in cached:
+                result[cve] = list(cached[cve].references or [])
+        return result
     if not missing:
         return result
 
@@ -164,20 +175,28 @@ def get_circl_references(
     if not missing:  # max_fetch=0: cache only
         return result
 
+    from app.prioritization import feed_status
+
     api_base = str(get_setting(db, "circl_api_base"))
+    started = datetime.now(timezone.utc)
+    errors: list[str] = []
+    fetched = 0
     with httpx.Client(timeout=15.0) as client:
         for cve in missing:
             _throttle()
             try:
                 refs = _fetch_one(client, api_base, cve)
-            except Exception:
+            except Exception as exc:
                 logger.exception("CIRCL reference lookup failed for %s", cve)
+                errors.append(f"{cve}: {feed_status.describe_error(exc)}")
                 if cve in cached:
                     result[cve] = list(cached[cve].references or [])  # keep stale data
                 continue
+            fetched += 1
             row = cached.get(cve) or CirclCache(cve_id=cve)
             row.references = refs
             db.add(row)
             result[cve] = refs
+    feed_status.record_lookups(db, "circl", started=started, attempted=len(missing), fetched=fetched, errors=errors)
     db.commit()
     return result

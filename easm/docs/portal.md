@@ -60,7 +60,7 @@ Portal settings (`aether-portal` service): `PORTAL_PORT` (8700), `PORTAL_DB_PATH
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORTAL_SECRET` | empty (off) | The secret shared with the portal: the same value as the portal's `PORTAL_EASM_SECRET`. At least 32 characters; shorter or empty switches portal sign-in off and every ticket is refused. Use a different secret for VulnManagement. Generate one with `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`. |
-| `PORTAL_URL` | empty | The portal's address as the browser sees it, e.g. `https://vm.example:8700/`. Empty = the same host the browser used for this console, port 8700, same scheme. |
+| `PORTAL_URL` | empty | The portal's address as the browser sees it, e.g. `https://vm.example:8700/`. Empty = the same host the browser used for this console, port 8700, same scheme. Behind the one-port gateway use `/` (the portal sits at the root of the same origin): the sign-in page then links to `/?app=easm`, and with `PORTAL_ONLY=1` goes there by itself. |
 | `PORTAL_ONLY` | `0` | `1`: the sign-in page only offers "Sign in with Aether Portal". The local password form stays reachable at `/?local=1` (break-glass for admins). Has no effect while `PORTAL_SECRET` is off. |
 
 Example (docker compose, `environment:` of the EASM console):

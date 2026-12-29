@@ -71,9 +71,10 @@ Needs Python 3.11+ and Node 22 (for the UI build). `HOST` / `PORT` come from `ed
 | `DB_PATH` | `data/edr_assets.db` (`/data/edr_assets.db` in the image) | SQLite database; `uploads/` sits next to it |
 | `DEMO` | off | `1`: sample data in a separate `demo.db`, syncing off |
 | `HOST` / `PORT` | `127.0.0.1` / `8765` (`0.0.0.0` in the image) | Listen address |
+| `EDR_BASE_PATH` | `/edr` | URL prefix (Security Center one-port gateway: `http://<vm>:8080/edr/`). Build-time for the UI (`--build-arg EDR_BASE_PATH=...`, `./run.sh` passes it) and run-time for the server: keep them the same. `""` = the console at the root. Requests without the prefix still work on the console's own port; `/` redirects to `/edr/` |
 | `TZ` | `UTC` | Time zone for schedules and reports |
 | `PORTAL_SECRET` | empty | Security Center sign-in: the portal's `PORTAL_EDR_SECRET` (32+ characters). Empty = standalone, as above |
-| `PORTAL_URL` | empty (this host, port 8700) | The portal as the browser reaches it |
+| `PORTAL_URL` | empty (this host, port 8700; behind the gateway: `/`) | The portal as the browser reaches it. `/` = the portal at the root of the gateway's address (one VM, one port): browsers without a session go to `/?app=edr` |
 | `PORTAL_ONLY` | off | Reported to the UI; with `PORTAL_SECRET` the console already sends every browser to the portal |
 | `EDR_ROLE` | empty | `mirror` on the VM: read-only copy of the laptop console |
 | `EDR_MIRROR_URL` / `EDR_MIRROR_TOKEN` | empty | Laptop: the VM's console and the token it accepts. VM: `EDR_MIRROR_TOKEN` only |

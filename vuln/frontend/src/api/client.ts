@@ -1,7 +1,9 @@
 import axios from "axios";
+import { APP_BASE } from "../basePath";
 
 export const apiClient = axios.create({
-  baseURL: (["same-origin", "/"].includes(import.meta.env.VITE_API_BASE_URL ?? "") ? "" : import.meta.env.VITE_API_BASE_URL || "http://localhost:8000"),
+  // same-origin: the API is under the console's own prefix (/vuln/api/... behind the one-port gateway).
+  baseURL: (["same-origin", "/"].includes(import.meta.env.VITE_API_BASE_URL ?? "") ? APP_BASE : import.meta.env.VITE_API_BASE_URL || "http://localhost:8000"),
 });
 
 // --- session ------------------------------------------------------------------------------

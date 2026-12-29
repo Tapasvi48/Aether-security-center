@@ -139,13 +139,17 @@ def _is_last_active_admin(db: Session, user: User) -> bool:
 
 
 def _portal_link(request: Request) -> str:
+    """The portal's address for a browser, opened on this console's tile: PORTAL_URL (may be relative: "/" under the
+    one-port gateway, where the portal is at the root) + "?app=vuln", else this host on port 8700."""
     url = portal_ticket.portal_url()
-    if url:
-        return url
-    host = request.url.hostname or "localhost"
-    if ":" in host:  # IPv6 literal
-        host = f"[{host}]"
-    return f"{request.url.scheme}://{host}:{portal_ticket.PORTAL_PORT}/"
+    if not url:
+        host = request.url.hostname or "localhost"
+        if ":" in host:  # IPv6 literal
+            host = f"[{host}]"
+        url = f"{request.url.scheme}://{host}:{portal_ticket.PORTAL_PORT}/"
+    if "?" not in url and "#" not in url:
+        url += "?app=vuln"
+    return url
 
 
 def _portal_failed(request: Request, reason: str, status_code: int = 400) -> HTMLResponse:
@@ -229,11 +233,19 @@ def portal_sign_in(request: Request, ticket: str = "", db: Session = Depends(get
 
 
 def _portal_app_base() -> str:
-    """Where the console's UI is. Empty = this same address (the VM: nginx serves the UI and /api on one port).
-    On the laptop the UI (Vite, :5173) and the API (:8000) are separate: PORTAL_APP_URL=http://localhost:5173."""
+    """Where the console's UI is, without a trailing slash. Default: this same address under VULN_BASE_PATH ("/vuln";
+    the image serves the UI and /api on one port, the one-port gateway passes /vuln/* here).
+    On the laptop the UI (Vite, :5173) and the API (:8000) are separate: PORTAL_APP_URL=http://localhost:5173 (an
+    address with no path gets VULN_BASE_PATH added, where Vite serves the UI; one with a path is used as given)."""
+    from urllib.parse import urlsplit
+
+    from app.base_path import base_path
+
     base = os.environ.get("PORTAL_APP_URL", "").strip().rstrip("/")
     if not base.lower().startswith(("http://", "https://")) or any(c in base for c in "#?\\ \r\n"):
-        return ""
+        return base_path()
+    if not urlsplit(base).path:
+        base += base_path()
     return base
 
 

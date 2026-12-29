@@ -2,6 +2,7 @@
  * OWNER: platform area. Alerts and alert rules, compliance frameworks, integrations, and the
  * small query language (FIND … WITH … THAT …) used by rules and compliance evidence.
  */
+import { APP_BASE } from "../../basePath";
 import { useSyncExternalStore } from "react";
 import { createSlice, isLiveMode, uid } from "./store";
 import { assetsSlice, vulnsSlice, casesSlice, findingsSlice, ticketsSlice, workflowsSlice, notificationsSlice, logActivity, currentUser, type Asset, type Vulnerability, type RemediationCase, type Ticket, type Finding, type ScoredVuln, type CasePriority } from "./core";
@@ -795,16 +796,27 @@ export function getBackendToken() { return backendToken; }
 export function envBackendUrl(): string {
   let v = "";
   try { v = String((import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL ?? "").trim(); } catch { return ""; }
-  // "same-origin" (or "/"): the console is served by the same host as the API (the production / offline
-  // image: nginx serves the build and proxies /api), so the API is wherever the page came from.
+  // "same-origin" (or "/"): the console is served by the same host as the API (the image serves the build and
+  // the API on one port), so the API is wherever the page came from, under the console's prefix (/vuln behind the
+  // one-port gateway: /vuln/api/...).
   if (v === "same-origin" || v === "/") {
-    try { return window.location.origin; } catch { return ""; }
+    try { return window.location.origin + APP_BASE; } catch { return ""; }
   }
   return v;
 }
+/** A backend address saved before the one-port gateway as this page's own origin with no path ("http://vm:8080")
+ *  means this console: it is now under the prefix ("http://vm:8080/vuln"), where the gateway sends /vuln/api. */
+function onThisPrefix(url: string): string {
+  if (!APP_BASE) return url;
+  try {
+    const u = new URL(url);
+    if (u.origin === window.location.origin && (u.pathname === "/" || u.pathname === "")) return u.origin + APP_BASE;
+  } catch { /* not a URL: as given */ }
+  return url;
+}
 export function backendBase(): string {
   const b = backendSlice.get();
-  const url = b.baseUrl.trim() || (b.forceDemo ? "" : envBackendUrl());
+  const url = (b.baseUrl.trim() ? onThisPrefix(b.baseUrl.trim()) : "") || (b.forceDemo ? "" : envBackendUrl());
   return url.replace(/\/+$/, "");
 }
 export function isBackendUrl(u: string) { return /^https?:\/\/[^\s/]+/i.test(u.trim()); }

@@ -38,7 +38,7 @@ def _redeem(client, ticket):
 def _token_from(r):
     assert r.status_code == 302, r.text
     loc = r.headers["location"]
-    assert loc.startswith("/#portal_token=")
+    assert loc.startswith("/vuln/#portal_token=")  # the UI under VULN_BASE_PATH (default /vuln)
     return unquote(loc.split("=", 1)[1])
 
 
@@ -222,7 +222,7 @@ def test_status_exposes_the_portal_settings(client, db, portal, monkeypatch):
     assert client.get("/api/auth/status").json()["portal"] == {"enabled": True, "url": "https://vm.example:8700", "only": True}
     _setup_admin(client)
     r = _redeem(client, _ticket(aud="easm"))
-    assert 'href="https://vm.example:8700"' in r.text
+    assert 'href="https://vm.example:8700?app=vuln"' in r.text
 
 
 def test_failure_page_escapes_the_reason(client, db, portal):
@@ -246,11 +246,18 @@ def test_expired_jtis_are_dropped(client, db, portal):
 
 def test_portal_app_url_sends_the_browser_to_the_ui(monkeypatch):
     from app.api.routes import auth_routes
+    monkeypatch.delenv("VULN_BASE_PATH", raising=False)
     monkeypatch.setenv("PORTAL_APP_URL", "http://localhost:5173/")
-    assert auth_routes._portal_app_base() == "http://localhost:5173"
+    assert auth_routes._portal_app_base() == "http://localhost:5173/vuln"   # Vite serves the UI under the prefix
+    monkeypatch.setenv("PORTAL_APP_URL", "http://localhost:5173/console/")
+    assert auth_routes._portal_app_base() == "http://localhost:5173/console"   # a path is used as given
     for bad in ("javascript:alert(1)", "localhost:5173", "http://x/#y", ""):
         monkeypatch.setenv("PORTAL_APP_URL", bad)
-        assert auth_routes._portal_app_base() == ""
+        assert auth_routes._portal_app_base() == "/vuln"
+    monkeypatch.setenv("VULN_BASE_PATH", "")
+    assert auth_routes._portal_app_base() == ""
+    monkeypatch.setenv("PORTAL_APP_URL", "http://localhost:5173/")
+    assert auth_routes._portal_app_base() == "http://localhost:5173"
 
 
 def test_with_portal_on_sign_in_is_required_before_any_account_exists(db, portal):

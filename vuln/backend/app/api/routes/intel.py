@@ -17,6 +17,12 @@ GET  /api/intel/new             "new this week": CVEs newly published (NVD), add
                                 (7), source, lob, confirmed, kev, severity, has_case, search;
                                 keyset paging (after = next_cursor). First page cached.
 
+GET  /api/intel/feeds           Feeds & external connections: every outside source prioritization uses,
+                                with its on/off switch, hosts, last sync / result / error and items held.
+PUT  /api/intel/feeds/{id}      admin: {"enabled": bool}. An off feed makes no outbound call.
+POST /api/intel/feeds/{id}/test admin: one small request to the feed (nothing stored); 403 in offline
+                                mode and on the VM's read-only copy. See app/prioritization/intel_feeds.py.
+
 See app/prioritization/intel_refresh.py for what a refresh does.
 """
 
@@ -203,3 +209,75 @@ def new_vulnerabilities(days: int = Query(default=7, ge=1, le=90), source: str =
         "advisory_intervals": {k: v.get("interval_hours") for k, v in sources.items() if v.get("enabled")},
     }
     return out
+
+
+# ---------------------------------------------------------------------------
+# Feeds & external connections: one switch and one test per outside source
+# (app/prioritization/intel_feeds.py).
+# GET  /api/intel/feeds              every feed: switch, state, hosts, last sync / result / error, items
+# PUT  /api/intel/feeds/{id}         admin: {"enabled": bool}
+# POST /api/intel/feeds/{id}/test    admin: one small request to the feed, nothing stored; 403 in
+#                                    offline mode and on the VM's read-only copy (VULN_ROLE=mirror)
+# ---------------------------------------------------------------------------
+
+
+class FeedSwitchIn(BaseModel):
+    enabled: bool
+
+
+def _feed_or_404(feed_id: str):
+    from app.prioritization import intel_feeds
+
+    feed = intel_feeds.BY_ID.get(feed_id)
+    if feed is None:
+        raise HTTPException(status_code=404, detail=f"Unknown feed: {feed_id}")
+    return feed
+
+
+def _require_admin(action: str) -> None:
+    from app import auth
+
+    user = auth.current_user.get()
+    if user is not None and user.role != "admin":
+        raise HTTPException(status_code=403, detail=f"Only an admin can {action}")
+
+
+@router.get("/feeds")
+def list_feeds(db: Session = Depends(get_db)) -> dict:
+    from app.prioritization import intel_feeds
+
+    return intel_feeds.list_feeds(db)
+
+
+@router.put("/feeds/{feed_id}")
+def set_feed(feed_id: str, payload: FeedSwitchIn, db: Session = Depends(get_db)) -> dict:
+    from app import mirror
+    from app.prioritization import intel_feeds
+
+    feed = _feed_or_404(feed_id)
+    _require_admin("switch a feed on or off")
+    if mirror.is_mirror():
+        raise HTTPException(status_code=403, detail="mirror_read_only")
+    intel_feeds.set_enabled(db, feed.id, payload.enabled)
+    row = next(r for r in intel_feeds.list_feeds(db)["feeds"] if r["id"] == feed.id)
+    return row
+
+
+@router.post("/feeds/{feed_id}/test")
+def test_feed(feed_id: str, db: Session = Depends(get_db)) -> dict:
+    from app import mirror
+    from app.prioritization import intel_feeds
+
+    feed = _feed_or_404(feed_id)
+    _require_admin("test a feed")
+    if mirror.is_mirror():
+        raise HTTPException(status_code=403, detail=(
+            "mirror_read_only: this console is the VM's read-only copy and makes no outbound calls. "
+            "Test the feed on the laptop console."))
+    public = feed.group not in ("crowdstrike", "ai")
+    if net_guard.offline_mode() or (public and net_guard.offline()):
+        raise HTTPException(status_code=403, detail=(
+            "offline_mode: offline mode is on (OFFLINE_MODE) - this installation makes no outbound calls, so a "
+            "feed cannot be tested here." if net_guard.offline_mode() else
+            "offline_mode: public threat intel is offline (PUBLIC_INTEL_OFFLINE) - public feeds are never contacted."))
+    return intel_feeds.test_feed(db, feed.id)

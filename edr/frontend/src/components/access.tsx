@@ -5,7 +5,7 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { CloudOff, Eye, LogOut, RefreshCw, ServerCog } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, isPortalUrl } from "@/lib/api";
 import { fmtDt, fmtRel } from "@/lib/format";
 import { Badge } from "./ui";
 
@@ -47,7 +47,7 @@ function PortalUser() {
     let to = "/";
     try {
       const r = await api<any>("/api/auth/logout", { method: "POST" });
-      if (r?.portal) to = r.portal;
+      if (isPortalUrl(r?.portal)) to = r.portal;
     } catch {}
     window.location.href = to;
   };

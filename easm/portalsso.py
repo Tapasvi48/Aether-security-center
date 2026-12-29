@@ -66,14 +66,28 @@ def portal_only():
 
 def portal_url():
     """The portal's address as the browser sees it (PORTAL_URL), or "" when the page should work it out itself
-    (same host, port 8700). Only an http(s) address is passed on."""
+    (same host, port 8700). Only an http(s) address or a path on this same origin ("/" on the one-port gateway, where
+    the portal sits at the root) is passed on."""
     u = os.environ.get("PORTAL_URL", "").strip()
-    return u if re.match(r"^https?://[^\s\"'<>]+$", u, re.I) else ""
+    if re.match(r"^https?://[^\s\"'<>]+$", u, re.I):
+        return u
+    if re.match(r"^/(?![/\\])[^\s\"'<>\\]*$", u):
+        return u
+    return ""
+
+
+def portal_link():
+    """Where a "Sign in with Aether Portal" link goes. A same-origin path gets ?app=easm, so the portal knows which
+    console sent the browser ("/" -> "/?app=easm"); an absolute address is used as given."""
+    u = portal_url()
+    if u.startswith("/") and "app=" not in u:
+        u += ("&" if "?" in u else "?") + "app=easm"
+    return u
 
 
 def config():
     """What the (unauthenticated) sign-in page needs to know. No secret, no user data."""
-    return {"enabled": enabled(), "url": portal_url(), "only": portal_only()}
+    return {"enabled": enabled(), "url": portal_link(), "only": portal_only()}
 
 
 def b64url(raw):

@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import attribution, auth, confidence, db, evidence, firstscan, integrations, intel, ml, notify, policy, priority, remote, scanner, sources, sso, vulnview
@@ -30,7 +30,7 @@ from . import attribution, auth, confidence, db, evidence, firstscan, integratio
 # findings counted as confirmed: measured by an active engine. Passive-only claims stay visible but out of counts/scores.
 CONF = evidence.counted_sql("source", with_likely=True)
 from .cache import cached_call
-from . import gzipbody, mirror, nettrust, sync, ui_certweb
+from . import basepath, gzipbody, mirror, nettrust, sync, ui_certweb
 
 # the VM mirror (EASM_ROLE=mirror) shows the laptop's pushed state and nothing reaches out from it (easm/mirror.py)
 if mirror.is_mirror():
@@ -1318,7 +1318,9 @@ def _not_in_a_seed(unknown):
 
 
 def _node_public_base(request: Request):
-    return (os.environ.get("EASM_PUBLIC_URL", "").strip() or str(request.base_url)).rstrip("/")
+    """The console address a scanner posts to: EASM_PUBLIC_URL, else the address this request came in on; under
+    EASM_BASE_PATH when the page that asked is (auth.public_base), so a scanner works through the one-port gateway."""
+    return auth.public_base(request)
 
 
 def _node_row(row):
@@ -5290,16 +5292,25 @@ def _ops_startup():
 
 
 # ------------------------------------------------------------------ static SPA
+def _index_page():
+    """index.html with its asset URLs under EASM_BASE_PATH and window.EASM_BASE set (easm/basepath.py)."""
+    with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as fh:
+        html = basepath.rewrite_index(fh.read())
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/")
 def index():
-    return FileResponse(os.path.join(STATIC, "index.html"))
+    return _index_page()
 
 
 @app.exception_handler(404)
 def spa_fallback(request: Request, exc):
     if request.url.path.startswith("/api/"):
         return JSONResponse({"detail": "Not found"}, status_code=404)
-    return FileResponse(os.path.join(STATIC, "index.html"))
+    if request.url.path.startswith(("/static/", "/shots/")):
+        return PlainTextResponse("Not found", status_code=404)   # a missing file is a 404, never the page shell
+    return _index_page()
 
 
 if os.path.isdir(STATIC):
@@ -5308,3 +5319,7 @@ if os.path.isdir(STATIC):
 _SHOTS = os.path.join(os.path.dirname(db.DB_PATH), "screenshots")
 os.makedirs(_SHOTS, exist_ok=True)
 app.mount("/shots", StaticFiles(directory=_SHOTS), name="shots")
+
+# the one-port gateway: /easm/... is this console too (EASM_BASE_PATH). Added last so it runs first, before auth and
+# routing see the path.
+app.add_middleware(basepath.PrefixMiddleware)

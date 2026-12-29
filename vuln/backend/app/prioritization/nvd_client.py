@@ -228,6 +228,11 @@ def get_cve_enrichment(
     unique = sorted({c.strip().upper() for c in cve_ids if c and c.strip()})
     if not unique:
         return {}
+    from app.prioritization import intel_feeds
+
+    if (fetch_missing or force) and not intel_feeds.is_on(db, FEED_ID):
+        # Switched off (Feeds & external connections): cache only, stale rows included.
+        fetch_missing, force = False, False
 
     ttl = get_float_setting(db, "nvd_cache_ttl_hours") or 168.0
     cutoff = datetime.now(timezone.utc) - timedelta(hours=ttl)
@@ -304,6 +309,10 @@ def refresh_missing_cvss(db: Session, cve_ids: list[str], *, max_fetch: int | No
     unique = sorted({c.strip().upper() for c in cve_ids if c and c.strip()})
     if not unique:
         return out
+    from app.prioritization import intel_feeds
+
+    if not intel_feeds.is_on(db, FEED_ID):
+        return out  # switched off: nothing is asked; the stored records stay as they are
     ttl = get_float_setting(db, "nvd_cache_ttl_hours") or 168.0
     cutoff = datetime.now(timezone.utc) - timedelta(hours=ttl)
     cached = {row.cve_id: row for row in db.query(CveEnrichment).filter(CveEnrichment.cve_id.in_(unique)).all()}

@@ -63,9 +63,17 @@ def portal_only():
 
 
 def portal_url():
-    """PORTAL_URL (the portal as the browser sees it) when it is a plain http(s) address, else ""."""
-    u = os.environ.get("PORTAL_URL", "").strip().rstrip("/")
+    """PORTAL_URL (the portal as the browser sees it) when it is a plain http(s) address, or a path on this origin
+    ("/" behind the Security Center one-port gateway, where the portal is at the root), else ""."""
+    raw = os.environ.get("PORTAL_URL", "").strip()
+    if re.match(r"^/(?![/\\])[A-Za-z0-9._~/-]*$", raw):      # relative: "/" or "/portal" (never "//host")
+        return raw.rstrip("/") or "/"
+    u = raw.rstrip("/")
     return u if re.match(r"^https?://[^\s\"'<>]+$", u, re.I) else ""
+
+
+def portal_url_relative():
+    return portal_url().startswith("/")
 
 
 # ------------------------------------------------------------------ encoding

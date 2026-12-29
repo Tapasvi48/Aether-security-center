@@ -131,7 +131,7 @@
   /* ---------------------------------------------------------------- the page */
   async function domains(v) {
     const rq = state.routeQuery || {}, prev = state.dnames || {};
-    let kept = {}; try { kept = JSON.parse(localStorage.getItem("easm.domainCols") || "{}") || {}; } catch (_e) { /* defaults */ }
+    let kept = {}; try { kept = JSON.parse(localStorage.getItem(EASM_LS + "easm.domainCols") || "{}") || {}; } catch (_e) { /* defaults */ }
     const S = state.dnames = { q: rq.q || "", page: Math.max(1, +rq.page || 1), size: [25, 50, 100, 200].includes(+rq.size) ? +rq.size : prev.size || 25, sort: rq.sort || "", dir: rq.dir === "desc" ? "desc" : "asc",
       f: Object.fromEntries(KEYS.map((k) => [k, EX.list(rq[k])])), sel: new Set(), all: false, cols: Object.fromEntries(COLS.map((c) => [c.id, c.id in kept ? kept[c.id] !== false : !c.off])) };
     S.cols.name = true;
@@ -226,7 +226,7 @@
     };
     let tm; $("#dn-q", v).oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => { S.q = e.target.value.trim(); S.page = 1; clearSel(); load(); }, 250); };
     $("#dn-csv", v).onclick = () => EX.download(`/domains/list?${EX.qs({ ...params(), format: "csv" })}`, `${fmt(data.total || 0)} names`);
-    $("#dn-cols", v).onclick = (e) => { e.stopPropagation(); const redo = () => { try { localStorage.setItem("easm.domainCols", JSON.stringify(S.cols)); } catch (_e) { /* private window */ } head(); draw(); };
+    $("#dn-cols", v).onclick = (e) => { e.stopPropagation(); const redo = () => { try { localStorage.setItem(EASM_LS + "easm.domainCols", JSON.stringify(S.cols)); } catch (_e) { /* private window */ } head(); draw(); };
       TU.columns(e.currentTarget, { items: COLS.map((c) => ({ id: c.id, label: c.label, on: S.cols[c.id], locked: c.lock })), onToggle: (id, on) => { S.cols[id] = on; redo(); }, onAll: () => { COLS.forEach((c) => { S.cols[c.id] = true; }); redo(); } }); };
     head(); own(); await load();
   }
