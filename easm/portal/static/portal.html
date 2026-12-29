@@ -1,0 +1,686 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#2f6bed">
+<meta name="referrer" content="no-referrer">
+<title>Aether Portal</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f5bea'/%3E%3Ccircle cx='16' cy='16.5' r='9.6' fill='none' stroke='%23fff' stroke-width='2.4'/%3E%3Ccircle cx='16' cy='16.5' r='2.5' fill='%23fff'/%3E%3Ccircle cx='23.4' cy='9.3' r='3.4' fill='%23ff7a45' stroke='%23fff' stroke-width='1.3'/%3E%3C/svg%3E">
+<script>
+/* theme before first paint: saved choice (aether.theme = dark|light) or the OS setting, as in the console */
+(function () { try { var t = localStorage.getItem("aether.theme"), d = t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  var r = document.documentElement; r.classList.toggle("dark", d); r.style.colorScheme = d ? "dark" : "light"; } catch (e) {} })();
+</script>
+<style>
+/* fonts come from this server (the VM has no internet); system fonts if the files are missing */
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap; src: url(/fonts/Inter-latin-1.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap; src: url(/fonts/Inter-latin-ext-0.woff2) format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 800; font-display: swap; src: url(/fonts/JetBrainsMono-latin-1.woff2) format("woff2"); }
+
+/* same tokens as the console (easm/static/index.html) so the two read as one product */
+:root { color-scheme: light; --ease: cubic-bezier(.22,.8,.3,1);
+  --c-bg: 244 246 250; --c-surface: 255 255 255; --c-surface2: 241 244 249; --c-elevated: 230 236 245;
+  --c-border: 226 231 239; --c-borderStrong: 196 205 219;
+  --c-fg: 22 32 44; --c-fg2: 63 75 90; --c-muted: 100 111 125;
+  --c-accent: 42 99 224; --c-accent-solid: 47 107 237; --c-good: 10 125 80; --c-warn: 150 88 0; --c-crit: 200 30 30;
+  --shadow-card: 0 1px 2px rgba(16,24,40,.05); }
+html.dark { color-scheme: dark;
+  --c-bg: 14 19 26; --c-surface: 21 27 36; --c-surface2: 27 35 48; --c-elevated: 35 45 59;
+  --c-border: 42 52 65; --c-borderStrong: 58 70 86;
+  --c-fg: 230 235 241; --c-fg2: 185 195 207; --c-muted: 143 154 168;
+  --c-accent: 91 147 255; --c-accent-solid: 47 107 237; --c-good: 52 195 137; --c-warn: 229 164 59; --c-crit: 242 102 95;
+  --shadow-card: 0 1px 2px rgba(0,0,0,.4); }
+* { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
+html, body { margin: 0; }
+body { background: rgb(var(--c-bg)); color: rgb(var(--c-fg)); font: 14px/1.45 "Inter", ui-sans-serif, system-ui, sans-serif; min-height: 100vh; }
+h1, h2, h3 { letter-spacing: -0.015em; margin: 0; text-wrap: balance; }
+p { text-wrap: pretty; }
+a { color: rgb(var(--c-accent)); }
+.mono { font-family: "JetBrains Mono", ui-monospace, monospace; letter-spacing: -0.01em; }
+.muted { color: rgb(var(--c-muted)); }
+.hidden { display: none !important; }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+*:focus-visible { outline: 2px solid rgb(var(--c-accent-solid)); outline-offset: 2px; border-radius: 8px; }
+.card { background: rgb(var(--c-surface)); border: 1px solid rgb(var(--c-border)); border-radius: 12px; box-shadow: var(--shadow-card); }
+.eyebrow { text-transform: uppercase; letter-spacing: .08em; font-size: 10.5px; color: rgb(var(--c-muted)); font-weight: 700; }
+.lbl { display: block; font-size: 12px; color: rgb(var(--c-muted)); font-weight: 500; margin: 0 0 5px; }
+input[type=text], input[type=password], input[type=email], input[type=search], select {
+  width: 100%; height: 38px; padding: 0 12px; border-radius: 8px; border: 1px solid rgb(var(--c-border)); font: inherit;
+  background: rgb(var(--c-surface)); color: rgb(var(--c-fg)); transition: border-color .15s var(--ease), box-shadow .15s var(--ease); }
+input:focus, select:focus { outline: none; border-color: rgb(var(--c-accent-solid)); box-shadow: 0 0 0 3px rgb(var(--c-accent-solid) / .18); }
+input:disabled { background: rgb(var(--c-surface2)); color: rgb(var(--c-muted)); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 36px; padding: 0 14px; border-radius: 8px;
+  font: 500 13px/1 "Inter", ui-sans-serif, system-ui, sans-serif; cursor: pointer; border: 1px solid transparent; white-space: nowrap;
+  transition: background .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease), transform .12s var(--ease); }
+.btn:active:not(:disabled) { transform: scale(.98); }
+.btn:disabled { opacity: .55; cursor: default; }
+.btn-accent { background: rgb(var(--c-accent-solid)); color: #fff; font-weight: 600; box-shadow: 0 1px 2px rgba(47,107,237,.35); }
+.btn-accent:hover:not(:disabled) { background: #245cd4; }
+.btn-ghost { background: rgb(var(--c-surface)); color: rgb(var(--c-fg2)); border-color: rgb(var(--c-border)); }
+.btn-ghost:hover:not(:disabled) { border-color: rgb(var(--c-borderStrong)); color: rgb(var(--c-fg)); background: rgb(var(--c-surface2)); }
+.btn-danger { background: rgb(var(--c-surface)); color: rgb(var(--c-crit)); border-color: rgb(var(--c-crit) / .35); }
+.btn-danger:hover:not(:disabled) { background: rgb(var(--c-crit) / .08); }
+.btn-sm { height: 30px; padding: 0 10px; font-size: 12.5px; }
+.btn-icon { width: 36px; padding: 0; }
+.err { color: rgb(var(--c-crit)); font-size: 13px; min-height: 18px; margin: 10px 0 0; }
+.ok { color: rgb(var(--c-good)); }
+svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* brand */
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand-mark { width: 30px; height: 30px; flex: none; }
+.brand-word { font-weight: 700; font-size: 20px; letter-spacing: -0.02em; color: rgb(var(--c-fg)); }
+.pill { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+  background: rgb(var(--c-surface2)); color: rgb(var(--c-fg2)); border: 1px solid rgb(var(--c-border)); white-space: nowrap; }
+.pill.accent { background: rgb(var(--c-accent) / .1); color: rgb(var(--c-accent)); border-color: rgb(var(--c-accent) / .25); }
+.pill.good { background: rgb(var(--c-good) / .1); color: rgb(var(--c-good)); border-color: rgb(var(--c-good) / .25); }
+.pill.warn { background: rgb(var(--c-warn) / .1); color: rgb(var(--c-warn)); border-color: rgb(var(--c-warn) / .3); }
+.pill.crit { background: rgb(var(--c-crit) / .08); color: rgb(var(--c-crit)); border-color: rgb(var(--c-crit) / .25); }
+
+/* sign-in */
+.center { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+.auth { width: 100%; max-width: 400px; padding: 30px 30px 26px; }
+.auth h1 { font-size: 20px; margin: 22px 0 4px; }
+.auth .sub { color: rgb(var(--c-muted)); margin: 0 0 22px; font-size: 13.5px; }
+.field { margin: 0 0 14px; }
+.auth .btn { width: 100%; height: 40px; margin-top: 6px; }
+.auth-foot { margin-top: 18px; font-size: 12px; color: rgb(var(--c-muted)); text-align: center; }
+
+/* shell */
+.topbar { position: sticky; top: 0; z-index: 20; background: rgb(var(--c-surface)); border-bottom: 1px solid rgb(var(--c-border)); }
+.topbar-in { max-width: 1240px; margin: 0 auto; height: 60px; padding: 0 24px; display: flex; align-items: center; gap: 22px; }
+.tabs { display: flex; gap: 4px; }
+.tab { height: 34px; padding: 0 12px; border-radius: 8px; border: 0; background: none; color: rgb(var(--c-fg2)); font: 500 13.5px "Inter", system-ui, sans-serif;
+  cursor: pointer; display: inline-flex; align-items: center; gap: 7px; }
+.tab:hover { background: rgb(var(--c-surface2)); color: rgb(var(--c-fg)); }
+.tab.on { background: rgb(var(--c-accent) / .1); color: rgb(var(--c-accent)); font-weight: 600; }
+.spacer { flex: 1; }
+.who { display: flex; align-items: center; gap: 10px; position: relative; }
+.avatar { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 12px;
+  background: rgb(var(--c-accent) / .14); color: rgb(var(--c-accent)); }
+.menu { position: absolute; right: 0; top: 44px; min-width: 210px; padding: 6px; z-index: 30; }
+.menu button { width: 100%; justify-content: flex-start; border: 0; background: none; height: 34px; padding: 0 10px; border-radius: 7px; color: rgb(var(--c-fg2));
+  font: 500 13px "Inter", system-ui, sans-serif; display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.menu button:hover { background: rgb(var(--c-surface2)); color: rgb(var(--c-fg)); }
+.menu .meta { padding: 8px 10px 10px; border-bottom: 1px solid rgb(var(--c-border)); margin-bottom: 6px; }
+main { max-width: 1240px; margin: 0 auto; padding: 30px 24px 60px; }
+.head { display: flex; align-items: flex-end; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
+.head h2 { font-size: 22px; }
+.head p { margin: 4px 0 0; color: rgb(var(--c-muted)); }
+.anim { animation: fade .32s var(--ease); } @keyframes fade { from { opacity: 0; transform: translateY(6px); } }
+
+/* app tiles */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 18px; }
+.tile { text-decoration: none; display: flex; flex-direction: column; gap: 14px; padding: 22px; text-align: left; font: inherit; color: inherit; cursor: pointer; width: 100%;
+  transition: border-color .2s var(--ease), box-shadow .2s var(--ease), transform .2s var(--ease); }
+.tile:hover:not(.off) { border-color: rgb(var(--c-accent) / .55); box-shadow: 0 10px 24px -14px rgba(16,24,40,.35); transform: translateY(-1px); }
+.tile.off { cursor: not-allowed; opacity: .62; filter: grayscale(.7); }
+.tile .row { display: flex; align-items: center; gap: 12px; }
+.tile .ico { width: 44px; height: 44px; border-radius: 11px; display: grid; place-items: center; flex: none; color: #fff; }
+.tile .ico svg { width: 22px; height: 22px; stroke: #fff; }
+.ico.easm { background: linear-gradient(135deg, #3567ff, #1531a8); }
+.ico.vuln { background: linear-gradient(135deg, #ff8a4c, #d9480f); }
+.tile h3 { font-size: 16.5px; }
+.tile .desc { color: rgb(var(--c-muted)); margin: 0; font-size: 13.5px; }
+.tile .foot { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 14px; border-top: 1px solid rgb(var(--c-border)); flex-wrap: wrap; }
+.tile .go { margin-left: auto; color: rgb(var(--c-accent)); font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; gap: 5px; }
+.tile .url { font-size: 11.5px; color: rgb(var(--c-muted)); }
+
+/* tables */
+.tbl-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th { text-align: left; font-weight: 500; color: rgb(var(--c-muted)); font-size: 12px; white-space: nowrap; background: rgb(var(--c-surface2)); padding: 9px 14px; border-bottom: 1px solid rgb(var(--c-border)); }
+td { padding: 11px 14px; border-bottom: 1px solid rgb(var(--c-border)); vertical-align: middle; font-size: 13.5px; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover { background: rgb(var(--c-surface2) / .6); }
+td.nowrap, th.nowrap { white-space: nowrap; }
+.actions { display: flex; gap: 6px; justify-content: flex-end; }
+.cell-sub { font-size: 12px; color: rgb(var(--c-muted)); }
+.toolbar { display: flex; gap: 10px; align-items: center; padding: 12px 14px; border-bottom: 1px solid rgb(var(--c-border)); flex-wrap: wrap; }
+.toolbar input[type=search] { max-width: 300px; height: 34px; }
+.toolbar select { width: auto; height: 34px; }
+.pager { display: flex; gap: 8px; align-items: center; justify-content: flex-end; padding: 10px 14px; border-top: 1px solid rgb(var(--c-border)); font-size: 12.5px; color: rgb(var(--c-muted)); }
+.detail { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: rgb(var(--c-muted)); }
+.empty { padding: 36px; text-align: center; color: rgb(var(--c-muted)); }
+
+/* dialogs */
+dialog { border: 1px solid rgb(var(--c-border)); border-radius: 14px; padding: 0; background: rgb(var(--c-surface)); color: rgb(var(--c-fg));
+  width: min(560px, calc(100vw - 32px)); box-shadow: 0 24px 60px -20px rgba(0,0,0,.45); }
+dialog::backdrop { background: rgba(10,16,26,.45); }
+.dlg-h { padding: 18px 22px 0; display: flex; align-items: center; gap: 10px; }
+.dlg-h h3 { font-size: 17px; }
+.dlg-b { padding: 16px 22px 4px; }
+.dlg-f { padding: 14px 22px 18px; display: flex; gap: 8px; justify-content: flex-end; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+.section-t { margin: 8px 0 10px; padding-top: 12px; border-top: 1px solid rgb(var(--c-border)); }
+.check { display: flex; align-items: center; gap: 8px; font-size: 13.5px; margin: 4px 0 10px; cursor: pointer; }
+.check input { width: 16px; height: 16px; accent-color: rgb(var(--c-accent-solid)); }
+.secret { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-radius: 9px; background: rgb(var(--c-surface2)); border: 1px dashed rgb(var(--c-borderStrong)); }
+.secret code { flex: 1; font-size: 15px; word-break: break-all; }
+.hint { font-size: 12px; color: rgb(var(--c-muted)); margin: 4px 0 0; }
+.note { padding: 10px 12px; border-radius: 9px; background: rgb(var(--c-warn) / .1); color: rgb(var(--c-fg2)); font-size: 13px; margin-bottom: 14px; border: 1px solid rgb(var(--c-warn) / .25); }
+
+/* toast */
+#toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 100; }
+.toast { padding: 11px 14px; border-radius: 10px; background: rgb(var(--c-fg)); color: rgb(var(--c-bg)); font-size: 13px; max-width: 380px;
+  box-shadow: 0 10px 24px -12px rgba(0,0,0,.5); animation: slide .3s var(--ease); }
+.toast.bad { background: rgb(var(--c-crit-solid, 220 38 38)); color: #fff; }
+@keyframes slide { from { transform: translateX(20px); opacity: 0; } }
+@media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; } .topbar-in { gap: 10px; padding: 0 14px; } .who .name { display: none; } }
+</style>
+</head>
+<body>
+
+<!-- one SVG sprite: the mark and the few icons the page needs -->
+<svg width="0" height="0" class="sprite" aria-hidden="true" focusable="false">
+  <defs>
+    <linearGradient id="mk-bg" x1="3" y1="2" x2="29" y2="31" gradientUnits="userSpaceOnUse"><stop stop-color="#3567ff"/><stop offset="1" stop-color="#1531a8"/></linearGradient>
+    <linearGradient id="mk-sw" x1="16" y1="16" x2="25" y2="9" gradientUnits="userSpaceOnUse"><stop stop-color="#fff" stop-opacity=".75"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+  </defs>
+  <symbol id="i-mark" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="url(#mk-bg)"/><circle cx="16" cy="16.5" r="9.6" fill="none" stroke="#fff" stroke-width="2.4"/><path d="M16 16.5 L16 6.9 A9.6 9.6 0 0 1 25.1 13.5 Z" fill="url(#mk-sw)"/><circle cx="16" cy="16.5" r="2.5" fill="#fff"/><circle cx="23.4" cy="9.3" r="3.4" fill="#ff7a45" stroke="#fff" stroke-width="1.3"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.8c2 .7 3.2 2.4 3.6 5.2"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4.5"/><path d="M11.2 11.8 20 3M16.5 6.5l2.5 2.5M14.5 8.5l2 2"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H3"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12 18.5 5.5"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.2 7.5 9.5 4.4-1.3 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+</svg>
+
+<!-- sign-in -->
+<section id="v-signin" class="center hidden">
+  <form id="f-signin" class="card auth anim" autocomplete="on">
+    <div class="brand"><svg class="brand-mark"><use href="#i-mark"/></svg><span class="brand-word">Aether</span><span class="pill">Portal</span></div>
+    <h1>Sign in</h1>
+    <p class="sub">One sign-in for Aether EASM and VulnManagement.</p>
+    <div class="field"><label class="lbl" for="si-user">User name</label><input id="si-user" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
+    <div class="field"><label class="lbl" for="si-pass">Password</label><input id="si-pass" type="password" name="password" autocomplete="current-password" required></div>
+    <button class="btn btn-accent" type="submit" id="si-btn">Sign in</button>
+    <p class="err" id="si-err" role="alert"></p>
+    <div class="auth-foot">Forgot your password? Ask a portal admin to reset it.</div>
+  </form>
+</section>
+
+<!-- forced password change -->
+<section id="v-mustchange" class="center hidden">
+  <form id="f-mustchange" class="card auth anim">
+    <div class="brand"><svg class="brand-mark"><use href="#i-mark"/></svg><span class="brand-word">Aether</span><span class="pill">Portal</span></div>
+    <h1>Choose a new password</h1>
+    <p class="sub">Your password was set by an administrator. Pick your own before you continue.</p>
+    <input type="text" name="username" autocomplete="username" class="hidden" id="mc-user" tabindex="-1" aria-hidden="true">
+    <div class="field"><label class="lbl" for="mc-cur">Current password</label><input id="mc-cur" type="password" autocomplete="current-password" required></div>
+    <div class="field"><label class="lbl" for="mc-new">New password</label><input id="mc-new" type="password" autocomplete="new-password" minlength="10" required><p class="hint">At least 10 characters.</p></div>
+    <div class="field"><label class="lbl" for="mc-new2">Repeat new password</label><input id="mc-new2" type="password" autocomplete="new-password" required></div>
+    <button class="btn btn-accent" type="submit">Save and continue</button>
+    <p class="err" id="mc-err" role="alert"></p>
+    <div class="auth-foot"><a href="#" id="mc-out">Sign out</a></div>
+  </form>
+</section>
+
+<!-- signed-in shell -->
+<div id="v-shell" class="hidden">
+  <header class="topbar"><div class="topbar-in">
+    <div class="brand"><svg class="brand-mark"><use href="#i-mark"/></svg><span class="brand-word">Aether</span><span class="pill">Portal</span></div>
+    <nav class="tabs" aria-label="Sections">
+      <button class="tab" data-view="apps"><svg class="i"><use href="#i-grid"/></svg>Apps</button>
+      <button class="tab admin-only" data-view="users"><svg class="i"><use href="#i-users"/></svg>Users</button>
+      <button class="tab admin-only" data-view="audit"><svg class="i"><use href="#i-list"/></svg>Audit log</button>
+    </nav>
+    <div class="spacer"></div>
+    <button class="btn btn-ghost btn-icon" id="theme" title="Switch light / dark" aria-label="Switch light or dark theme"><svg class="i"><use href="#i-moon"/></svg></button>
+    <div class="who">
+      <button class="btn btn-ghost" id="who-btn" aria-haspopup="menu" aria-expanded="false"><span class="avatar" id="who-av"></span><span class="name" id="who-name"></span></button>
+      <div class="card menu hidden" id="who-menu" role="menu">
+        <div class="meta"><div id="who-full"></div><div class="cell-sub" id="who-sub"></div></div>
+        <button role="menuitem" id="m-pass"><svg class="i"><use href="#i-key"/></svg>Change password</button>
+        <button role="menuitem" id="m-out"><svg class="i"><use href="#i-out"/></svg>Sign out</button>
+      </div>
+    </div>
+  </div></header>
+
+  <main>
+    <section id="p-apps" class="anim">
+      <div class="head"><div><div class="eyebrow">Your consoles</div><h2 id="hello">Welcome</h2><p>Pick a console. You are signed in to it with the role an admin gave you here.</p></div></div>
+      <div class="tiles" id="tiles"></div>
+    </section>
+
+    <section id="p-users" class="hidden anim">
+      <div class="head"><div><div class="eyebrow">Administration</div><h2>Users</h2><p>Profiles, the portal role and a role in each console. Removing a role or disabling a user also signs them out of that console.</p></div>
+        <div class="spacer"></div><button class="btn btn-accent" id="u-new"><svg class="i"><use href="#i-plus"/></svg>New user</button></div>
+      <div class="card">
+        <div class="toolbar"><input type="search" id="u-q" placeholder="Search name, e-mail, role…" aria-label="Search users"><span class="cell-sub" id="u-count"></span></div>
+        <div class="tbl-wrap"><table>
+          <thead><tr><th>User</th><th>E-mail</th><th>Portal</th><th>Aether EASM</th><th>VulnManagement</th><th>Status</th><th>Last sign-in</th><th class="nowrap"></th></tr></thead>
+          <tbody id="u-rows"></tbody>
+        </table></div>
+      </div>
+    </section>
+
+    <section id="p-audit" class="hidden anim">
+      <div class="head"><div><div class="eyebrow">Administration</div><h2>Audit log</h2><p>Every sign-in, console hand-off and change made in the portal.</p></div></div>
+      <div class="card">
+        <div class="toolbar">
+          <input type="search" id="a-q" placeholder="Search actor, action, target, IP…" aria-label="Search the audit log">
+          <select id="a-status" aria-label="Outcome"><option value="">All outcomes</option><option value="ok">Allowed</option><option value="denied">Refused / failed</option></select>
+        </div>
+        <div class="tbl-wrap"><table>
+          <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Target</th><th>Result</th><th>IP</th><th>Detail</th></tr></thead>
+          <tbody id="a-rows"></tbody>
+        </table></div>
+        <div class="pager"><span id="a-info"></span><button class="btn btn-ghost btn-sm" id="a-prev">Previous</button><button class="btn btn-ghost btn-sm" id="a-next">Next</button></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- user editor -->
+<dialog id="d-user">
+  <form id="f-user" method="dialog">
+    <div class="dlg-h"><h3 id="du-title">New user</h3></div>
+    <div class="dlg-b">
+      <div class="grid2">
+        <div class="field"><label class="lbl" for="du-username">User name</label><input id="du-username" type="text" autocapitalize="none" spellcheck="false" required maxlength="64"></div>
+        <div class="field"><label class="lbl" for="du-name">Display name</label><input id="du-name" type="text" maxlength="120"></div>
+        <div class="field"><label class="lbl" for="du-email">E-mail</label><input id="du-email" type="email" maxlength="254"><p class="hint">VulnManagement links accounts by e-mail.</p></div>
+        <div class="field"><label class="lbl" for="du-prole">Portal role</label><select id="du-prole"><option value="user">User — opens consoles</option><option value="admin">Admin — manages users and roles</option></select></div>
+      </div>
+      <div class="eyebrow section-t">Role in each console</div>
+      <div class="grid2">
+        <div class="field"><label class="lbl" for="du-easm">Aether EASM</label><select id="du-easm"></select></div>
+        <div class="field"><label class="lbl" for="du-vuln">VulnManagement</label><select id="du-vuln"></select></div>
+        <div class="field hidden" id="du-org-wrap"><label class="lbl" for="du-org">Organization (OEM / MSP)</label><input id="du-org" type="text" maxlength="120"><p class="hint">Required for the oem and msp roles.</p></div>
+      </div>
+      <div id="du-create-only">
+        <div class="eyebrow section-t">Password</div>
+        <div class="field"><label class="lbl" for="du-pass">Initial password</label><input id="du-pass" type="password" autocomplete="new-password"><p class="hint">Leave empty to generate one (shown once). The user must change it at first sign-in.</p></div>
+      </div>
+      <div id="du-edit-only">
+        <div class="eyebrow section-t">Account</div>
+        <label class="check"><input type="checkbox" id="du-disabled">Disabled (cannot sign in; signed out of the consoles)</label>
+        <label class="check"><input type="checkbox" id="du-must">Must change password at next sign-in</label>
+      </div>
+      <p class="err" id="du-err" role="alert"></p>
+    </div>
+    <div class="dlg-f"><button class="btn btn-ghost" type="button" data-close>Cancel</button><button class="btn btn-accent" type="submit" id="du-save">Save</button></div>
+  </form>
+</dialog>
+
+<!-- shown-once password -->
+<dialog id="d-secret">
+  <div class="dlg-h"><h3 id="ds-title">One-time password</h3></div>
+  <div class="dlg-b">
+    <p id="ds-text" class="muted"></p>
+    <div class="secret"><code class="mono" id="ds-value"></code><button class="btn btn-ghost btn-sm" id="ds-copy" type="button"><svg class="i"><use href="#i-copy"/></svg>Copy</button></div>
+    <p class="hint">This is shown only once. Give it to the user privately; they must choose their own at first sign-in.</p>
+  </div>
+  <div class="dlg-f"><button class="btn btn-accent" type="button" data-close>Done</button></div>
+</dialog>
+
+<!-- change own password -->
+<dialog id="d-pass">
+  <form id="f-pass" method="dialog">
+    <div class="dlg-h"><h3>Change password</h3></div>
+    <div class="dlg-b">
+      <input type="text" autocomplete="username" class="hidden" id="dp-user" tabindex="-1" aria-hidden="true">
+      <div class="field"><label class="lbl" for="dp-cur">Current password</label><input id="dp-cur" type="password" autocomplete="current-password" required></div>
+      <div class="field"><label class="lbl" for="dp-new">New password</label><input id="dp-new" type="password" autocomplete="new-password" minlength="10" required></div>
+      <div class="field"><label class="lbl" for="dp-new2">Repeat new password</label><input id="dp-new2" type="password" autocomplete="new-password" required></div>
+      <p class="hint">Your other portal sessions are signed out.</p>
+      <p class="err" id="dp-err" role="alert"></p>
+    </div>
+    <div class="dlg-f"><button class="btn btn-ghost" type="button" data-close>Cancel</button><button class="btn btn-accent" type="submit">Save</button></div>
+  </form>
+</dialog>
+
+<!-- confirm -->
+<dialog id="d-confirm">
+  <div class="dlg-h"><h3 id="dc-title">Are you sure?</h3></div>
+  <div class="dlg-b"><p id="dc-text" class="muted"></p></div>
+  <div class="dlg-f"><button class="btn btn-ghost" type="button" data-close>Cancel</button><button class="btn btn-danger" type="button" id="dc-ok">Confirm</button></div>
+</dialog>
+
+<div id="toasts" aria-live="polite"></div>
+
+<script>
+(function () {
+  "use strict";
+  var ME = null, CSRF = "", USERS = [], CATALOG = null, AUDIT = { page: 1, size: 50, total: 0 }, EDIT = null;
+  var $ = function (id) { return document.getElementById(id); };
+  var ROLE_LABEL = { none: "No access", viewer: "Viewer", analyst: "Analyst", admin: "Admin", oem: "OEM", msp: "MSP" };
+  var ROLE_HELP = { easm: { none: "No access", viewer: "Viewer — read only", admin: "Admin — scans, settings, users" },
+                    vuln: { none: "No access", viewer: "Viewer — read only", analyst: "Analyst — triage and work findings", admin: "Admin — everything",
+                            oem: "OEM — one organization's view", msp: "MSP — managed customers' view" } };
+  var PARAMS = new URLSearchParams(location.search);
+  var WANT_APP = /^(easm|vuln)$/.test(PARAMS.get("app") || "") ? PARAMS.get("app") : "";
+
+  function el(tag, attrs, kids) {
+    var n = document.createElement(tag);
+    if (attrs) Object.keys(attrs).forEach(function (k) {
+      if (k === "text") n.textContent = attrs[k];
+      else if (k === "cls") n.className = attrs[k];
+      else if (k.slice(0, 2) === "on") n.addEventListener(k.slice(2), attrs[k]);
+      else n.setAttribute(k, attrs[k]);
+    });
+    (kids || []).forEach(function (c) { if (c != null) n.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
+    return n;
+  }
+  function icon(name, cls) {
+    var s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), u = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    s.setAttribute("class", cls || "i"); u.setAttribute("href", "#i-" + name); s.appendChild(u); return s;
+  }
+  function cookie(name) {
+    var m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
+    return m ? decodeURIComponent(m[1]) : "";
+  }
+  function toast(msg, bad) {
+    var t = el("div", { cls: "toast" + (bad ? " bad" : ""), text: msg });
+    $("toasts").appendChild(t); setTimeout(function () { t.remove(); }, bad ? 6000 : 3500);
+  }
+  function when(iso) {
+    if (!iso) return "—";
+    var d = new Date(iso); if (isNaN(d)) return iso;
+    return d.toLocaleString([], { year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  }
+  function api(method, url, body) {
+    var h = { "Accept": "application/json" };
+    if (body !== undefined) h["Content-Type"] = "application/json";
+    if (method !== "GET") h["X-CSRF-Token"] = cookie("portal_csrf") || CSRF;
+    return fetch(url, { method: method, headers: h, credentials: "same-origin", body: body === undefined ? undefined : JSON.stringify(body) })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (r.status === 401 && url !== "/api/portal/login") { show("signin"); }
+          if (!r.ok) { var e = new Error(typeof j.detail === "string" ? j.detail : ("Request failed (" + r.status + ")")); e.status = r.status; e.code = j.code; throw e; }
+          return j;
+        });
+      });
+  }
+
+  // ---------------------------------------------------------------- views
+  function show(v) {
+    ["signin", "mustchange", "shell"].forEach(function (k) { $("v-" + k).classList.toggle("hidden", k !== v); });
+    if (v === "signin") setTimeout(function () { $("si-user").focus(); }, 30);
+  }
+  function page(p) {
+    if ((p === "users" || p === "audit") && !(ME && ME.portal_role === "admin")) p = "apps";
+    ["apps", "users", "audit"].forEach(function (k) { $("p-" + k).classList.toggle("hidden", k !== p); });
+    document.querySelectorAll(".tab").forEach(function (t) { t.classList.toggle("on", t.dataset.view === p); });
+    if (location.hash !== "#" + p) history.replaceState(null, "", location.pathname + location.search + "#" + p);
+    if (p === "users") loadUsers();
+    if (p === "audit") loadAudit();
+  }
+
+  function initials(s) { s = (s || "?").trim(); var p = s.split(/[\s._@-]+/).filter(Boolean); return ((p[0] || "?")[0] + (p[1] ? p[1][0] : "")).toUpperCase(); }
+
+  function boot() {
+    return api("GET", "/api/portal/me").then(function (me) {
+      ME = me; CSRF = me.csrf; CATALOG = me.catalog;
+      if (me.must_change) { $("mc-user").value = me.username; show("mustchange"); setTimeout(function () { $("mc-cur").focus(); }, 30); return; }
+      if (WANT_APP) {
+        var a = me.apps.filter(function (x) { return x.id === WANT_APP; })[0];
+        WANT_APP = ""; history.replaceState(null, "", location.pathname + location.hash);
+        if (a && a.role !== "none" && a.configured) { location.href = "/api/portal/go/" + a.id; return; }
+      }
+      renderShell(); show("shell");
+      var h = (location.hash || "").slice(1); page(/^(apps|users|audit)$/.test(h) ? h : "apps");
+    }).catch(function (e) { if (e.status === 401) show("signin"); else toast(e.message, true); });
+  }
+
+  function renderShell() {
+    var name = ME.display_name || ME.username;
+    $("who-av").textContent = initials(name); $("who-name").textContent = name;
+    $("who-full").textContent = name; $("who-sub").textContent = ME.username + " · portal " + ME.portal_role;
+    $("dp-user").value = ME.username;
+    document.querySelectorAll(".admin-only").forEach(function (n) { n.classList.toggle("hidden", ME.portal_role !== "admin"); });
+    $("hello").textContent = "Welcome, " + name;
+    var tiles = $("tiles"); tiles.textContent = "";
+    ME.apps.forEach(function (a) {
+      var has = a.role !== "none", ready = has && a.configured;
+      var foot = [];
+      if (has) {
+        foot.push(el("span", { cls: "pill accent", text: "Your role: " + (ROLE_LABEL[a.role] || a.role) + (a.org ? " · " + a.org : "") }));
+        if (!a.configured) foot.push(el("span", { cls: "pill warn", text: "Not connected yet — ask an admin" }));
+        else foot.push(el("span", { cls: "go" }, ["Open", icon("arrow")]));
+      } else {
+        foot.push(el("span", { cls: "pill", text: "No access — ask an admin" }));
+      }
+      var t = el(ready ? "a" : "div", ready ? { cls: "card tile", href: "/api/portal/go/" + a.id, title: "Open " + a.name }
+        : { cls: "card tile off", "aria-disabled": "true", title: ready ? "Open " + a.name : (has ? a.name + " is not connected to the portal yet" : "No access — ask an admin") }, [
+        el("div", { cls: "row" }, [el("div", { cls: "ico " + a.id }, [icon(a.id === "easm" ? "radar" : "shield")]),
+          el("div", null, [el("h3", { text: a.name }), el("div", { cls: "url mono", text: a.url.replace(/^https?:\/\//, "") })])]),
+        el("p", { cls: "desc", text: a.blurb }),
+        el("div", { cls: "foot" }, foot)
+      ]);
+      tiles.appendChild(t);
+    });
+  }
+
+  // ---------------------------------------------------------------- sign-in / out / password
+  $("f-signin").addEventListener("submit", function (ev) {
+    ev.preventDefault(); $("si-err").textContent = ""; $("si-btn").disabled = true;
+    api("POST", "/api/portal/login", { username: $("si-user").value, password: $("si-pass").value })
+      .then(function (r) { CSRF = r.csrf; $("si-pass").value = ""; return boot(); })
+      .catch(function (e) { $("si-err").textContent = e.message; })
+      .then(function () { $("si-btn").disabled = false; });
+  });
+  function signOut() {
+    api("POST", "/api/portal/logout").catch(function () {}).then(function () { ME = null; $("who-menu").classList.add("hidden"); show("signin"); });
+  }
+  $("m-out").addEventListener("click", signOut);
+  $("mc-out").addEventListener("click", function (ev) { ev.preventDefault(); signOut(); });
+
+  function changePassword(cur, nw, nw2, errEl) {
+    errEl.textContent = "";
+    if (nw !== nw2) { errEl.textContent = "The new passwords do not match."; return Promise.reject(); }
+    return api("POST", "/api/portal/password", { current: cur, new: nw }).catch(function (e) { errEl.textContent = e.message; throw e; });
+  }
+  $("f-mustchange").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    changePassword($("mc-cur").value, $("mc-new").value, $("mc-new2").value, $("mc-err")).then(function () {
+      ["mc-cur", "mc-new", "mc-new2"].forEach(function (i) { $(i).value = ""; }); toast("Password changed"); boot();
+    }, function () {});
+  });
+  $("m-pass").addEventListener("click", function () { $("who-menu").classList.add("hidden"); $("dp-err").textContent = ""; $("f-pass").reset(); $("dp-user").value = ME.username; $("d-pass").showModal(); });
+  $("f-pass").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    changePassword($("dp-cur").value, $("dp-new").value, $("dp-new2").value, $("dp-err")).then(function () { $("d-pass").close(); toast("Password changed"); }, function () {});
+  });
+
+  // ---------------------------------------------------------------- top bar
+  document.querySelectorAll(".tab").forEach(function (t) { t.addEventListener("click", function () { page(t.dataset.view); }); });
+  $("who-btn").addEventListener("click", function (ev) {
+    ev.stopPropagation(); var m = $("who-menu"); m.classList.toggle("hidden"); $("who-btn").setAttribute("aria-expanded", String(!m.classList.contains("hidden")));
+  });
+  document.addEventListener("click", function (ev) { if (!$("who-menu").contains(ev.target)) $("who-menu").classList.add("hidden"); });
+  function themeIcon() { $("theme").querySelector("use").setAttribute("href", document.documentElement.classList.contains("dark") ? "#i-sun" : "#i-moon"); }
+  $("theme").addEventListener("click", function () {
+    var d = !document.documentElement.classList.contains("dark");
+    document.documentElement.classList.toggle("dark", d); document.documentElement.style.colorScheme = d ? "dark" : "light";
+    try { localStorage.setItem("aether.theme", d ? "dark" : "light"); } catch (e) {}
+    themeIcon();
+  });
+  themeIcon();
+  document.querySelectorAll("dialog [data-close]").forEach(function (b) { b.addEventListener("click", function () { b.closest("dialog").close(); }); });
+
+  // ---------------------------------------------------------------- users
+  function rolePill(project, r) {
+    if (!r || r.role === "none") return el("span", { cls: "muted", text: "No access" });
+    return el("span", { cls: "pill" + (r.role === "admin" ? " accent" : ""), text: (ROLE_LABEL[r.role] || r.role) + (r.org ? " · " + r.org : "") });
+  }
+  function loadUsers() {
+    return api("GET", "/api/portal/users").then(function (j) { USERS = j.rows; CATALOG = { portal_roles: j.portal_roles, projects: j.projects }; renderUsers(); })
+      .catch(function (e) { toast(e.message, true); });
+  }
+  function renderUsers() {
+    var q = $("u-q").value.trim().toLowerCase(), body = $("u-rows"); body.textContent = "";
+    var rows = USERS.filter(function (u) {
+      if (!q) return true;
+      return [u.username, u.display_name, u.email, u.portal_role, u.roles.easm.role, u.roles.vuln.role, u.roles.vuln.org].join(" ").toLowerCase().indexOf(q) >= 0;
+    });
+    $("u-count").textContent = rows.length + " of " + USERS.length + " users";
+    if (!rows.length) { body.appendChild(el("tr", null, [el("td", { colspan: "8", cls: "empty", text: "No users match." })])); return; }
+    rows.forEach(function (u) {
+      var status = [];
+      if (u.disabled) status.push(el("span", { cls: "pill crit", text: "Disabled" }));
+      else status.push(el("span", { cls: "pill good", text: "Active" }));
+      if (u.must_change) status.push(" ", el("span", { cls: "pill warn", text: "Must change password" }));
+      var self = ME && u.id === ME.id;
+      body.appendChild(el("tr", null, [
+        el("td", null, [el("div", { text: u.display_name || u.username }), el("div", { cls: "cell-sub mono", text: u.username + (self ? "  (you)" : "") })]),
+        el("td", { text: u.email || "—" }),
+        el("td", null, [el("span", { cls: "pill" + (u.portal_role === "admin" ? " accent" : ""), text: u.portal_role === "admin" ? "Admin" : "User" })]),
+        el("td", null, [rolePill("easm", u.roles.easm)]),
+        el("td", null, [rolePill("vuln", u.roles.vuln)]),
+        el("td", { cls: "nowrap" }, status),
+        el("td", { cls: "nowrap cell-sub", text: when(u.last_login_at) }),
+        el("td", null, [el("div", { cls: "actions" }, [
+          el("button", { cls: "btn btn-ghost btn-sm", type: "button", text: "Edit", onclick: function () { openUser(u); } }),
+          self ? null : el("button", { cls: "btn btn-ghost btn-sm", type: "button", text: "Reset password", onclick: function () { resetPw(u); } }),
+          self ? null : el("button", { cls: "btn btn-danger btn-sm", type: "button", text: "Delete", onclick: function () { delUser(u); } })
+        ])])
+      ]));
+    });
+  }
+  $("u-q").addEventListener("input", renderUsers);
+
+  function fillRoleSelect(sel, project, value) {
+    sel.textContent = "";
+    CATALOG.projects[project].roles.forEach(function (r) { sel.appendChild(el("option", { value: r, text: ROLE_HELP[project][r] || r })); });
+    sel.value = value || "none";
+  }
+  function orgVisibility() {
+    var need = CATALOG.projects.vuln.org_roles.indexOf($("du-vuln").value) >= 0;
+    $("du-org-wrap").classList.toggle("hidden", !need); $("du-org").required = need;
+  }
+  $("du-vuln").addEventListener("change", orgVisibility);
+
+  function openUser(u) {
+    EDIT = u || null; $("du-err").textContent = ""; $("f-user").reset();
+    $("du-title").textContent = u ? "Edit " + u.username : "New user";
+    $("du-username").value = u ? u.username : ""; $("du-username").disabled = !!u;
+    $("du-name").value = u ? (u.display_name || "") : ""; $("du-email").value = u ? (u.email || "") : "";
+    $("du-prole").value = u ? u.portal_role : "user";
+    fillRoleSelect($("du-easm"), "easm", u ? u.roles.easm.role : "none");
+    fillRoleSelect($("du-vuln"), "vuln", u ? u.roles.vuln.role : "none");
+    $("du-org").value = u ? (u.roles.vuln.org || "") : "";
+    $("du-create-only").classList.toggle("hidden", !!u); $("du-edit-only").classList.toggle("hidden", !u);
+    $("du-disabled").checked = !!(u && u.disabled); $("du-must").checked = !!(u && u.must_change);
+    var self = u && ME && u.id === ME.id; $("du-disabled").disabled = !!self;
+    orgVisibility(); $("d-user").showModal(); (u ? $("du-name") : $("du-username")).focus();
+  }
+  $("u-new").addEventListener("click", function () { openUser(null); });
+
+  function revokeNote(list) {
+    (list || []).forEach(function (r) {
+      var name = CATALOG.projects[r.project].name;
+      if (r.skipped) toast(name + ": sign-out not sent (" + r.skipped + ") — it applies at their next sign-in", false);
+      else if (r.ok) toast(name + ": user signed out there");
+      else if (r.pending) toast(name + ": sign-out still being sent", false);
+      else toast(name + ": could not reach the console to sign the user out" + (r.error ? " (" + r.error + ")" : ""), true);
+    });
+  }
+  $("f-user").addEventListener("submit", function (ev) {
+    ev.preventDefault(); $("du-err").textContent = "";
+    var roles = { easm: { role: $("du-easm").value }, vuln: { role: $("du-vuln").value, org: $("du-org").value.trim() || null } };
+    var body = { display_name: $("du-name").value.trim(), email: $("du-email").value.trim() || null, portal_role: $("du-prole").value, roles: roles };
+    var req;
+    if (EDIT) {
+      if (!(ME && EDIT.id === ME.id)) body.disabled = $("du-disabled").checked;
+      body.must_change = $("du-must").checked;
+      req = api("PUT", "/api/portal/users/" + EDIT.id, body);
+    } else {
+      body.username = $("du-username").value.trim();
+      if ($("du-pass").value) body.password = $("du-pass").value;
+      req = api("POST", "/api/portal/users", body);
+    }
+    $("du-save").disabled = true;
+    req.then(function (j) {
+      $("d-user").close(); toast(EDIT ? "Saved" : "User created");
+      if (j.password) showSecret("One-time password for " + j.user.username, "Created " + j.user.username + ".", j.password);
+      revokeNote(j.revoke);
+      if (EDIT && ME && EDIT.id === ME.id) boot();
+      loadUsers();
+    }).catch(function (e) { $("du-err").textContent = e.message; }).then(function () { $("du-save").disabled = false; });
+  });
+
+  function showSecret(title, text, value) {
+    $("ds-title").textContent = title; $("ds-text").textContent = text; $("ds-value").textContent = value; $("d-secret").showModal();
+  }
+  $("ds-copy").addEventListener("click", function () {
+    var v = $("ds-value").textContent;
+    (navigator.clipboard && window.isSecureContext ? navigator.clipboard.writeText(v) : Promise.reject()).then(function () { toast("Copied"); }, function () {
+      var r = document.createRange(); r.selectNodeContents($("ds-value")); var s = getSelection(); s.removeAllRanges(); s.addRange(r); toast("Selected — press Ctrl+C to copy");
+    });
+  });
+  $("d-secret").addEventListener("close", function () { $("ds-value").textContent = ""; });
+
+  function confirmBox(title, text, okText) {
+    return new Promise(function (resolve) {
+      $("dc-title").textContent = title; $("dc-text").textContent = text; $("dc-ok").textContent = okText || "Confirm";
+      var d = $("d-confirm"), done = false;
+      function ok() { done = true; d.close(); }
+      $("dc-ok").addEventListener("click", ok, { once: true });
+      d.addEventListener("close", function () { $("dc-ok").removeEventListener("click", ok); resolve(done); }, { once: true });
+      d.showModal();
+    });
+  }
+  function resetPw(u) {
+    confirmBox("Reset password for " + u.username + "?", "A new one-time password is generated and shown once. Their portal sessions end and they must choose a new password at next sign-in.", "Reset password")
+      .then(function (yes) {
+        if (!yes) return;
+        api("POST", "/api/portal/users/" + u.id + "/reset-password").then(function (j) {
+          showSecret("New password for " + j.username, "The old password no longer works.", j.password); loadUsers();
+        }).catch(function (e) { toast(e.message, true); });
+      });
+  }
+  function delUser(u) {
+    confirmBox("Delete " + u.username + "?", "The profile and its console roles are removed, and the consoles are told to disable the linked accounts. This cannot be undone.", "Delete user")
+      .then(function (yes) {
+        if (!yes) return;
+        api("DELETE", "/api/portal/users/" + u.id).then(function (j) { toast("Deleted " + u.username); revokeNote(j.revoke); loadUsers(); })
+          .catch(function (e) { toast(e.message, true); });
+      });
+  }
+
+  // ---------------------------------------------------------------- audit
+  var aTimer = null;
+  function loadAudit() {
+    var qs = new URLSearchParams({ page: AUDIT.page, size: AUDIT.size, q: $("a-q").value.trim(), status: $("a-status").value });
+    return api("GET", "/api/portal/audit?" + qs).then(function (j) {
+      AUDIT.total = j.total; var body = $("a-rows"); body.textContent = "";
+      if (!j.rows.length) body.appendChild(el("tr", null, [el("td", { colspan: "7", cls: "empty", text: "Nothing recorded yet." })]));
+      j.rows.forEach(function (r) {
+        var bad = r.status != null && r.status >= 400, st = r.status == null ? "—" : String(r.status);
+        body.appendChild(el("tr", null, [
+          el("td", { cls: "nowrap cell-sub", text: when(r.at) }),
+          el("td", null, [el("span", { text: r.actor || "—" }), r.role ? el("div", { cls: "cell-sub", text: r.role }) : null]),
+          el("td", { cls: "mono nowrap", text: r.action || "" }),
+          el("td", { text: r.target || "" }),
+          el("td", null, [el("span", { cls: "pill " + (bad || r.status === 0 ? "crit" : "good"), text: st })]),
+          el("td", { cls: "mono cell-sub", text: r.ip || "" }),
+          el("td", null, [el("div", { cls: "detail mono", title: r.detail || "", text: r.detail || "" })])
+        ]));
+      });
+      var first = j.total ? (j.page - 1) * j.size + 1 : 0, last = Math.min(j.total, j.page * j.size);
+      $("a-info").textContent = first + "–" + last + " of " + j.total;
+      $("a-prev").disabled = j.page <= 1; $("a-next").disabled = last >= j.total;
+    }).catch(function (e) { toast(e.message, true); });
+  }
+  $("a-q").addEventListener("input", function () { clearTimeout(aTimer); aTimer = setTimeout(function () { AUDIT.page = 1; loadAudit(); }, 250); });
+  $("a-status").addEventListener("change", function () { AUDIT.page = 1; loadAudit(); });
+  $("a-prev").addEventListener("click", function () { AUDIT.page = Math.max(1, AUDIT.page - 1); loadAudit(); });
+  $("a-next").addEventListener("click", function () { AUDIT.page += 1; loadAudit(); });
+
+  boot();
+})();
+</script>
+</body>
+</html>
