@@ -242,3 +242,12 @@ def test_expired_jtis_are_dropped(client, db, portal):
     _token_from(_redeem(client, _ticket()))
     assert db.get(PortalTicketUse, "0" * 32) is None
     assert db.query(PortalTicketUse).count() == 1
+
+
+def test_portal_app_url_sends_the_browser_to_the_ui(monkeypatch):
+    from app.api.routes import auth_routes
+    monkeypatch.setenv("PORTAL_APP_URL", "http://localhost:5173/")
+    assert auth_routes._portal_app_base() == "http://localhost:5173"
+    for bad in ("javascript:alert(1)", "localhost:5173", "http://x/#y", ""):
+        monkeypatch.setenv("PORTAL_APP_URL", bad)
+        assert auth_routes._portal_app_base() == ""

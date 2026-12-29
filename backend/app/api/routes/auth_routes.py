@@ -3,6 +3,7 @@ the Aether Portal."""
 
 import html
 import logging
+import os
 import uuid
 from datetime import datetime, timezone
 
@@ -219,7 +220,17 @@ def portal_sign_in(request: Request, ticket: str = "", db: Session = Depends(get
         logger.warning("Aether Portal sign-in refused: %s", exc)
         return _portal_failed(request, str(exc))
     token = auth.issue_token(db, user)
-    return RedirectResponse(f"/#portal_token={token}", status_code=302, headers={"Cache-Control": "no-store"})
+    return RedirectResponse(f"{_portal_app_base()}/#portal_token={token}", status_code=302,
+                            headers={"Cache-Control": "no-store"})
+
+
+def _portal_app_base() -> str:
+    """Where the console's UI is. Empty = this same address (the VM: nginx serves the UI and /api on one port).
+    On the laptop the UI (Vite, :5173) and the API (:8000) are separate: PORTAL_APP_URL=http://localhost:5173."""
+    base = os.environ.get("PORTAL_APP_URL", "").strip().rstrip("/")
+    if not base.lower().startswith(("http://", "https://")) or any(c in base for c in "#?\\ \r\n"):
+        return ""
+    return base
 
 
 class PortalRevokeIn(BaseModel):

@@ -51,6 +51,8 @@ services:
       PORTAL_SECRET: ${PORTAL_SECRET:-}
       PORTAL_URL: ${PORTAL_URL:-}
       PORTAL_ONLY: ${PORTAL_ONLY:-}
+      # Laptop: the UI (Vite) is on 5173 and the API on 8000, so after a portal sign-in the browser goes to the UI here.
+      PORTAL_APP_URL: ${PORTAL_APP_URL:-http://localhost:5173}
     ports:
       - "8000:8000"
     extra_hosts:
