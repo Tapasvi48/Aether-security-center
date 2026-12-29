@@ -1,11 +1,41 @@
-"""Aether Portal: one sign-in page for the consoles on this VM (Aether EASM, VulnManagement), with users, per-console
-roles and an audit log. The portal never proxies a console: after sign-in it sends the browser to the console with a
-short-lived signed ticket (easm/portal/ticket.py) that the console redeems for its own session.
+"""Aether Security Center (the sign-in portal): one sign-in page for three modules (Aether EASM, VulnManagement and the
+EDR Asset Console), with users, per-user module access, a role in each module and an audit log. The portal never
+proxies a console: after sign-in it sends the browser to the module's console with a short-lived signed ticket
+(portal/ticket.py, the "pt1" contract) that the console redeems for its own session.
+
+Modules and roles (portal ids):
+    easm  Aether EASM          none | viewer | admin
+    vuln  VulnManagement       none | viewer | analyst | admin | oem | msp   (oem / msp need an organization)
+    edr   EDR Asset Console    none | viewer | admin
+"none" (no row) means the module is off for that user: no tile on the home page and 403 on /api/portal/go/<module>.
+
+Environment (per module, <MOD> = EASM | VULN | EDR):
+    PORTAL_<MOD>_SECRET        shared with that console's PORTAL_SECRET; at least 32 characters, one per module
+                               (`python -m portal --new-secret`). Empty or short = the module shows as "not set up".
+    PORTAL_<MOD>_URL           the console's address as the *browser* reaches it, e.g. https://easm-vm:8770.
+                               Empty = the host name the browser used for the portal, with the module's default port
+                               (easm 8770, vuln 8080, edr 8765) and the same scheme. That default only fits when all
+                               consoles run on the portal's own machine.
+    PORTAL_<MOD>_INTERNAL_URL  the console's address as the *portal server* reaches it, used only for the best-effort
+                               revoke push when a role is removed or a user is disabled / deleted. Empty = no push (the
+                               change still applies at the user's next sign-in through the portal).
+
+Three VMs (one per console): the portal runs on one of them (by default the EASM VM) and every module's console is on
+its own machine, so PORTAL_EASM_URL, PORTAL_VULN_URL and PORTAL_EDR_URL MUST be set, for example
+    PORTAL_EASM_URL=https://easm-vm:8770   PORTAL_VULN_URL=https://vuln-vm:8080   PORTAL_EDR_URL=https://edr-vm:8765
+and the matching PORTAL_<MOD>_INTERNAL_URL if the portal can reach those VMs directly (often the same values). Each
+console then sets PORTAL_URL to the portal's browser address (e.g. https://easm-vm:8700) and PORTAL_SECRET to its own
+module's secret. GET /api/portal/health lists which modules are configured (booleans only, never secrets or URLs).
+
+Portal itself: PORTAL_PORT (8700), PORTAL_HOST (0.0.0.0), PORTAL_DB_PATH (/data/portal/portal.db), PORTAL_ADMIN_USER,
+PORTAL_ADMIN_PASSWORD, PORTAL_SESSION_HOURS (8), PORTAL_IDLE_MINUTES (60), PORTAL_COOKIE_SECURE (auto|1|0),
+PORTAL_TRUST_PROXY (0), PORTAL_LOGIN_MAX_FAILS (5), PORTAL_LOGIN_MAX_FAILS_PER_IP (20), PORTAL_LOGIN_WINDOW_SECONDS
+(900), PORTAL_AUDIT_KEEP_DAYS (365), PORTAL_FONT_DIR (optional; the page's fonts ship in portal/static/fonts).
 
 Authentication works like easm/auth.py: an opaque session token in the HttpOnly, SameSite=Strict `portal_session`
 cookie (only its SHA-256 is stored), absolute and idle lifetimes, CSRF double submit (`X-CSRF-Token` = `portal_csrf`
 cookie = the value bound to the session) plus an Origin check on every write, a sign-in rate limit, and an audit row
-for every write. Cookies are shared by every port on a host, so the names never reuse the consoles' (easm_*)."""
+for every write. Cookies are shared by every port on a host, so the names never reuse the consoles' (easm_*, edr_session, ...)."""
 import hashlib
 import hmac
 import base64
@@ -26,7 +56,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from starlette.concurrency import run_in_threadpool
 
 from . import security, ticket
-from .store import PORTAL_ROLES, PROJECTS, Store, clean_display_name, clean_email, clean_portal_role, clean_roles, session_seconds
+from .store import (MODULES, PORTAL_ROLES, PROJECTS, Store, clean_display_name, clean_email, clean_portal_role, clean_roles,
+                    session_seconds)
 
 SESSION_COOKIE = "portal_session"
 CSRF_COOKIE = "portal_csrf"
@@ -35,7 +66,7 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 PUSH_DEADLINE = 3.0          # a revoke push never holds a request longer than this
 _HERE = Path(__file__).resolve().parent
 PAGE_FILE = _HERE / "static" / "portal.html"
-FONT_DIR = _HERE.parent / "static" / "vendor" / "fonts"   # the console's own offline fonts, when present
+FONT_DIR = Path(os.environ.get("PORTAL_FONT_DIR") or (_HERE / "static" / "fonts"))   # offline fonts, shipped with the portal
 _FONT_RE = re.compile(r"^[A-Za-z0-9-]+\.woff2$")
 _HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 
@@ -202,12 +233,12 @@ def _load_page():
 
 def _message_page(title, message, status):
     body = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(title)} — Aether Portal</title><style>
+<title>{escape(title)} — Aether Security Center</title><style>
 body{{font-family:Inter,ui-sans-serif,system-ui,sans-serif;background:#f4f6fa;color:#16202c;display:grid;place-items:center;min-height:100vh;margin:0}}
 @media (prefers-color-scheme:dark){{body{{background:#0e131a;color:#e6ebf1}} .c{{background:#151b24!important;border-color:#2a3441!important}}}}
 .c{{background:#fff;border:1px solid #e2e7ef;border-radius:14px;padding:28px 32px;max-width:460px;box-shadow:0 1px 2px rgba(16,24,40,.05)}}
 h1{{font-size:18px;margin:0 0 8px}} p{{color:#646f7d;line-height:1.5;margin:0 0 18px}} a{{color:#2f6bed;font-weight:600;text-decoration:none}}
-</style></head><body><div class="c"><h1>{escape(title)}</h1><p>{escape(message)}</p><a href="/">Back to the portal</a></div></body></html>"""
+</style></head><body><div class="c"><h1>{escape(title)}</h1><p>{escape(message)}</p><a href="/">Back to the Security Center</a></div></body></html>"""
     return HTMLResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
 
 
@@ -220,7 +251,7 @@ def create_app(db_path=None, *, bootstrap=True, out=None):
     limiter = security.RateLimiter()
     page_html, page_csp = _load_page()
 
-    app = FastAPI(title="Aether Portal", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="Aether Security Center", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store, app.state.limiter = store, limiter
 
     # -------------------------------------------------------------- auth plumbing
@@ -317,23 +348,29 @@ def create_app(db_path=None, *, bootstrap=True, out=None):
         resp.delete_cookie(CSRF_COOKIE, path="/", samesite="strict")
 
     def apps_for(request, uid):
+        """The home page's tiles: only the modules this user can open, with their role. A module whose secret is not
+        set (or too short) comes back with configured false and is shown as "not set up"."""
         roles = store.roles_of(uid)
-        return [{"id": pid, "name": p["name"], "blurb": p["blurb"], "role": roles[pid]["role"], "org": roles[pid]["org"],
+        return [{"id": pid, "name": PROJECTS[pid]["name"], "short": PROJECTS[pid]["short"], "blurb": PROJECTS[pid]["blurb"],
+                 "role": roles[pid]["role"], "org": roles[pid]["org"],
                  "configured": ticket.secret_ok(app_secret(pid)), "url": app_url(request, pid)}
-                for pid, p in PROJECTS.items()]
+                for pid in MODULES if roles[pid]["role"] != "none"]
 
     def user_out(u, roles=None, sessions=None):
         out = {k: u[k] for k in ("id", "username", "display_name", "email", "portal_role", "created_at", "created_by",
                                  "updated_at", "last_login_at", "password_changed_at")}
-        out.update(must_change=bool(u["must_change"]), disabled=bool(u["disabled"]),
-                   roles=roles if roles is not None else store.roles_of(u["id"]))
+        roles = roles if roles is not None else store.roles_of(u["id"])
+        out.update(must_change=bool(u["must_change"]), disabled=bool(u["disabled"]), roles=roles,
+                   modules=[p for p in MODULES if roles[p]["role"] != "none"])
         if sessions is not None:
             out["sessions"] = sessions
         return out
 
     def catalog():
-        return {"portal_roles": list(PORTAL_ROLES),
-                "projects": {pid: {"name": p["name"], "roles": list(p["roles"]), "org_roles": list(p["org_roles"])}
+        return {"portal_roles": list(PORTAL_ROLES), "modules": list(MODULES),
+                "projects": {pid: {"name": p["name"], "short": p["short"], "blurb": p["blurb"], "roles": list(p["roles"]),
+                                   "default_role": p["roles"][1], "org_roles": list(p["org_roles"]),
+                                   "configured": ticket.secret_ok(app_secret(pid))}
                              for pid, p in PROJECTS.items()}}
 
     # -------------------------------------------------------------- page + health
@@ -350,8 +387,16 @@ def create_app(db_path=None, *, bootstrap=True, out=None):
 
     @app.get("/api/portal/health")
     def health():
+        """Public. Which modules are configured, as booleans only (no secrets, no addresses)."""
         store.one("SELECT 1")
-        return {"ok": True, "service": "aether-portal"}
+        modules = {pid: {"name": p["name"],
+                         "configured": ticket.secret_ok(app_secret(pid)),
+                         "url_set": bool(_http_url(os.environ.get(f"PORTAL_{p['env']}_URL", ""))),
+                         "revoke_push": bool(internal_url(pid))}
+                   for pid, p in PROJECTS.items()}
+        return {"ok": True, "service": "aether-portal", "product": "Aether Security Center",
+                "schema": store.schema_version(), "modules": modules,
+                "configured": [pid for pid in MODULES if modules[pid]["configured"]]}
 
     # -------------------------------------------------------------- sign-in
     @app.post("/api/portal/login")
@@ -424,7 +469,7 @@ def create_app(db_path=None, *, bootstrap=True, out=None):
         p = principal(request)
         ip = client_ip(request)
         if project not in PROJECTS:
-            return _message_page("Unknown console", "There is no console by that name.", 404)
+            return _message_page("Unknown module", "There is no module by that name.", 404)
         name = PROJECTS[project]["name"]
         u = store.user(p["user_id"])
         r = store.project_role(u["id"], project)
@@ -432,14 +477,14 @@ def create_app(db_path=None, *, bootstrap=True, out=None):
             store.audit(u["username"], f"open {project}", role=u["portal_role"], ip=ip, method="GET", target=project,
                         status=403, detail={"denied": "no role"})
             return _message_page(f"No access to {name}",
-                                 f"Your account has no role in {name}. Ask a portal admin to give you one.", 403)
+                                 f"{name} is not switched on for your account. Ask a Security Center admin for access.", 403)
         secret = app_secret(project)
         if not ticket.secret_ok(secret):
             store.audit(u["username"], f"open {project}", role=u["portal_role"], ip=ip, method="GET", target=project,
                         status=503, detail={"denied": "secret not configured"})
-            return _message_page(f"{name} is not connected",
-                                 f"Portal sign-in to {name} is not set up yet (PORTAL_{PROJECTS[project]['env']}_SECRET). "
-                                 "Ask an administrator.", 503)
+            return _message_page(f"{name} is not set up",
+                                 f"Sign-in to {name} through the Security Center is not set up yet "
+                                 f"(PORTAL_{PROJECTS[project]['env']}_SECRET). Ask an administrator.", 503)
         tok = ticket.mint(secret, typ="login", aud=project, sub=u["id"], username=u["username"],
                           name=u["display_name"] or u["username"], email=u["email"], role=r["role"], org=r["org"])
         jti = json.loads(ticket.b64url_decode(tok.split(".")[1]))["jti"]
@@ -585,5 +630,10 @@ def serve():
     app = create_app(out=sys.stdout)
     host = _env("PORTAL_HOST", "0.0.0.0")
     port = int(_env("PORTAL_PORT", "8700") or 8700)
-    print(f"[easm.portal] Aether Portal on http://{host}:{port} (db {app.state.store.path})", flush=True)
+    print(f"[portal] Aether Security Center on http://{host}:{port} (db {app.state.store.path})", flush=True)
+    for pid in MODULES:
+        p = PROJECTS[pid]
+        state = "set up" if ticket.secret_ok(app_secret(pid)) else f"not set up (PORTAL_{p['env']}_SECRET missing or short)"
+        where = _http_url(os.environ.get(f"PORTAL_{p['env']}_URL", "")) or f"<portal host>:{p['port']} (PORTAL_{p['env']}_URL empty)"
+        print(f"[portal]   {pid:<5} {p['name']}: {state}; browser URL {where}", flush=True)
     uvicorn.run(app, host=host, port=port, proxy_headers=False, server_header=False, log_level="info")

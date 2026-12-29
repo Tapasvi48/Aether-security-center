@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#2f6bed">
 <meta name="referrer" content="no-referrer">
-<title>Aether Portal</title>
+<title>Aether Security Center</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f5bea'/%3E%3Ccircle cx='16' cy='16.5' r='9.6' fill='none' stroke='%23fff' stroke-width='2.4'/%3E%3Ccircle cx='16' cy='16.5' r='2.5' fill='%23fff'/%3E%3Ccircle cx='23.4' cy='9.3' r='3.4' fill='%23ff7a45' stroke='%23fff' stroke-width='1.3'/%3E%3C/svg%3E">
 <script>
 /* theme before first paint: saved choice (aether.theme = dark|light) or the OS setting, as in the console */
@@ -20,7 +20,7 @@
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 800; font-display: swap; src: url(/fonts/JetBrainsMono-latin-1.woff2) format("woff2"); }
 
-/* same tokens as the console (easm/static/index.html) so the two read as one product */
+/* same tokens as the EASM console (easm/static/index.html) so the modules read as one product */
 :root { color-scheme: light; --ease: cubic-bezier(.22,.8,.3,1);
   --c-bg: 244 246 250; --c-surface: 255 255 255; --c-surface2: 241 244 249; --c-elevated: 230 236 245;
   --c-border: 226 231 239; --c-borderStrong: 196 205 219;
@@ -123,6 +123,33 @@ main { max-width: 1240px; margin: 0 auto; padding: 30px 24px 60px; }
 .tile .ico svg { width: 22px; height: 22px; stroke: #fff; }
 .ico.easm { background: linear-gradient(135deg, #3567ff, #1531a8); }
 .ico.vuln { background: linear-gradient(135deg, #ff8a4c, #d9480f); }
+.ico.edr { background: linear-gradient(135deg, #22b8a0, #0b6e66); }
+.tiles-empty { padding: 40px 28px; text-align: center; color: rgb(var(--c-muted)); }
+.tiles-empty h3 { color: rgb(var(--c-fg)); font-size: 16px; margin-bottom: 6px; }
+
+/* module access in the user editor: one row per module, a switch, and the role (shown when the module is on) */
+.mods { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+.mod { border: 1px solid rgb(var(--c-border)); border-radius: 11px; padding: 12px 14px; transition: border-color .2s var(--ease), background .2s var(--ease); }
+.mod.on { border-color: rgb(var(--c-accent) / .45); background: rgb(var(--c-accent) / .04); }
+.mod-h { display: flex; align-items: center; gap: 12px; }
+.mod-h .ico { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; flex: none; }
+.mod-h .ico svg { width: 17px; height: 17px; stroke: #fff; }
+.mod-h .t { flex: 1; min-width: 0; }
+.mod-h .t b { display: block; font-size: 14px; }
+.mod-h .t span { font-size: 12px; color: rgb(var(--c-muted)); }
+.switch { position: relative; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12.5px; font-weight: 600; color: rgb(var(--c-fg2)); }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch .track { width: 38px; height: 22px; border-radius: 999px; background: rgb(var(--c-borderStrong)); position: relative; transition: background .2s var(--ease); flex: none; }
+.switch .track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .2s var(--ease); box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+.switch input:checked + .track { background: rgb(var(--c-accent-solid)); }
+.switch input:checked + .track::after { transform: translateX(16px); }
+.switch input:focus-visible + .track { outline: 2px solid rgb(var(--c-accent)); outline-offset: 2px; }
+.switch .st { min-width: 22px; }
+.mod-b { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; margin-top: 12px; }
+.mod-b .field { margin-bottom: 4px; }
+.mod-pills { display: flex; gap: 5px; flex-wrap: wrap; }
+.mods-hint { margin: -4px 0 10px; }
+@media (max-width: 720px) { .mod-b { grid-template-columns: 1fr; } }
 .tile h3 { font-size: 16.5px; }
 .tile .desc { color: rgb(var(--c-muted)); margin: 0; font-size: 13.5px; }
 .tile .foot { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 14px; border-top: 1px solid rgb(var(--c-border)); flex-wrap: wrap; }
@@ -190,6 +217,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
   <symbol id="i-out" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H3"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
   <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12 18.5 5.5"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.2 7.5 9.5 4.4-1.3 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
@@ -199,9 +227,9 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
 <!-- sign-in -->
 <section id="v-signin" class="center hidden">
   <form id="f-signin" class="card auth anim" autocomplete="on">
-    <div class="brand"><svg class="brand-mark"><use href="#i-mark"/></svg><span class="brand-word">Aether</span><span class="pill">Portal</span></div>
+    <div class="brand"><svg class="brand-mark"><use href="#i-mark"/></svg><span class="brand-word">Aether</span><span class="pill">Security Center</span></div>
     <h1>Sign in</h1>
-    <p class="sub">One sign-in for Aether EASM and VulnManagement.</p>
+    <p class="sub">One sign-in for Aether EASM, VulnManagement and the EDR Asset Console.</p>
     <div class="field"><label class="lbl" for="si-user">User name</label><input id="si-user" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
     <div class="field"><label class="lbl" for="si-pass">Password</label><input id="si-pass" type="password" name="password" autocomplete="current-password" required></div>
     <button class="btn btn-accent" type="submit" id="si-btn">Sign in</button>
@@ -213,7 +241,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
 <!-- forced password change -->
 <section id="v-mustchange" class="center hidden">
   <form id="f-mustchange" class="card auth anim">
-    <div class="brand"><svg class="brand-mark"><use href="#i-mark"/></svg><span class="brand-word">Aether</span><span class="pill">Portal</span></div>
+    <div class="brand"><svg class="brand-mark"><use href="#i-mark"/></svg><span class="brand-word">Aether</span><span class="pill">Security Center</span></div>
     <h1>Choose a new password</h1>
     <p class="sub">Your password was set by an administrator. Pick your own before you continue.</p>
     <input type="text" name="username" autocomplete="username" class="hidden" id="mc-user" tabindex="-1" aria-hidden="true">
@@ -229,7 +257,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
 <!-- signed-in shell -->
 <div id="v-shell" class="hidden">
   <header class="topbar"><div class="topbar-in">
-    <div class="brand"><svg class="brand-mark"><use href="#i-mark"/></svg><span class="brand-word">Aether</span><span class="pill">Portal</span></div>
+    <div class="brand"><svg class="brand-mark"><use href="#i-mark"/></svg><span class="brand-word">Aether</span><span class="pill">Security Center</span></div>
     <nav class="tabs" aria-label="Sections">
       <button class="tab" data-view="apps"><svg class="i"><use href="#i-grid"/></svg>Apps</button>
       <button class="tab admin-only" data-view="users"><svg class="i"><use href="#i-users"/></svg>Users</button>
@@ -249,24 +277,24 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
 
   <main>
     <section id="p-apps" class="anim">
-      <div class="head"><div><div class="eyebrow">Your consoles</div><h2 id="hello">Welcome</h2><p>Pick a console. You are signed in to it with the role an admin gave you here.</p></div></div>
+      <div class="head"><div><div class="eyebrow">Your modules</div><h2 id="hello">Welcome</h2><p>Pick a module. You are signed in to it with the role an admin gave you here.</p></div></div>
       <div class="tiles" id="tiles"></div>
     </section>
 
     <section id="p-users" class="hidden anim">
-      <div class="head"><div><div class="eyebrow">Administration</div><h2>Users</h2><p>Profiles, the portal role and a role in each console. Removing a role or disabling a user also signs them out of that console.</p></div>
+      <div class="head"><div><div class="eyebrow">Administration</div><h2>Users</h2><p>Profiles, the portal role, and which modules each user can open with a role in each. Switching a module off or disabling a user also signs them out of that module.</p></div>
         <div class="spacer"></div><button class="btn btn-accent" id="u-new"><svg class="i"><use href="#i-plus"/></svg>New user</button></div>
       <div class="card">
         <div class="toolbar"><input type="search" id="u-q" placeholder="Search name, e-mail, role…" aria-label="Search users"><span class="cell-sub" id="u-count"></span></div>
         <div class="tbl-wrap"><table>
-          <thead><tr><th>User</th><th>E-mail</th><th>Portal</th><th>Aether EASM</th><th>VulnManagement</th><th>Status</th><th>Last sign-in</th><th class="nowrap"></th></tr></thead>
+          <thead><tr><th>User</th><th>E-mail</th><th>Portal</th><th>Module access</th><th>Status</th><th>Last sign-in</th><th class="nowrap"></th></tr></thead>
           <tbody id="u-rows"></tbody>
         </table></div>
       </div>
     </section>
 
     <section id="p-audit" class="hidden anim">
-      <div class="head"><div><div class="eyebrow">Administration</div><h2>Audit log</h2><p>Every sign-in, console hand-off and change made in the portal.</p></div></div>
+      <div class="head"><div><div class="eyebrow">Administration</div><h2>Audit log</h2><p>Every sign-in, module hand-off and change made in the Security Center.</p></div></div>
       <div class="card">
         <div class="toolbar">
           <input type="search" id="a-q" placeholder="Search actor, action, target, IP…" aria-label="Search the audit log">
@@ -291,21 +319,18 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
         <div class="field"><label class="lbl" for="du-username">User name</label><input id="du-username" type="text" autocapitalize="none" spellcheck="false" required maxlength="64"></div>
         <div class="field"><label class="lbl" for="du-name">Display name</label><input id="du-name" type="text" maxlength="120"></div>
         <div class="field"><label class="lbl" for="du-email">E-mail</label><input id="du-email" type="email" maxlength="254"><p class="hint">VulnManagement links accounts by e-mail.</p></div>
-        <div class="field"><label class="lbl" for="du-prole">Portal role</label><select id="du-prole"><option value="user">User — opens consoles</option><option value="admin">Admin — manages users and roles</option></select></div>
+        <div class="field"><label class="lbl" for="du-prole">Portal role</label><select id="du-prole"><option value="user">User — opens their modules</option><option value="admin">Admin — manages users and roles</option></select></div>
       </div>
-      <div class="eyebrow section-t">Role in each console</div>
-      <div class="grid2">
-        <div class="field"><label class="lbl" for="du-easm">Aether EASM</label><select id="du-easm"></select></div>
-        <div class="field"><label class="lbl" for="du-vuln">VulnManagement</label><select id="du-vuln"></select></div>
-        <div class="field hidden" id="du-org-wrap"><label class="lbl" for="du-org">Organization (OEM / MSP)</label><input id="du-org" type="text" maxlength="120"><p class="hint">Required for the oem and msp roles.</p></div>
-      </div>
+      <div class="eyebrow section-t">Module access</div>
+      <p class="hint mods-hint">Switch on each module this user may open and pick their role in it. A module that is off has no tile on their home page.</p>
+      <div class="mods" id="du-mods"></div>
       <div id="du-create-only">
         <div class="eyebrow section-t">Password</div>
         <div class="field"><label class="lbl" for="du-pass">Initial password</label><input id="du-pass" type="password" autocomplete="new-password"><p class="hint">Leave empty to generate one (shown once). The user must change it at first sign-in.</p></div>
       </div>
       <div id="du-edit-only">
         <div class="eyebrow section-t">Account</div>
-        <label class="check"><input type="checkbox" id="du-disabled">Disabled (cannot sign in; signed out of the consoles)</label>
+        <label class="check"><input type="checkbox" id="du-disabled">Disabled (cannot sign in; signed out of every module)</label>
         <label class="check"><input type="checkbox" id="du-must">Must change password at next sign-in</label>
       </div>
       <p class="err" id="du-err" role="alert"></p>
@@ -357,10 +382,12 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
   var $ = function (id) { return document.getElementById(id); };
   var ROLE_LABEL = { none: "No access", viewer: "Viewer", analyst: "Analyst", admin: "Admin", oem: "OEM", msp: "MSP" };
   var ROLE_HELP = { easm: { none: "No access", viewer: "Viewer — read only", admin: "Admin — scans, settings, users" },
+                    edr: { none: "No access", viewer: "Viewer — read only", admin: "Admin — sync, settings, everything" },
                     vuln: { none: "No access", viewer: "Viewer — read only", analyst: "Analyst — triage and work findings", admin: "Admin — everything",
                             oem: "OEM — one organization's view", msp: "MSP — managed customers' view" } };
   var PARAMS = new URLSearchParams(location.search);
-  var WANT_APP = /^(easm|vuln)$/.test(PARAMS.get("app") || "") ? PARAMS.get("app") : "";
+  var MOD_ICON = { easm: "radar", vuln: "shield", edr: "cpu" };
+  var WANT_APP = /^(easm|vuln|edr)$/.test(PARAMS.get("app") || "") ? PARAMS.get("app") : "";
 
   function el(tag, attrs, kids) {
     var n = document.createElement(tag);
@@ -427,7 +454,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
       if (WANT_APP) {
         var a = me.apps.filter(function (x) { return x.id === WANT_APP; })[0];
         WANT_APP = ""; history.replaceState(null, "", location.pathname + location.hash);
-        if (a && a.role !== "none" && a.configured) { location.href = "/api/portal/go/" + a.id; return; }
+        if (a && a.configured) { location.href = "/api/portal/go/" + a.id; return; }
       }
       renderShell(); show("shell");
       var h = (location.hash || "").slice(1); page(/^(apps|users|audit)$/.test(h) ? h : "apps");
@@ -442,19 +469,20 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
     document.querySelectorAll(".admin-only").forEach(function (n) { n.classList.toggle("hidden", ME.portal_role !== "admin"); });
     $("hello").textContent = "Welcome, " + name;
     var tiles = $("tiles"); tiles.textContent = "";
+    // the server sends only the modules this user can open
+    if (!ME.apps.length) {
+      tiles.appendChild(el("div", { cls: "card tiles-empty" }, [el("h3", { text: "No modules yet" }),
+        el("p", { cls: "muted", text: "Your account has no module switched on. Ask a Security Center admin for access." })]));
+      return;
+    }
     ME.apps.forEach(function (a) {
-      var has = a.role !== "none", ready = has && a.configured;
-      var foot = [];
-      if (has) {
-        foot.push(el("span", { cls: "pill accent", text: "Your role: " + (ROLE_LABEL[a.role] || a.role) + (a.org ? " · " + a.org : "") }));
-        if (!a.configured) foot.push(el("span", { cls: "pill warn", text: "Not connected yet — ask an admin" }));
-        else foot.push(el("span", { cls: "go" }, ["Open", icon("arrow")]));
-      } else {
-        foot.push(el("span", { cls: "pill", text: "No access — ask an admin" }));
-      }
+      var ready = a.configured;
+      var foot = [el("span", { cls: "pill accent", text: "Your role: " + (ROLE_LABEL[a.role] || a.role) + (a.org ? " · " + a.org : "") })];
+      if (!ready) foot.push(el("span", { cls: "pill warn", text: "Not set up — ask an admin" }));
+      else foot.push(el("span", { cls: "go" }, ["Open", icon("arrow")]));
       var t = el(ready ? "a" : "div", ready ? { cls: "card tile", href: "/api/portal/go/" + a.id, title: "Open " + a.name }
-        : { cls: "card tile off", "aria-disabled": "true", title: ready ? "Open " + a.name : (has ? a.name + " is not connected to the portal yet" : "No access — ask an admin") }, [
-        el("div", { cls: "row" }, [el("div", { cls: "ico " + a.id }, [icon(a.id === "easm" ? "radar" : "shield")]),
+        : { cls: "card tile off", "aria-disabled": "true", title: a.name + " is not set up in the Security Center yet" }, [
+        el("div", { cls: "row" }, [el("div", { cls: "ico " + a.id }, [icon(MOD_ICON[a.id] || "grid")]),
           el("div", null, [el("h3", { text: a.name }), el("div", { cls: "url mono", text: a.url.replace(/^https?:\/\//, "") })])]),
         el("p", { cls: "desc", text: a.blurb }),
         el("div", { cls: "foot" }, foot)
@@ -511,22 +539,30 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
   document.querySelectorAll("dialog [data-close]").forEach(function (b) { b.addEventListener("click", function () { b.closest("dialog").close(); }); });
 
   // ---------------------------------------------------------------- users
-  function rolePill(project, r) {
-    if (!r || r.role === "none") return el("span", { cls: "muted", text: "No access" });
-    return el("span", { cls: "pill" + (r.role === "admin" ? " accent" : ""), text: (ROLE_LABEL[r.role] || r.role) + (r.org ? " · " + r.org : "") });
+  function modIds() { return CATALOG.modules || Object.keys(CATALOG.projects); }
+  function modName(id) { return (CATALOG && CATALOG.projects[id] && CATALOG.projects[id].short) || id; }
+  function modulePills(u) {
+    var on = modIds().filter(function (id) { return u.roles[id] && u.roles[id].role !== "none"; });
+    if (!on.length) return el("span", { cls: "muted", text: "No modules" });
+    return el("div", { cls: "mod-pills" }, on.map(function (id) {
+      var r = u.roles[id];
+      return el("span", { cls: "pill" + (r.role === "admin" ? " accent" : ""), title: CATALOG.projects[id].name,
+                          text: modName(id) + " · " + (ROLE_LABEL[r.role] || r.role) + (r.org ? " · " + r.org : "") });
+    }));
   }
   function loadUsers() {
-    return api("GET", "/api/portal/users").then(function (j) { USERS = j.rows; CATALOG = { portal_roles: j.portal_roles, projects: j.projects }; renderUsers(); })
+    return api("GET", "/api/portal/users").then(function (j) { USERS = j.rows; CATALOG = { portal_roles: j.portal_roles, modules: j.modules, projects: j.projects }; renderUsers(); })
       .catch(function (e) { toast(e.message, true); });
   }
   function renderUsers() {
     var q = $("u-q").value.trim().toLowerCase(), body = $("u-rows"); body.textContent = "";
     var rows = USERS.filter(function (u) {
       if (!q) return true;
-      return [u.username, u.display_name, u.email, u.portal_role, u.roles.easm.role, u.roles.vuln.role, u.roles.vuln.org].join(" ").toLowerCase().indexOf(q) >= 0;
+      var mods = Object.keys(u.roles).map(function (id) { var r = u.roles[id]; return r.role === "none" ? "" : [id, modName(id), r.role, r.org || ""].join(" "); });
+      return [u.username, u.display_name, u.email, u.portal_role].concat(mods).join(" ").toLowerCase().indexOf(q) >= 0;
     });
     $("u-count").textContent = rows.length + " of " + USERS.length + " users";
-    if (!rows.length) { body.appendChild(el("tr", null, [el("td", { colspan: "8", cls: "empty", text: "No users match." })])); return; }
+    if (!rows.length) { body.appendChild(el("tr", null, [el("td", { colspan: "7", cls: "empty", text: "No users match." })])); return; }
     rows.forEach(function (u) {
       var status = [];
       if (u.disabled) status.push(el("span", { cls: "pill crit", text: "Disabled" }));
@@ -537,8 +573,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
         el("td", null, [el("div", { text: u.display_name || u.username }), el("div", { cls: "cell-sub mono", text: u.username + (self ? "  (you)" : "") })]),
         el("td", { text: u.email || "—" }),
         el("td", null, [el("span", { cls: "pill" + (u.portal_role === "admin" ? " accent" : ""), text: u.portal_role === "admin" ? "Admin" : "User" })]),
-        el("td", null, [rolePill("easm", u.roles.easm)]),
-        el("td", null, [rolePill("vuln", u.roles.vuln)]),
+        el("td", null, [modulePills(u)]),
         el("td", { cls: "nowrap" }, status),
         el("td", { cls: "nowrap cell-sub", text: when(u.last_login_at) }),
         el("td", null, [el("div", { cls: "actions" }, [
@@ -551,16 +586,53 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
   }
   $("u-q").addEventListener("input", renderUsers);
 
-  function fillRoleSelect(sel, project, value) {
-    sel.textContent = "";
-    CATALOG.projects[project].roles.forEach(function (r) { sel.appendChild(el("option", { value: r, text: ROLE_HELP[project][r] || r })); });
-    sel.value = value || "none";
+  // module access: one row per module with an on/off switch; the role select (and the organization field for
+  // roles that need one, e.g. VulnManagement oem / msp) shows only while the module is on
+  var MODROWS = {};
+  function buildModules(u) {
+    var box = $("du-mods"); box.textContent = ""; MODROWS = {};
+    modIds().forEach(function (id) {
+      var spec = CATALOG.projects[id], cur = u && u.roles[id] ? u.roles[id] : { role: "none", org: null };
+      var on = cur.role !== "none";
+      var chk = el("input", { type: "checkbox", id: "du-on-" + id, "aria-label": "Allow " + spec.name });
+      chk.checked = on;
+      var sel = el("select", { id: "du-role-" + id });
+      spec.roles.filter(function (r) { return r !== "none"; }).forEach(function (r) {
+        sel.appendChild(el("option", { value: r, text: (ROLE_HELP[id] && ROLE_HELP[id][r]) || ROLE_LABEL[r] || r }));
+      });
+      sel.value = on ? cur.role : (spec.default_role || "viewer");
+      var org = el("input", { type: "text", id: "du-org-" + id, maxlength: "120" }); org.value = cur.org || "";
+      var orgWrap = el("div", { cls: "field" }, [el("label", { cls: "lbl", "for": "du-org-" + id, text: "Organization" }), org,
+        el("p", { cls: "hint", text: "Required for the " + spec.org_roles.join(" and ") + " roles." })]);
+      var body = el("div", { cls: "mod-b" }, [
+        el("div", { cls: "field" }, [el("label", { cls: "lbl", "for": "du-role-" + id, text: "Role in " + spec.short }), sel]), orgWrap]);
+      var state = el("span", { cls: "st" });
+      var row = el("div", { cls: "mod" }, [
+        el("div", { cls: "mod-h" }, [
+          el("div", { cls: "ico " + id }, [icon(MOD_ICON[id] || "grid")]),
+          el("div", { cls: "t" }, [el("b", { text: spec.name }),
+            el("span", { text: spec.configured ? spec.blurb : spec.blurb + " Not set up in the Security Center yet." })]),
+          el("label", { cls: "switch" }, [chk, el("span", { cls: "track" }), state])
+        ]), body]);
+      function sync() {
+        var isOn = chk.checked, needOrg = isOn && spec.org_roles.indexOf(sel.value) >= 0;
+        row.classList.toggle("on", isOn); body.classList.toggle("hidden", !isOn);
+        state.textContent = isOn ? "On" : "Off";
+        orgWrap.classList.toggle("hidden", !needOrg); org.required = needOrg;
+      }
+      chk.addEventListener("change", sync); sel.addEventListener("change", sync); sync();
+      MODROWS[id] = { chk: chk, sel: sel, org: org };
+      box.appendChild(row);
+    });
   }
-  function orgVisibility() {
-    var need = CATALOG.projects.vuln.org_roles.indexOf($("du-vuln").value) >= 0;
-    $("du-org-wrap").classList.toggle("hidden", !need); $("du-org").required = need;
+  function moduleRoles() {
+    var out = {};
+    Object.keys(MODROWS).forEach(function (id) {
+      var m = MODROWS[id];
+      out[id] = m.chk.checked ? { enabled: true, role: m.sel.value, org: m.org.value.trim() || null } : { enabled: false, role: "none" };
+    });
+    return out;
   }
-  $("du-vuln").addEventListener("change", orgVisibility);
 
   function openUser(u) {
     EDIT = u || null; $("du-err").textContent = ""; $("f-user").reset();
@@ -568,13 +640,11 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
     $("du-username").value = u ? u.username : ""; $("du-username").disabled = !!u;
     $("du-name").value = u ? (u.display_name || "") : ""; $("du-email").value = u ? (u.email || "") : "";
     $("du-prole").value = u ? u.portal_role : "user";
-    fillRoleSelect($("du-easm"), "easm", u ? u.roles.easm.role : "none");
-    fillRoleSelect($("du-vuln"), "vuln", u ? u.roles.vuln.role : "none");
-    $("du-org").value = u ? (u.roles.vuln.org || "") : "";
+    buildModules(u);
     $("du-create-only").classList.toggle("hidden", !!u); $("du-edit-only").classList.toggle("hidden", !u);
     $("du-disabled").checked = !!(u && u.disabled); $("du-must").checked = !!(u && u.must_change);
     var self = u && ME && u.id === ME.id; $("du-disabled").disabled = !!self;
-    orgVisibility(); $("d-user").showModal(); (u ? $("du-name") : $("du-username")).focus();
+    $("d-user").showModal(); (u ? $("du-name") : $("du-username")).focus();
   }
   $("u-new").addEventListener("click", function () { openUser(null); });
 
@@ -584,12 +654,12 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
       if (r.skipped) toast(name + ": sign-out not sent (" + r.skipped + ") — it applies at their next sign-in", false);
       else if (r.ok) toast(name + ": user signed out there");
       else if (r.pending) toast(name + ": sign-out still being sent", false);
-      else toast(name + ": could not reach the console to sign the user out" + (r.error ? " (" + r.error + ")" : ""), true);
+      else toast(name + ": could not reach the module to sign the user out" + (r.error ? " (" + r.error + ")" : ""), true);
     });
   }
   $("f-user").addEventListener("submit", function (ev) {
     ev.preventDefault(); $("du-err").textContent = "";
-    var roles = { easm: { role: $("du-easm").value }, vuln: { role: $("du-vuln").value, org: $("du-org").value.trim() || null } };
+    var roles = moduleRoles();
     var body = { display_name: $("du-name").value.trim(), email: $("du-email").value.trim() || null, portal_role: $("du-prole").value, roles: roles };
     var req;
     if (EDIT) {
@@ -642,7 +712,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
       });
   }
   function delUser(u) {
-    confirmBox("Delete " + u.username + "?", "The profile and its console roles are removed, and the consoles are told to disable the linked accounts. This cannot be undone.", "Delete user")
+    confirmBox("Delete " + u.username + "?", "The profile and its module access are removed, and each module it could open is told to disable the linked account. This cannot be undone.", "Delete user")
       .then(function (yes) {
         if (!yes) return;
         api("DELETE", "/api/portal/users/" + u.id).then(function (j) { toast("Deleted " + u.username); revokeNote(j.revoke); loadUsers(); })

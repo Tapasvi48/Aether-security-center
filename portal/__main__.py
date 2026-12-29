@@ -1,14 +1,16 @@
-"""`python -m easm.portal` serves the portal; see easm/portal/__init__.py for the options."""
+"""`python -m portal` serves the Aether Security Center sign-in portal; see portal/__init__.py for the options."""
 import argparse
 import secrets
 import sys
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="python -m easm.portal", description="Aether Portal: one sign-in for the consoles on this VM")
+    ap = argparse.ArgumentParser(prog="python -m portal",
+                                 description="Aether Security Center: one sign-in for Aether EASM, VulnManagement and the EDR Asset Console")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--new-secret", action="store_true",
-                   help="print a new 64-hex secret (one for PORTAL_EASM_SECRET, another for PORTAL_VULN_SECRET) and exit")
+                   help="print a new 64-hex secret and exit (run it once per module: PORTAL_EASM_SECRET, PORTAL_VULN_SECRET, "
+                        "PORTAL_EDR_SECRET; never reuse one secret for two modules)")
     g.add_argument("--reset-admin", metavar="USER",
                    help="break-glass: give USER a new one-time password (printed), enable it and make it a portal admin")
     args = ap.parse_args(argv)
@@ -26,7 +28,7 @@ def main(argv=None):
         finally:
             st.close()
         bar = "=" * 72
-        print(f"{bar}\n  Aether Portal: {'created' if created else 'reset'} admin '{args.reset_admin}'\n"
+        print(f"{bar}\n  Aether Security Center: {'created' if created else 'reset'} admin '{args.reset_admin}'\n"
               f"  One-time password: {password}\n  Sign in and choose a new password. This is shown only once.\n{bar}")
         return 0
     from .app import serve

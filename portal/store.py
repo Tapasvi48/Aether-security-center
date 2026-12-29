@@ -1,6 +1,12 @@
-"""The portal's own SQLite database: users, per-project roles, sessions and the audit log.
+"""The Security Center portal's own SQLite database: users, module access (one row per user and module, with the role
+in that module), sessions and the audit log.
 
-Path: PORTAL_DB_PATH (default /data/portal/portal.db). Nothing here reads the EASM console's settings or database."""
+Path: PORTAL_DB_PATH (default /data/portal/portal.db). Nothing here reads a console's settings or database.
+
+Module access model: a user can open a module when they have a `project_roles` row for it whose role is not "none".
+No row (or role "none") = the module is off for that user. A database made before a module existed therefore needs
+no data change: every existing user simply has that module off (the EDR Asset Console was added this way in schema
+version 2; see `MIGRATIONS`)."""
 import hashlib
 import json
 import os
@@ -17,18 +23,24 @@ from . import security
 DEFAULT_DB_PATH = "/data/portal/portal.db"
 
 PORTAL_ROLES = ("admin", "user")
-# Each console behind the portal. env: the PORTAL_<env>_SECRET / _URL / _INTERNAL_URL variables; port: where the
-# console listens when PORTAL_<env>_URL is empty; redeem / revoke: the console's endpoints for tickets.
+# Each module (console) behind the portal. env: the PORTAL_<env>_SECRET / _URL / _INTERNAL_URL variables; port: where
+# the console listens when PORTAL_<env>_URL is empty (same host as the portal); redeem / revoke: the console's endpoints
+# for tickets; roles: "none" first (= module off), then the roles an admin can pick; org_roles need an organization.
 PROJECTS = {
-    "easm": {"name": "Aether EASM", "env": "EASM", "port": 8770,
+    "easm": {"name": "Aether EASM", "short": "EASM", "env": "EASM", "port": 8770,
              "roles": ("none", "viewer", "admin"), "org_roles": (),
              "redeem": "/api/easm/auth/portal", "revoke": "/api/easm/auth/portal/revoke",
              "blurb": "External attack surface: assets, services, exposures and scans."},
-    "vuln": {"name": "VulnManagement", "env": "VULN", "port": 8080,
+    "vuln": {"name": "VulnManagement", "short": "Vuln", "env": "VULN", "port": 8080,
              "roles": ("none", "viewer", "analyst", "admin", "oem", "msp"), "org_roles": ("oem", "msp"),
              "redeem": "/api/auth/portal", "revoke": "/api/auth/portal/revoke",
              "blurb": "Vulnerability inventory, prioritisation and remediation tracking."},
+    "edr": {"name": "EDR Asset Console", "short": "EDR", "env": "EDR", "port": 8765,
+            "roles": ("none", "viewer", "admin"), "org_roles": (),
+            "redeem": "/api/auth/portal", "revoke": "/api/auth/portal/revoke",
+            "blurb": "Endpoint assets from the EDR: inventory, coverage gaps and asset details."},
 }
+MODULES = tuple(PROJECTS)          # the order the page shows them in
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{1,63}$")
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)+$")
@@ -60,6 +72,16 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at);
 CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_log(actor);
 """
+
+# PRAGMA user_version steps. A database from the first portal (EASM + VulnManagement only) has version 0.
+SCHEMA_VERSION = 2
+MIGRATIONS = {
+    # 1: the first portal (users, project_roles, sessions, audit_log). Nothing to change: SCHEMA creates it.
+    1: [],
+    # 2: the EDR Asset Console module. Module access is a project_roles row, so existing users have edr off ("none")
+    #    without any data change; the index makes "who can open module X" lookups cheap.
+    2: ["CREATE INDEX IF NOT EXISTS idx_project_roles_project ON project_roles(project)"],
+}
 
 
 def iso(d=None):
@@ -113,9 +135,17 @@ def clean_portal_role(v):
     return v
 
 
+def default_role(project):
+    """The role a module gets when an admin switches it on without picking one: the first role after "none"."""
+    return PROJECTS[project]["roles"][1]
+
+
 def clean_roles(data):
-    """{"easm": "viewer" | {"role": "viewer"}, "vuln": {"role": "oem", "org": "Acme"}} -> {project: (role, org)}.
-    Only the projects given are returned; role "none" means no access."""
+    """{"easm": "viewer" | {"role": "viewer"}, "vuln": {"role": "oem", "org": "Acme"}, "edr": {"enabled": false}}
+    -> {project: (role, org)}. Only the projects given are returned; role "none" means no access (module off).
+
+    "enabled" (optional bool) is the module-access switch: false turns the module off whatever the role says; true with
+    no role (or role "none") turns it on with the module's default role (viewer)."""
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -125,11 +155,20 @@ def clean_roles(data):
         if project not in PROJECTS:
             raise ValueError(f"Unknown project {str(project)[:40]!r}")
         p = PROJECTS[project]
+        enabled = None
         if isinstance(spec, dict):
-            role, org = spec.get("role"), spec.get("org")
+            role, org, enabled = spec.get("role"), spec.get("org"), spec.get("enabled")
+            if enabled is not None and not isinstance(enabled, bool):
+                raise ValueError(f"{p['name']}: enabled must be true or false")
         else:
             role, org = spec, None
+        if role is not None and not isinstance(role, str):
+            raise ValueError(f"{p['name']} role must be one of: {', '.join(p['roles'])}")
         role = str(role or "none").strip().lower()
+        if enabled is False:
+            role = "none"
+        elif enabled is True and role == "none":
+            role = default_role(project)
         if role not in p["roles"]:
             raise ValueError(f"{p['name']} role must be one of: {', '.join(p['roles'])}")
         org = _CTRL_RE.sub("", str(org or "")).strip()
@@ -189,11 +228,29 @@ class Store:
             pass
         c.executescript(SCHEMA)
         c.commit()
+        self._migrate(c)
         try:
             os.chmod(self.path, 0o600)
         except OSError:
             pass
         return self
+
+    def _migrate(self, c):
+        """Bring an older portal database up to SCHEMA_VERSION (idempotent; each step is audited)."""
+        have = c.execute("PRAGMA user_version").fetchone()["user_version"]
+        if have >= SCHEMA_VERSION:
+            return
+        for version in range(have + 1, SCHEMA_VERSION + 1):
+            for sql in MIGRATIONS.get(version, []):
+                c.execute(sql)
+            c.execute(f"PRAGMA user_version={int(version)}")
+            c.commit()
+        if self.count_users():   # an existing database (a brand-new one has no users yet): record the upgrade
+            self.audit("system", "schema migrated", target=os.path.basename(self.path), status=200,
+                       detail={"from": have, "to": SCHEMA_VERSION, "note": "new modules are off for existing users"})
+
+    def schema_version(self):
+        return self.one("PRAGMA user_version")["user_version"]
 
     # -------------------------------------------------------------- audit
     def audit(self, actor, action, *, role="", ip="", method="", target="", status=None, detail=None):
@@ -206,7 +263,7 @@ class Store:
                        else (str(detail)[:2000] if detail else None)))
             c.commit()
         except sqlite3.Error as e:   # never take a request down, but report the gap
-            print(f"[easm.portal] audit write failed: {e}", file=sys.stderr, flush=True)
+            print(f"[portal] audit write failed: {e}", file=sys.stderr, flush=True)
 
     def prune_audit(self, days=None):
         days = int(security.env_float("PORTAL_AUDIT_KEEP_DAYS", 365) if days is None else days)
@@ -249,14 +306,26 @@ class Store:
                         (exclude_id or -1,))["n"]
 
     def roles_of(self, uid):
-        """{project: {"role": r, "org": o}} for every project, "none" where there is no access."""
+        """{project: {"role": r, "org": o}} for every project, "none" where there is no access. Rows for a module this
+        build does not know (or with a role it no longer offers) read as "none", so they never open anything."""
         got = {r["project"]: r for r in self.rows("SELECT * FROM project_roles WHERE user_id=?", (uid,))}
-        return {p: {"role": got[p]["role"] if p in got else "none", "org": got[p]["org"] if p in got else None}
-                for p in PROJECTS}
+        out = {}
+        for p, spec in PROJECTS.items():
+            r = got.get(p)
+            ok = r is not None and r["role"] in spec["roles"]
+            out[p] = {"role": r["role"] if ok else "none", "org": r["org"] if ok else None}
+        return out
+
+    def modules_of(self, uid):
+        """The module ids this user can open, in page order."""
+        roles = self.roles_of(uid)
+        return [p for p in MODULES if roles[p]["role"] != "none"]
 
     def project_role(self, uid, project):
+        if project not in PROJECTS:
+            return None
         r = self.one("SELECT role, org FROM project_roles WHERE user_id=? AND project=?", (uid, project))
-        if not r or r["role"] == "none":
+        if not r or r["role"] == "none" or r["role"] not in PROJECTS[project]["roles"]:
             return None
         return r
 
@@ -379,14 +448,14 @@ class Store:
 
     # -------------------------------------------------------------- first run and break-glass
     def bootstrap(self, out=None):
-        """No users yet: create the admin from PORTAL_ADMIN_USER / PORTAL_ADMIN_PASSWORD (admin on every console too).
+        """No users yet: create the admin from PORTAL_ADMIN_USER / PORTAL_ADMIN_PASSWORD (admin in every module too).
         A generated password is printed once and must be changed at first sign-in. Returns the user name or None."""
         out = out or sys.stdout
         if self.count_users():
             return None
         username = (os.environ.get("PORTAL_ADMIN_USER") or "admin").strip()
         if not USERNAME_RE.match(username):
-            print(f"[easm.portal] PORTAL_ADMIN_USER {username!r} is not a valid user name; using 'admin'", file=out, flush=True)
+            print(f"[portal] PORTAL_ADMIN_USER {username!r} is not a valid user name; using 'admin'", file=out, flush=True)
             username = "admin"
         password = os.environ.get("PORTAL_ADMIN_PASSWORD") or ""
         generated = not password
@@ -399,7 +468,7 @@ class Store:
                                                  created_at, created_by, updated_at, password_changed_at)
                                VALUES (?,?,NULL,?,'admin',?,0,?,'bootstrap',?,?)""",
                             (username, username, security.hash_password(password), 1 if (generated or weak) else 0, now, now, now))
-            self._set_roles(c, cur.lastrowid, {"easm": ("admin", None), "vuln": ("admin", None)}, "bootstrap")
+            self._set_roles(c, cur.lastrowid, {p: ("admin", None) for p in MODULES}, "bootstrap")
             c.commit()
         except sqlite3.IntegrityError:   # another worker won the race
             c.rollback()
@@ -408,13 +477,13 @@ class Store:
                    detail={"password": "generated" if generated else "from PORTAL_ADMIN_PASSWORD", "must_change": generated or weak})
         if generated:
             bar = "=" * 72
-            print(f"\n{bar}\n  Aether Portal first run: created admin user '{username}'\n  One-time password: {password}\n"
+            print(f"\n{bar}\n  Aether Security Center first run: created admin user '{username}'\n  One-time password: {password}\n"
                   f"  Sign in and choose a new password. This is shown only once.\n{bar}\n", file=out, flush=True)
         elif weak:
-            print(f"[easm.portal] created admin '{username}' from PORTAL_ADMIN_PASSWORD, which is weaker than policy — "
+            print(f"[portal] created admin '{username}' from PORTAL_ADMIN_PASSWORD, which is weaker than policy — "
                   f"a password change is required at first sign-in", file=out, flush=True)
         else:
-            print(f"[easm.portal] created admin '{username}' from PORTAL_ADMIN_PASSWORD", file=out, flush=True)
+            print(f"[portal] created admin '{username}' from PORTAL_ADMIN_PASSWORD", file=out, flush=True)
         return username
 
     def break_glass(self, username):

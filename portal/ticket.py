@@ -1,11 +1,13 @@
 """Portal sign-in tickets ("pt1"), shared by the portal and the consoles that accept it.
 
-Standard library only, so a console can copy this file (or import `easm.portal.ticket`) without pulling in the portal.
+Standard library only, so a console can copy this file (or import `portal.ticket`) without pulling in the portal.
+The consoles keep their own copies (easm/portalsso.py, vuln/backend/app/portal_ticket.py, the EDR console's); the
+algorithm below is the contract they all follow.
 
     token = "pt1." + B + "." + b64url_nopad(HMAC_SHA256(secret_bytes, ("pt1." + B).encode()))
     B     = b64url_nopad(json.dumps(payload, separators=(",", ":")).encode())
 
-payload: typ ("login" | "revoke"), iss ("aether-portal"), aud ("easm" | "vuln"), jti (32 hex), iat (int), exp (iat + 60),
+payload: typ ("login" | "revoke"), iss ("aether-portal"), aud ("easm" | "vuln" | "edr"), jti (32 hex), iat (int), exp (iat + 60),
 sub (portal user id as a string), username, email (str | None), name, role (None for revoke), org (str | None).
 
 A secret shorter than 32 characters means the feature is off: `mint` and `verify` both refuse.
@@ -23,7 +25,7 @@ import time
 PREFIX = "pt1"
 ISSUER = "aether-portal"
 TYPES = ("login", "revoke")
-AUDIENCES = ("easm", "vuln")
+AUDIENCES = ("easm", "vuln", "edr")
 TTL = 60              # seconds a ticket lives
 LEEWAY = 30           # clock skew allowed on iat (future) and exp (past)
 REPLAY_KEEP = 300     # a receiver remembers a used jti until exp + this
@@ -93,7 +95,7 @@ def _is_int(v):
 def verify(token, secret, *, aud, typ=None, now=None, replay=None):
     """Check a ticket and return its payload dict, or raise TicketError.
 
-    aud    the receiving console ("easm" or "vuln"); the ticket's aud must equal it.
+    aud    the receiving console ("easm", "vuln" or "edr"); the ticket's aud must equal it.
     typ    "login" or "revoke" to insist on one kind (None accepts both).
     replay an object with `use(jti, exp) -> bool` (False = already used), e.g. ReplayGuard(); None skips the check
            (the receiver must then keep used jti values itself until exp + 300 s).
