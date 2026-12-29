@@ -131,7 +131,7 @@ def rdap(ip):
 
 def _demo(ip):
     """Sample data: the documentation ranges stand in for an enterprise data centre, an ISP-provided link and ISP pools."""
-    a = ipaddress.ip_address(ip)
+    ipaddress.ip_address(ip)  # a valid address, or ValueError
     net = ipaddress.ip_network(f"{ip}/24", strict=False)
     p = str(ip)
     if p.startswith("198.51.100."):

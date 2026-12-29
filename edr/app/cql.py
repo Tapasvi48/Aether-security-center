@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, HTTPException
 
+from .params import int_param
 from . import db
 
 router = APIRouter()
@@ -918,7 +919,7 @@ def compile_plan(p):
             fields.append(cf)
         elif not cf:
             notes.append(f"dropped column {f} (not a field of {ev})")
-    lim = max(1, min(1000, int(p.get("limit") or 200)))
+    lim = int_param(p, "limit", 200, lo=1, hi=1000)
     if out == "table":
         cols = fields or EVENTS[ev][2]
         if "@timestamp" not in cols:
@@ -929,10 +930,11 @@ def compile_plan(p):
     elif out == "group":
         keys = fields or ["ComputerName"]
         q += f"\n| groupBy([{', '.join(keys)}], limit=max)"
-        if int(p.get("min_count") or 0) > 0:
-            q += f"\n| _count >= {int(p['min_count'])}"
-        if int(p.get("max_count") or 0) > 0:
-            q += f"\n| _count <= {int(p['max_count'])}"
+        mn, mx = int_param(p, "min_count", 0, lo=0, hi=10**12), int_param(p, "max_count", 0, lo=0, hi=10**12)
+        if mn > 0:
+            q += f"\n| _count >= {mn}"
+        if mx > 0:
+            q += f"\n| _count <= {mx}"
         q += f"\n| sort(_count, order=desc, limit={lim})"
     elif out == "count":
         q += "\n| count()"
@@ -1439,6 +1441,7 @@ def _cache_put(key, val):
 
 
 # ------------------------------------------------------------------ running a query
+@db.schema_once  # once per database / schema, not per request (each CREATE counted as a write)
 def _ensure(c):
     c.execute("""CREATE TABLE IF NOT EXISTS cql_saved (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, question TEXT, cql TEXT, plan TEXT, mitre TEXT,
                  tags TEXT, created_at TEXT, uses INTEGER DEFAULT 0)""")

@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
+from .params import int_param
 from . import db, inventory
 from .exporter import xlsx_response
 
@@ -456,7 +457,7 @@ def ipv6_convert(request: Request):
     if not (p.get("token") or "").strip():
         raise HTTPException(400, "No uploaded file to convert — upload one first")
     if p.get("header_row"):
-        p["header_row"] = int(p["header_row"])
+        p["header_row"] = int_param(p, "header_row", lo=0, hi=1000)
     parsed = inventory.parse_upload(p["token"], p.get("sheet"), p.get("header_row"))
     headers = parsed["headers"]
     ip_col = p.get("ip_col") or ""
@@ -577,7 +578,7 @@ def lookup_preview(data: dict = Body(...)):
 def lookup_export(request: Request):
     p = dict(request.query_params)
     if p.get("header_row"):
-        p["header_row"] = int(p["header_row"])
+        p["header_row"] = int_param(p, "header_row", lo=0, hi=1000)
     parsed, headers, out, _removed, meta = _run(p)
     mode = p.get("mode") or "both"
     cols = [(f"c{i}", h or f"Column {i + 1}") for i, h in enumerate(headers)] + (OUT if mode == "both" else OUT_SIMPLE)

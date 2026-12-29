@@ -32,6 +32,7 @@ def kind_of(v):
     return None
 
 
+@db.schema_once  # once per database / schema, not per request (each CREATE counted as a write)
 def _ensure(c):
     c.execute("""CREATE TABLE IF NOT EXISTS ioc_checks (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, value TEXT, kind TEXT, verdict TEXT,
                  detail TEXT)""")

@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Request
 
+from .params import int_param, flag_param
 from . import db, queries
 from .exporter import xlsx_response
 
@@ -240,12 +241,12 @@ def risk_query(p):
         params += vals
     if p.get("stale_scan"):  # not scanned within N days (incl. never)
         w.append("(r.scan_age_days IS NULL OR r.scan_age_days > ?)")
-        params.append(int(p["stale_scan"]))
+        params.append(int_param(p, "stale_scan", lo=0, hi=36500))
     if p.get("inventory_live") == "1":  # scan-gap view: live inventory nodes only
         w.append("r.in_inventory=1 AND COALESCE(r.live,'')<>'Non Live'")
     if p.get("in_inventory") in ("0", "1"):
         w.append("r.in_inventory=?")
-        params.append(int(p["in_inventory"]))
+        params.append(flag_param(p, "in_inventory"))
     if p.get("no_edr") == "1":
         w.append("r.edr_status NOT IN ('Online','Offline') AND (r.applicable=1 OR r.in_inventory=0)")
     if p.get("exploitable") == "1":

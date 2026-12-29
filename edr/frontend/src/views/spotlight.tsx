@@ -44,19 +44,19 @@ export default function Spotlight() {
       <span className="font-medium hover:underline">{r.title || r.cve}</span><span className="flex items-center gap-1.5 font-mono text-[11px] text-accent-fg">{r.cve}{r.kev ? <Badge tone="crit">CISA KEV</Badge> : null}</span></button> },
     { key: "severity", label: "Severity", render: (r) => sev(r.severity) }, { key: "score", label: "CVSS", num: true },
     { key: "exprt", label: "ExPRT", render: (r) => r.exprt ? sev(r.exprt) : "–" },
-    { key: "exploit_status", label: "Exploit", render: (r) => r.exploit_status ? <Badge tone={exploitTone(r.exploit_status) as any}>{r.exploit_status}</Badge> : "–" },
+    { key: "exploit_status", label: "Exploit", sort: false, render: (r) => r.exploit_status ? <Badge tone={exploitTone(r.exploit_status) as any}>{r.exploit_status}</Badge> : "–" },
     { key: "hosts", label: "Hosts", num: true, render: (r) => <b>{fmtN(r.hosts)}</b> },
-    { key: "product", label: "Product", wrap: true, render: (r) => <span className="text-[12px]">{r.product}</span> },
-    { key: "remediation", label: "Remediation", wrap: true, render: (r) => <span className="text-[12px] text-fg-2">{r.remediation}</span> },
+    { key: "product", label: "Product", wrap: true, sort: false, render: (r) => <span className="text-[12px]">{r.product}</span> },
+    { key: "remediation", label: "Remediation", wrap: true, sort: false, render: (r) => <span className="text-[12px] text-fg-2">{r.remediation}</span> },
   ];
   const hostCols: Column[] = [
     { key: "hostname", label: "Host", render: (r) => <span className="flex flex-col">{host(r)}<Mono>{r.ip}</Mono></span> },
-    { key: "lob", label: "LOB", render: (r) => r.lob || <span className="text-muted">Not in inventory</span> },
+    { key: "lob", label: "LOB", sort: false, render: (r) => r.lob || <span className="text-muted">Not in inventory</span> },
     { key: "findings", label: "Findings", num: true, render: (r) => <button className="font-semibold text-accent-fg hover:underline" onClick={() => replaceAll({ aid: r.aid })}>{fmtN(r.findings)}</button> },
     { key: "critical", label: "Critical", num: true, render: (r) => r.critical ? <b className="text-crit-fg">{r.critical}</b> : "0" },
     { key: "high", label: "High", num: true, render: (r) => r.high ? <b className="text-serious-fg">{r.high}</b> : "0" },
     { key: "exploitable", label: "Exploitable", num: true },
-    { key: "online_state", label: "Agent", render: (r) => <Badge tone={r.online_state === "online" ? "good" : "warn"}>{r.online_state || "–"}</Badge> },
+    { key: "online_state", label: "Agent", sort: false, render: (r) => <Badge tone={r.online_state === "online" ? "good" : "warn"}>{r.online_state || "–"}</Badge> },
   ];
   const filters = <>
     <SearchInput className="w-72" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="CVE, host, IP, product…" />
@@ -87,9 +87,9 @@ export default function Spotlight() {
       {tab === "findings" && <DataTable endpoint="/api/spotlight" exportPath="/api/spotlight/export" state={state} setState={set} noun="findings" storageKey="spotlight"
         rowKey={(r: any) => r.id} onReset={() => replaceAll({})} sortable={false} columns={findingCols} filters={filters} onRowClick={(r: any) => setOpenId(r.id)} />}
       {tab === "cves" && <DataTable endpoint="/api/spotlight/by-cve" state={state} setState={set} omit={["tab"]} noun="CVEs" storageKey="spotlight-cve"
-        rowKey={(r: any) => r.cve} onReset={() => replaceAll({ tab })} sortable={false} columns={cveCols} filters={filters} />}
+        rowKey={(r: any) => r.cve} onReset={() => replaceAll({ tab })} columns={cveCols} filters={filters} />}
       {tab === "hosts" && <DataTable endpoint="/api/spotlight/by-host" state={state} setState={set} omit={["tab"]} noun="hosts" storageKey="spotlight-host"
-        rowKey={(r: any) => r.aid} onReset={() => replaceAll({ tab })} sortable={false} columns={hostCols} filters={filters} />}
+        rowKey={(r: any) => r.aid} onReset={() => replaceAll({ tab })} columns={hostCols} filters={filters} />}
       <SpotlightSheet id={openId} onClose={() => setOpenId(null)} />
       {s.fetched_at && <div className="mt-2 text-[11.5px] text-muted">Spotlight data from the sync {fmtRel(s.fetched_at)}</div>}
     </div>

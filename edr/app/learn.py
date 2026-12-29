@@ -24,6 +24,7 @@ FLAGS = [("include_informational", re.compile(r"(show|include|keep|want).{0,30}i
          ("exclude_informational", re.compile(r"(no|never|without|exclude|hide|don'?t (show|include)).{0,30}informational", re.I))]
 
 
+@db.schema_once  # once per database / schema, not per request (each CREATE counted as a write)
 def _ensure(c):
     c.execute("""CREATE TABLE IF NOT EXISTS ai_lessons (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, question TEXT, wrong_kind TEXT, wrong_summary TEXT,
                  right_question TEXT, right_kind TEXT, note TEXT, uses INTEGER DEFAULT 0, last_used TEXT)""")

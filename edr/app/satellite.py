@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
+from .params import int_list
 from . import config, db
 
 router = APIRouter()
@@ -276,7 +277,7 @@ def _host_where(p):
     elif p.get("state") == "no_report":
         w.append("h.compliance_passed IS NULL")
     if db.multi(p, "lob"):
-        lobs = [int(x) for x in db.multi(p, "lob")]
+        lobs = int_list(p, "lob")
         w.append(f"EXISTS (SELECT 1 FROM inventory_current ic WHERE ic.ip=h.ip AND ic.lob_id IN ({','.join('?' * len(lobs))}))")
         params += lobs
     return ("WHERE " + " AND ".join(w)) if w else "", params

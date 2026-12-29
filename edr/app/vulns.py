@@ -6,6 +6,7 @@ from collections import OrderedDict
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
+from .params import int_param, flag_param
 from . import db, inventory
 from .exporter import xlsx_response
 
@@ -282,7 +283,7 @@ def _filters(p, alias_f="f", alias_a="a"):
         w.append(f"{alias_a}.edr_status NOT IN ('Online','Offline')")
     if p.get("in_inventory") in ("0", "1"):
         w.append(f"{alias_a}.in_inventory=?")
-        params.append(int(p["in_inventory"]))
+        params.append(flag_param(p, "in_inventory"))
     return w, params
 
 
@@ -302,7 +303,7 @@ def findings_query(p):
         params += vals
     elif p.get("min_sev"):
         w.append("f.sev_rank>=?")
-        params.append(int(p["min_sev"]))
+        params.append(int_param(p, "min_sev", lo=0, hi=10))
     if p.get("ip"):
         w.append("f.ip=?")
         params.append(p["ip"])
@@ -349,7 +350,7 @@ def assets_query(p):
         w.append("(a.crit + a.high) > 0")
     if p.get("stale_scan"):
         w.append("(a.last_scanned_at IS NULL OR a.last_scanned_at < datetime('now', ?))")
-        params.append(f"-{int(p['stale_scan'])} days")
+        params.append(f"-{int_param(p, 'stale_scan', lo=0, hi=36500)} days")
     q = (p.get("q") or "").strip()
     if q:
         terms = [t for t in re.split(r"[\s,;]+", q) if t]
@@ -502,7 +503,7 @@ def vuln_findings_export(request: Request):
 @router.get("/api/vulns/findings/{fid}")
 def vuln_finding(fid: int):
     with db.get_conn() as c:
-        f = db.one(c, f"""SELECT f.*, l.name lob, a.msp, a.node_name, a.hostname, a.aid, a.edr_status, a.in_inventory, a.last_scanned_at
+        f = db.one(c, """SELECT f.*, l.name lob, a.msp, a.node_name, a.hostname, a.aid, a.edr_status, a.in_inventory, a.last_scanned_at
                           FROM vuln_findings f JOIN lobs l ON l.id=f.lob_id LEFT JOIN vuln_assets a ON a.lob_id=f.lob_id AND a.ip=f.ip
                           WHERE f.id=?""", (fid,))
         if not f:

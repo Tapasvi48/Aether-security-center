@@ -17,7 +17,7 @@ from collections import deque
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import config, db
+from . import db
 
 router = APIRouter()
 SETTING_KEYS = ("splunk_mcp_mode", "splunk_mcp_url", "splunk_mcp_token", "splunk_mcp_read_only", "splunk_mcp_verify_ssl")

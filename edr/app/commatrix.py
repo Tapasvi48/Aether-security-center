@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
+from .params import flag_param
 from . import db, inventory
 from functools import lru_cache
 
@@ -762,7 +763,7 @@ def _query(p):
     w, params = [], []
     if p.get("inbound") in ("0", "1"):
         w.append("inbound_internet=?")
-        params.append(int(p["inbound"]))
+        params.append(flag_param(p, "inbound"))
     if db.multi(p, "sheet"):
         s, v = db.in_clause("sheet", db.multi(p, "sheet"))
         w.append(s)

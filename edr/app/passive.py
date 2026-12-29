@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
+from .params import int_param
 from . import config, db
 from .exporter import xlsx_response
 
@@ -321,10 +322,10 @@ def _query(p):
         w.append("r.status='error'")
     if p.get("port"):
         w.append("(',' || REPLACE(REPLACE(REPLACE(r.ports,'[',''),']',''),' ','') || ',') LIKE ?")
-        params.append(f"%,{int(p['port'])},%")
+        params.append(f"%,{int_param(p, 'port', lo=0, hi=65535)},%")
     if p.get("job"):
         w.append("r.job_id=?")
-        params.append(int(p["job"]))
+        params.append(int_param(p, "job"))
     if p.get("whois"):
         names = db.multi(p, "whois")
         conds = ["n.name IS NULL"] if "(not looked up)" in names else []

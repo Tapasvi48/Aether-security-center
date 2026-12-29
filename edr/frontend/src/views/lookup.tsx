@@ -22,12 +22,24 @@ export default function Lookup() {
     catch (e: any) { toast.error(e.message); } finally { setLoading(false); }
   };
   const exportXlsx = async () => {
-    const r = await fetch("/api/lookup/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
-    const blob = await r.blob();
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "bulk_lookup.xlsx";
-    a.click();
+    try {
+      const r = await fetch("/api/lookup/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+      if (!r.ok) {
+        // an error answer (JSON {detail}) must not be saved as bulk_lookup.xlsx
+        const j = await r.json().catch(() => null);
+        const d = j && (j.message || j.detail);
+        throw new Error(typeof d === "string" ? d : `Export failed (${r.status} ${r.statusText})`);
+      }
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "bulk_lookup.xlsx";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (e: any) {
+      toast.error(e.message || "Export failed");
+    }
   };
   const rows = (res?.rows || []).filter((r: any) => !filter || r.status === filter);
   return (

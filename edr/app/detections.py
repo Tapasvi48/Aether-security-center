@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import Body, APIRouter, Query, Request
 
 from . import db
+from .params import date_param, int_list
 
 router = APIRouter()
 
@@ -110,8 +111,8 @@ def asset_detections(aids: str = "", hostnames: str = "", date_from: str = Query
     if not aid_l and not hn_l:
         return {"rows": [], "counts": {}, "from": date_from, "to": date_to}
     now = datetime.now(timezone.utc)
-    d_from = date_from or (now - timedelta(days=7)).strftime("%Y-%m-%d")
-    d_to = date_to or now.strftime("%Y-%m-%d")
+    d_from = date_param({"from": date_from}, "from") or (now - timedelta(days=7)).strftime("%Y-%m-%d")
+    d_to = date_param({"to": date_to}, "to") or now.strftime("%Y-%m-%d")
     w, params = [], []
     if aid_l:
         w.append(f"aid IN ({','.join('?' * len(aid_l))})")
@@ -121,13 +122,21 @@ def asset_detections(aids: str = "", hostnames: str = "", date_from: str = Query
         params += hn_l
     with db.get_conn() as c:
         info_sql = "" if include_info() else f" AND COALESCE(severity,'') NOT IN ({','.join(repr(x) for x in INFO_SEV)})"
-        rows = db.rows(c, f"""SELECT {COLS} FROM detections WHERE ({' OR '.join(w)}) AND substr(created_at,1,10) BETWEEN ? AND ?{info_sql}
-                              ORDER BY created_at DESC LIMIT 1000""", params + [d_from, d_to])
+        # created_at range (not substr(created_at,1,10)) so the (aid, created_at) / created_at indexes are used
+        where = f"({' OR '.join(w)}) AND created_at >= ? AND created_at < ?{info_sql}"
+        prm = params + [d_from, _next_day(d_to)]
+        rows = db.rows(c, f"SELECT {COLS} FROM detections WHERE {where} ORDER BY created_at DESC LIMIT 1000", prm)
+        # severity counts over every detection in the range, not only the 1,000 rows listed
+        counts = {r[0]: r[1] for r in c.execute(f"SELECT severity, COUNT(*) FROM detections WHERE {where} GROUP BY severity", prm)}
         fetched = db.one(c, "SELECT MAX(fetched_at) at, COUNT(*) n FROM detections")
-    counts = {}
-    for r in rows:
-        counts[r["severity"]] = counts.get(r["severity"], 0) + 1
-    return {"rows": rows, "counts": counts, "from": d_from, "to": d_to, "fetched_at": fetched["at"], "stored": fetched["n"]}
+    return {"rows": rows, "counts": counts, "total": sum(counts.values()), "truncated": sum(counts.values()) > len(rows),
+            "from": d_from, "to": d_to, "fetched_at": fetched["at"], "stored": fetched["n"]}
+
+
+def _next_day(day):
+    """'YYYY-MM-DD' -> the next day: `created_at < next day` is `substr(created_at,1,10) <= day` for ISO timestamps, and
+    can use an index on created_at."""
+    return (datetime.strptime(day, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
 
 
 # ------------------------------------------------------------------ CrowdStrike → Detections page
@@ -142,11 +151,11 @@ FROM = "detections d LEFT JOIN hosts h ON h.aid=d.aid"
 
 def _where(p):
     now = datetime.now(timezone.utc)
-    d_from = p.get("from") or (now - timedelta(days=6)).strftime("%Y-%m-%d")
-    w, params = ["substr(d.created_at,1,10) >= ?"], [d_from]
+    d_from = date_param(p, "from") or (now - timedelta(days=6)).strftime("%Y-%m-%d")
+    w, params = ["d.created_at >= ?"], [d_from]  # a range on created_at (ISO text): the index on created_at is used
     if p.get("to"):
-        w.append("substr(d.created_at,1,10) <= ?")
-        params.append(p["to"])
+        w.append("d.created_at < ?")
+        params.append(_next_day(date_param(p, "to")))
     # informational left out unless switched on, or asked for by the severity filter
     if not include_info() and not any(x in INFO_SEV for x in (p.get("severity") or "").split("|")):
         w.append(f"COALESCE(d.severity,'') NOT IN ({','.join('?' * len(INFO_SEV))})")
@@ -164,7 +173,7 @@ def _where(p):
         w.append("d.aid=?")
         params.append(p["aid"])
     if db.multi(p, "lob"):
-        lobs = [int(x) for x in db.multi(p, "lob")]
+        lobs = int_list(p, "lob")
         w.append(f"EXISTS (SELECT 1 FROM host_map hm WHERE hm.aid=d.aid AND hm.lob_id IN ({','.join('?' * len(lobs))}))")
         params += lobs
     if p.get("exposed") == "1":

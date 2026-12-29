@@ -29,6 +29,7 @@ NOT_CQL = re.compile(r"\b(detections?|alerts?|incidents?|vulnerab\w*|cves?|patch
 DET_ID = re.compile(r"\b(demo:[\w:.-]+|[a-f0-9]{32}:ind:[\w:-]+|ldt:[a-f0-9]{32}:\d+)\b", re.I)
 
 
+@db.schema_once  # once per database / schema, not per request (each CREATE counted as a write)
 def _ensure(c):
     c.execute("""CREATE TABLE IF NOT EXISTS chat_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, created_at TEXT, updated_at TEXT,
                  pinned INTEGER DEFAULT 0, context TEXT)""")

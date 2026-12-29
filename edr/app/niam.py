@@ -8,6 +8,7 @@ import re
 
 from fastapi import APIRouter, Body, Request
 
+from .params import flag_param
 from . import db, inventory
 from .exporter import xlsx_response
 
@@ -175,7 +176,7 @@ def nodes_query(p):
         params.append(int(present))
     if p.get("in_inventory") in ("0", "1"):
         w.append("n.in_inventory=?")
-        params.append(int(p["in_inventory"]))
+        params.append(flag_param(p, "in_inventory"))
     if p.get("edr_status"):
         vals = p["edr_status"].split("|")
         w.append(f"n.edr_status IN ({','.join('?' * len(vals))})")

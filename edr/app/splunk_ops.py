@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, Header, HTTPException, Request
 
+from .params import flag_param
 from . import config, db
 from . import splunk_sync as ss
 
@@ -112,7 +113,7 @@ def use_cases(request: Request):
         prm += [f"%{p['q']}%"] * 3
     if p.get("enabled") in ("0", "1"):
         w.append("enabled=?")
-        prm.append(int(p["enabled"]))
+        prm.append(flag_param(p, "enabled"))
     if db.multi(p, "domain"):
         s, v = db.in_clause("COALESCE(NULLIF(domain,''),'(unset)')", db.multi(p, "domain"))
         w.append(s)

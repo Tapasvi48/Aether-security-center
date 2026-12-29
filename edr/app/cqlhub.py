@@ -24,6 +24,7 @@ SITE = "https://www.byteray.com/cql-hub"
 REPO = "https://github.com/ByteRay-Labs/Query-Hub"
 
 
+@db.schema_once  # once per database / schema, not per request (each CREATE counted as a write)
 def _ensure(c):
     c.execute("""CREATE TABLE IF NOT EXISTS cql_hub (id TEXT PRIMARY KEY, name TEXT, description TEXT, cql TEXT, mitre TEXT, tags TEXT,
                  log_sources TEXT, modules TEXT, author TEXT, file TEXT, imported_at TEXT)""")

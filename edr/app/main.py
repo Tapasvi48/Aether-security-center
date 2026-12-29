@@ -9,13 +9,16 @@ from contextlib import asynccontextmanager
 import anyio
 
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import auth, mirror  # Security Center sign-in + RBAC (auth.py), laptop -> VM read-only copy (mirror.py)
 from . import asset360, commatrix, config, cs_posture, db, detections, satellite, seceon, splunk, falcon, feasibility, sensor_support, filetemplates, sod, inventory, legacy, niam, posture, queries, registry, sync, threats, passive, surface, alerts, intel, spotlight, subnets, whois, falconmcp, splunkmcp, connectorhub, ai_hunt, fabric, kb, briefs, ioc, chat, vulns, cql, ontology, cqlhub, learn, splunk_sync, splunk_ops, asset_meta
 from .exporter import xlsx_response
+from .params import int_param
 from .extra import router as extra_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -177,27 +180,42 @@ async def field_filter(request: Request, call_next):
         return await call_next(request)
     export = path.endswith("/export")  # an export with field filters: the list endpoint's rows, filtered, as Excel
     rest = [(k, v) for k, v in items if not k.startswith("ff_") and k not in ("page", "size")] + [("__all", "1")]
+    list_path = path[: -len("/export")] if export else path
+    # paging through a filtered list: the full list is fetched and filtered once per (list, filters, data generation), the
+    # next pages are slices of the kept result (was: the whole list — up to 3 lakh rows — re-read and re-filtered per page)
+    ff_key = None
+    if not export and not _FF_NO_KEEP.search(list_path):
+        ff_key = (list_path, tuple(sorted(rest)), tuple(sorted((k, op, tuple(v)) for k, op, v in filters)),
+                  f"{int(surface.JOB['running'])}{int(passive.JOB['running'])}")
+        hit = _ff_get(ff_key)
+        if hit is not None:
+            data, rows = hit
+            page, size = _page(dict(request.query_params))
+            return JSONResponse({**data, "total": len(rows), "rows": rows[(page - 1) * size: page * size], "filtered_by_field": True},
+                                headers={"x-cache": "hit"})
+    gen = db.GEN[0]
     from urllib.parse import urlencode
     query = urlencode(rest)
     hdrs = [(k, v) for k, v in request.scope["headers"] if k not in (b"accept-encoding",)]
-    list_path = path[: -len("/export")] if export else path
     scope = {**request.scope, "path": list_path, "raw_path": list_path.encode(), "query_string": query.encode(), "headers": hdrs}
-    body, status = [], [200]
+    data = await _ff_direct(list_path, scope)
+    if data is None:  # through the whole app (path parameters, other signatures, errors rendered by the app's handlers)
+        body, status = [], [200]
 
-    async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
 
-    async def send(msg):
-        if msg["type"] == "http.response.start":
-            status[0] = msg["status"]
-        elif msg["type"] == "http.response.body":
-            body.append(msg.get("body", b""))
-    await app(scope, receive, send)
-    if status[0] != 200:
-        return Response(b"".join(body), status_code=status[0], media_type="application/json")
-    data = json.loads(b"".join(body) or b"{}")
+        async def send(msg):
+            if msg["type"] == "http.response.start":
+                status[0] = msg["status"]
+            elif msg["type"] == "http.response.body":
+                body.append(msg.get("body", b""))
+        await app(scope, receive, send)
+        if status[0] != 200:
+            return Response(b"".join(body), status_code=status[0], media_type="application/json")
+        data = json.loads(b"".join(body) or b"{}")
     if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
-        return JSONResponse(data)
+        return JSONResponse(jsonable_encoder(data))
     rows = [r for r in data["rows"] if isinstance(r, dict) and _ff_match(r, filters)]
     if export:
         keys = list(dict.fromkeys(k for r in rows[:200] for k in r if not k.startswith("_")))
@@ -208,7 +226,84 @@ async def field_filter(request: Request, call_next):
         name = request.query_params.get("name") or list_path.strip("/").replace("api/", "").replace("/", "_")
         return xlsx_response([("Filtered", [(k, k.replace("_", " ").capitalize()) for k in keys], rows)], name)
     page, size = _page(dict(request.query_params))
-    return JSONResponse({**data, "total": len(rows), "rows": rows[(page - 1) * size: page * size], "filtered_by_field": True})
+    data = jsonable_encoder({k: v for k, v in data.items() if k not in ("rows", "total")})
+    if ff_key is not None and gen == db.GEN[0]:  # the data did not change while the list was read
+        _ff_put(ff_key, gen, data, rows, _CACHE_TTL if not _NO_CACHE.search(list_path) else _FF_LIVE_TTL)
+    return JSONResponse({**data, "total": len(rows), "rows": jsonable_encoder(rows[(page - 1) * size: page * size]), "filtered_by_field": True})
+
+
+_FF_DIRECT = {}
+
+
+def _ff_endpoint(scope):
+    """The endpoint function the app would route this GET to, when it is a plain list function (else None)."""
+    import inspect
+    from fastapi.routing import APIRoute
+    from starlette.routing import Match
+    try:
+        for r in app.router.routes:
+            m, child = r.matches({**scope, "method": "GET"})
+            if m != Match.FULL:
+                continue
+            route, path_params = child.get("route"), child.get("path_params")
+            inc = (child.get("fastapi") or {}).get("included_match") if route is None else None
+            if isinstance(inc, tuple) and len(inc) > 1 and isinstance(inc[1], dict):  # a router included in the app
+                route, path_params = inc[1].get("route"), inc[1].get("path_params")
+            if not isinstance(route, APIRoute) or path_params or route.dependencies or inspect.iscoroutinefunction(route.endpoint):
+                return None
+            prm = list(inspect.signature(route.endpoint).parameters.values())
+            return route.endpoint if len(prm) == 1 and prm[0].annotation is Request else None
+    except Exception:  # noqa: BLE001 - routing internals differ between versions: use the plain way
+        return None
+    return None
+
+
+async def _ff_direct(path, scope):
+    """The full list of a plain list endpoint (GET, no path parameters, def name(request: Request)) called as a function in a
+    worker thread. Skips encoding 3 lakh rows to JSON and decoding them again (most of the time of a field-filtered page).
+    None when the endpoint is not such a function or it raised: the caller then goes through the whole app."""
+    if path not in _FF_DIRECT:
+        if len(_FF_DIRECT) > 1000:  # unknown paths must not grow it for ever
+            _FF_DIRECT.clear()
+        _FF_DIRECT[path] = _ff_endpoint(scope)
+    fn = _FF_DIRECT[path]
+    if fn is None:
+        return None
+    try:
+        out = await run_in_threadpool(fn, Request(scope))
+    except Exception:  # noqa: BLE001 - the app's own handlers turn it into the right answer
+        return None
+    return out if isinstance(out, dict) else None
+
+
+# filtered lists kept for paging: dropped when the data changes (db.GEN), after the TTL (30 s for live lists that are not in
+# the response cache), and the oldest first beyond a total number of rows, so memory stays bounded
+_FF_KEEP, _FF_KEEP_LOCK = {}, threading.Lock()
+_FF_KEEP_ROWS, _FF_LIVE_TTL = 400_000, 30
+_FF_NO_KEEP = re.compile(r"^/api/auth/|^/api/mirror/|status|/sync|/job")  # per-user answers and progress
+
+
+def _ff_get(key):
+    with _FF_KEEP_LOCK:
+        hit = _FF_KEEP.get(key)
+        if not hit:
+            return None
+        gen, at, ttl, data, rows = hit
+        if gen != db.GEN[0] or time.time() - at > ttl:
+            _FF_KEEP.pop(key, None)
+            return None
+        _FF_KEEP[key] = _FF_KEEP.pop(key)  # most recently used last
+        return data, rows
+
+
+def _ff_put(key, gen, data, rows, ttl):
+    if len(rows) > _FF_KEEP_ROWS:
+        return
+    with _FF_KEEP_LOCK:
+        _FF_KEEP.pop(key, None)
+        _FF_KEEP[key] = (gen, time.time(), ttl, data, rows)
+        while sum(len(v[4]) for v in _FF_KEEP.values()) > _FF_KEEP_ROWS or len(_FF_KEEP) > 32:
+            _FF_KEEP.pop(next(iter(_FF_KEEP)))
 
 
 def _warm_loop():
@@ -274,7 +369,7 @@ async def access(request: Request, call_next):
 
 app.include_router(auth.router)
 app.include_router(mirror.router)
-mirror.AFTER_APPLY.append(lambda: (_CACHE.clear(), _INFLIGHT.clear()))
+mirror.AFTER_APPLY.append(lambda: (_CACHE.clear(), _INFLIGHT.clear(), _FF_KEEP.clear()))
 
 
 @app.exception_handler(ValueError)
@@ -1357,7 +1452,14 @@ def inventory_column_sheet(lob_id: int, request: Request):
 
 @app.post("/api/lobs/{lob_id}/inventory/column-sheet")
 async def inventory_column_upload(lob_id: int, file: UploadFile = File(...)):
-    book = inventory.read_xlsx(await file.read(), all_sheets=True)
+    # read the upload here, parse + write in a worker thread: Excel parsing and SQLite on the event loop froze every other
+    # request (page loads, other users) for as long as the file took
+    data = await file.read()
+    return await run_in_threadpool(_inventory_column_apply, data)
+
+
+def _inventory_column_apply(data):
+    book = inventory.read_xlsx(data, all_sheets=True)
     rows = next(iter(book.values()), [])
     if not rows:
         raise HTTPException(400, "The file is empty")
@@ -1431,7 +1533,7 @@ def lob_changes(lob_id: int, request: Request):
     p = _params(request)
     page, size = _page(p)
     with db.get_conn() as c:
-        total, rows = _changes(c, lob_id, int(p["version_id"]) if p.get("version_id") else None, p, size, (page - 1) * size)
+        total, rows = _changes(c, lob_id, int_param(p, "version_id"), p, size, (page - 1) * size)
         fields = [r[0] for r in c.execute("SELECT DISTINCT field FROM inventory_changes WHERE lob_id=? AND field IS NOT NULL", (lob_id,))]
     return {"total": total, "rows": rows, "fields": fields}
 
@@ -1440,7 +1542,7 @@ def lob_changes(lob_id: int, request: Request):
 def lob_changes_export(lob_id: int, request: Request):
     p = _params(request)
     with db.get_conn() as c:
-        _, rows = _changes(c, lob_id, int(p["version_id"]) if p.get("version_id") else None, p)
+        _, rows = _changes(c, lob_id, int_param(p, "version_id"), p)
     cols = [("version_no", "Version"), ("uploaded_at", "Uploaded"), ("change_type", "Change"), ("item_key", "Key"),
             ("ip", "IP"), ("node_name", "Node Name"), ("field_label", "Field"), ("old_value", "Old Value"), ("new_value", "New Value")]
     return xlsx_response([("Changes", cols, rows)], f"inventory_changes_lob{lob_id}")
@@ -1481,8 +1583,8 @@ async def upload_file(file: UploadFile = File(...)):
     data = await file.read()
     if len(data) > 100 * 1024 * 1024:
         raise ValueError("File too large (max 100 MB)")
-    token = inventory.save_upload(file.filename, data)
-    return _parse_response(token)
+    # saving + parsing the workbook (seconds for a large sheet) runs in a worker thread, not on the event loop
+    return await run_in_threadpool(lambda: _parse_response(inventory.save_upload(file.filename, data)))
 
 
 def _parse_response(token, sheet=None, header_row=None, template_id=None, lob_id=None):

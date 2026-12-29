@@ -996,7 +996,21 @@ def _init_db():
         if todo:
             c.executemany("UPDATE hosts SET connection_ip_num=? WHERE aid=?", [(ip_to_num(r[1]), r[0]) for r in todo])
         c.execute("CREATE TABLE IF NOT EXISTS host_raw (aid TEXT PRIMARY KEY, raw TEXT)")
-        moved = move_raw(c)
+        move_raw(c)
+        # indexes for the date-range lists and filters (CREATE INDEX IF NOT EXISTS: existing databases get them too). Here,
+        # after the column migrations, because some indexed columns were added after the first release
+        for ix in ("ix_det_created ON detections(created_at)",                  # Detections page: date range + newest first
+                   "ix_spot_cve ON spotlight_vulns(cve)",                       # Spotlight by CVE (GROUP BY), finding detail
+                   "ix_spot_ucve ON spotlight_vulns(UPPER(cve))",               # CVE filter / fabric look-ups (UPPER(cve)=?)
+                   "ix_spot_usev ON spotlight_vulns(UPPER(severity))",          # severity filter (UPPER(severity) IN ...)
+                   # the Spotlight list order (spotlight.SEV_ORDER, score, host): a page is read off the index, no sort of every finding
+                   "ix_spot_order ON spotlight_vulns((CASE severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 "
+                   "WHEN 'LOW' THEN 3 ELSE 4 END), score DESC, hostname)",
+                   "ix_ndr_created ON ndr_alerts(created_at)",                  # NDR alert lists: newest first / date range
+                   "ix_comm_inbound ON comm_rules(inbound_internet)",           # communication matrix filters
+                   "ix_comm_sheet ON comm_rules(sheet)",
+                   "ix_comm_fw ON comm_rules(firewall)"):
+            c.execute("CREATE INDEX IF NOT EXISTS " + ix)
         if not c.execute("SELECT 1 FROM settings WHERE key='host_policy_v1'").fetchone():
             backfill_policies(c)
             c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('host_policy_v1', '1')")
@@ -1024,6 +1038,33 @@ def memo(name, key, fn):
     return val
 
 
+def schema_once(fn):
+    """Decorator for a module's ensure(c) (CREATE TABLE / INDEX IF NOT EXISTS, ALTER TABLE ADD COLUMN): run it once per
+    database file and schema, not on every request. Every CREATE statement counts as a write for the API response cache
+    (see _write_watch), so an ensure() per request emptied the whole cache on each page view; executescript also commits.
+    It runs again when the schema version moves on (another module's ensure, a recreated file) — cheap and idempotent."""
+    import functools
+    import os
+    done = {}
+
+    @functools.wraps(fn)
+    def wrapper(c, *a, **kw):
+        try:
+            path = c.execute("PRAGMA database_list").fetchone()[2] or ""
+            key = (path, os.stat(path).st_ino) if path else None
+            ver = c.execute("PRAGMA schema_version").fetchone()[0]
+        except (sqlite3.Error, OSError, TypeError, IndexError):
+            key = ver = None
+        if key is not None and done.get(key) == ver:
+            return None
+        out = fn(c, *a, **kw)
+        if key is not None:
+            done[key] = c.execute("PRAGMA schema_version").fetchone()[0]
+        return out
+    wrapper.reset = done.clear  # tests
+    return wrapper
+
+
 def sig(c, *queries):
     """A cheap signature of some tables: the rows of a few COUNT / MAX queries."""
     return tuple(tuple(c.execute(q).fetchone()) for q in queries)
@@ -1033,7 +1074,8 @@ def page_args(p, default=50, cap=1000):
     """(page, size) of a list request; __all=1 returns everything in one page."""
     if str(p.get("__all") or "") == "1":
         return 1, ALL_ROWS
-    return max(1, int(p.get("page") or 1)), min(cap, max(1, int(p.get("size") or default)))
+    from .params import int_param  # a bad page / size is HTTP 400, a huge page is clamped (no OverflowError in OFFSET)
+    return int_param(p, "page", 1, lo=1, hi=10_000_000), int_param(p, "size", default, lo=1, hi=cap)
 
 
 def multi(p, key):

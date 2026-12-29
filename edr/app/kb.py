@@ -9,6 +9,7 @@ Search is SQLite FTS5 (BM25 ranking) over ~800-character chunks: fast, offline, 
 chunks as context and shows them as sources."""
 import re
 
+from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Body, File, HTTPException, UploadFile
 
 from . import db
@@ -17,6 +18,7 @@ router = APIRouter()
 KINDS = ("sop", "playbook", "policy", "contacts", "case", "mitre", "guide", "glossary", "note")
 
 
+@db.schema_once  # once per database / schema, not per request (each CREATE counted as a write)
 def ensure(c):
     c.execute("""CREATE TABLE IF NOT EXISTS kb_docs (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, kind TEXT, source TEXT, tags TEXT,
                  created_at TEXT, chars INTEGER, builtin TEXT)""")
@@ -207,6 +209,11 @@ async def kb_upload(file: UploadFile = File(...), kind: str = "sop"):
     name = file.filename or "upload"
     if not re.search(r"\.(txt|md|markdown|csv|html?|log|json)$", name, re.I):
         raise HTTPException(400, "Upload a .txt, .md, .csv, .html or .json file (paste other formats as text)")
+    # decoding, HTML stripping and indexing (chunks + full-text index) run in a worker thread, not on the event loop
+    return await run_in_threadpool(_kb_upload_apply, raw, name, kind)
+
+
+def _kb_upload_apply(raw, name, kind):
     text = raw.decode("utf-8", "replace")
     if name.lower().endswith((".html", ".htm")):
         text = re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style).*?</\1>", " ", text, flags=re.S | re.I))

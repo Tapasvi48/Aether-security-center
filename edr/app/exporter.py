@@ -24,9 +24,8 @@ def xlsx_response(sheets, filename):
     exports); falls back to openpyxl when it is not installed."""
     if len(sheets) == 1 and len(sheets[0][2]) * max(1, len(sheets[0][1])) > CSV_CELLS:
         return _csv(sheets[0], filename)  # very large single list: CSV is ~20x faster to write and opens in Excel
-    try:
-        import xlsxwriter  # noqa: F401
-    except ImportError:
+    import importlib.util
+    if importlib.util.find_spec("xlsxwriter") is None:
         return _xlsx_openpyxl(sheets, filename)
     return _respond(_xlsx_fast(sheets), filename)
 

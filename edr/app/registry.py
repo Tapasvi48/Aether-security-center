@@ -24,6 +24,7 @@ import re
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
+from .params import flag_param, int_list
 from . import db
 from .exporter import xlsx_response
 
@@ -676,7 +677,7 @@ def query(p):
             if src == "inventory":  # a public IP that is the NAT address of an inventory node is not a gap
                 w.append("r.nat_of IS NULL")
     if db.multi(p, "lob"):
-        s, v = db.or_like("r.lob_ids", [int(x) for x in db.multi(p, "lob")], "%,{},%")
+        s, v = db.or_like("r.lob_ids", int_list(p, "lob"), "%,{},%")
         w.append(s)
         params += v
     if db.multi(p, "msp"):
@@ -703,10 +704,10 @@ def query(p):
     for flag in ("cgnat", "whitelisted"):
         if p.get(flag) in ("0", "1"):
             w.append(f"r.{flag}=?")
-            params.append(int(p[flag]))
+            params.append(flag_param(p, flag))
     if p.get("exposed") in ("0", "1"):
         w.append("r.exposed=?")
-        params.append(int(p["exposed"]))
+        params.append(flag_param(p, "exposed"))
     kinds = [k for k in db.multi(p, "ip_kind") if k in IP_KIND]
     if kinds:
         w.append("(" + " OR ".join(IP_KIND[k] for k in kinds) + ")")
@@ -759,9 +760,9 @@ def query(p):
     if p.get("installed") == "1":
         w.append("r.in_inventory=1 AND r.edr_applicable=1 AND r.edr_status IN ('Online','Offline')")
     if p.get("niam") in ("0", "1"):
-        w.append(f"r.in_niam={int(p['niam'])}")
+        w.append(f"r.in_niam={flag_param(p, 'niam')}")
     if p.get("scanned") in ("0", "1"):
-        w.append(f"r.in_scan={int(p['scanned'])}" + (f" AND {live}" if p["scanned"] == "0" else ""))
+        w.append(f"r.in_scan={flag_param(p, 'scanned')}" + (f" AND {live}" if p["scanned"] == "0" else ""))
     q = (p.get("q") or "").strip()
     if q:
         terms = [t for t in re.split(r"[\s,;]+", q) if t]

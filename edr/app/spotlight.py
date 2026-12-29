@@ -4,9 +4,13 @@ Read-only view of spotlight_vulns (fetched on each sync with the "Vulnerabilitie
 apart from the VA-scan vulnerabilities: nothing here is written to vuln_findings / vuln_assets, so vulnerability counts,
 risk scores, exposure and the Overview stay exactly as they were. Each finding is linked to its agent (hostname, connection
 IP, LOB) and says whether the VA scan reports the same CVE on that IP."""
+import threading
+from collections import OrderedDict
+
 from fastapi import APIRouter, Request
 
 from . import config, db
+from .params import int_list
 from .exporter import xlsx_response
 
 router = APIRouter()
@@ -42,11 +46,12 @@ def _va_names_build(c):
     return out
 
 
-def _where(p):
+def _where(p, need_host=False):
+    """(WHERE sql, params, joins hosts?) for the filters. The hosts join is only needed by the text search (connection IP)."""
     w, params = [], []
     if p.get("severity"):
         vals = [v.upper() for v in p["severity"].split("|")]
-        w.append(f"UPPER(s.severity) IN ({','.join('?' * len(vals))})")
+        w.append(f"UPPER(s.severity) IN ({','.join('?' * len(vals))})")  # index ix_spot_usev
         params += vals
     if p.get("exprt"):
         vals = [v.upper() for v in p["exprt"].split("|")]
@@ -56,13 +61,13 @@ def _where(p):
         w.append(f"s.exploit_status IN ({','.join('?' * len(EXPLOITABLE))})")
         params += list(EXPLOITABLE)
     if p.get("cve"):
-        w.append("UPPER(s.cve)=?")
+        w.append("UPPER(s.cve)=?")  # index ix_spot_ucve
         params.append(p["cve"].upper())
     if p.get("aid"):
         w.append("s.aid=?")
         params.append(p["aid"])
-    if db.multi(p, "lob"):
-        lobs = [int(x) for x in db.multi(p, "lob")]
+    lobs = int_list(p, "lob")
+    if lobs:
         w.append(f"EXISTS (SELECT 1 FROM host_map hm WHERE hm.aid=s.aid AND hm.lob_id IN ({','.join('?' * len(lobs))}))")
         params += lobs
     if p.get("q"):
@@ -70,28 +75,91 @@ def _where(p):
         w.append("(s.cve LIKE ? OR s.hostname LIKE ? OR h.connection_ip LIKE ? OR s.product LIKE ? OR s.remediation LIKE ? OR s.title LIKE ? "
                  "OR s.description LIKE ?)")
         params += [like] * 7
-    return ("WHERE " + " AND ".join(w)) if w else "", params
+        need_host = True
+    return ("WHERE " + " AND ".join(w)) if w else "", params, need_host
 
 
 BASE = """FROM spotlight_vulns s LEFT JOIN hosts h ON h.aid=s.aid"""
-COLS = """s.id, s.aid, s.hostname, COALESCE(NULLIF(h.connection_ip,''), s.ip) ip, s.cve, s.severity, s.score, s.exprt, s.exploit_status,
+ROW_COLS = """s.id, s.aid, s.hostname, COALESCE(NULLIF(h.connection_ip,''), s.ip) ip, s.cve, s.severity, s.score, s.exprt, s.exploit_status,
           s.product, s.remediation, s.status, s.created_at, s.updated_at, h.online_state, h.console_state, s.title, s.published, s.kev,
-          s.app_vendor, s.vector,
+          s.app_vendor, s.vector"""
+# one finding (detail sheet): the LOB names as a subquery is fine for a single row
+COLS = ROW_COLS + """,
           (SELECT GROUP_CONCAT(DISTINCT l.name) FROM host_map hm JOIN lobs l ON l.id=hm.lob_id WHERE hm.aid=s.aid) lob"""
+ORDER = f"{SEV_ORDER}, s.score DESC, s.hostname"  # matches the expression index ix_spot_order (app/db.py)
+
+
+def _lob_names(c, aids):
+    """{aid: 'LOB a,LOB b'} for the agents of the rows shown: one grouped query for the page instead of a correlated
+    GROUP_CONCAT per row (which made every page and export read host_map once per finding)."""
+    aids = list({a for a in aids if a})
+    if not aids:
+        return {}
+    if len(aids) > 2000:  # an export: every agent's LOBs at once, kept until anything changes
+        return db.memo("spot_lob_names", db.GEN[0], lambda: {r[0]: r[1] for r in c.execute(
+            "SELECT hm.aid, GROUP_CONCAT(DISTINCT l.name) FROM host_map hm JOIN lobs l ON l.id=hm.lob_id GROUP BY hm.aid")})
+    out = {}
+    for i in range(0, len(aids), 500):
+        chunk = aids[i:i + 500]
+        out.update({r[0]: r[1] for r in c.execute(f"""SELECT hm.aid, GROUP_CONCAT(DISTINCT l.name) FROM host_map hm JOIN lobs l ON l.id=hm.lob_id
+                                                      WHERE hm.aid IN ({','.join('?' * len(chunk))}) GROUP BY hm.aid""", chunk)})
+    return out
+
+
+def _decorate(c, rows):
+    scan = _scanner_cves(c)
+    names = _va_names(c)
+    lobs = _lob_names(c, [r["aid"] for r in rows])
+    for r in rows:
+        r["lob"] = lobs.get(r["aid"])
+        r["in_scanner"] = (r["cve"] or "").upper() in scan.get(r["ip"] or "", set())
+        r["title"] = r.get("title") or names.get((r["cve"] or "").upper()) or display_name(r)
+    return rows
+
+
+_SCAN_IDS, _SCAN_IDS_MAX = OrderedDict(), 8
+_SCAN_LOCK = threading.Lock()
+
+
+def _scanner_ids(c, p):
+    """Ids (in list order) of the findings that match the filters and the 'also in VA scan' choice. The VA-scan check is a
+    set look-up per (IP, CVE), so only id / IP / CVE of each finding are read (not every column of every finding as before),
+    and the list is kept per filter until Spotlight, the hosts or the VA scan change, so paging is a slice."""
+    where, params, _ = _where(p)
+    want = p["in_scanner"] == "1"
+    key = (where, tuple(params), want, db.sig(c, "SELECT COUNT(*), MAX(fetched_at) FROM spotlight_vulns",
+                                              "SELECT COUNT(*), MAX(last_seen) FROM hosts", *VA_SIG))
+    with _SCAN_LOCK:
+        hit = _SCAN_IDS.get(key)
+        if hit is not None:
+            _SCAN_IDS.move_to_end(key)
+            return hit
+    scan = _scanner_cves(c)
+    ids = [r[0] for r in c.execute(f"SELECT s.id, COALESCE(NULLIF(h.connection_ip,''), s.ip) ip, s.cve {BASE} {where} ORDER BY {ORDER}", params)
+           if ((r[2] or "").upper() in scan.get(r[1] or "", set())) == want]
+    with _SCAN_LOCK:
+        _SCAN_IDS[key] = ids
+        while len(_SCAN_IDS) > _SCAN_IDS_MAX:
+            _SCAN_IDS.popitem(last=False)
+    return ids
+
+
+def _by_ids(c, ids):
+    out = []
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        got = {r["id"]: r for r in db.rows(c, f"SELECT {ROW_COLS} {BASE} WHERE s.id IN ({','.join('?' * len(chunk))})", chunk)}
+        out += [got[x] for x in chunk if x in got]
+    return out
 
 
 def _rows(c, p, limit=None, offset=0):
-    where, params = _where(p)
+    if p.get("in_scanner") in ("0", "1"):  # filtered on the join with the VA scan, before paging
+        ids = _scanner_ids(c, p)
+        return _decorate(c, _by_ids(c, ids[offset:offset + limit] if limit else ids))
+    where, params, _ = _where(p)
     lim = f"LIMIT {int(limit)} OFFSET {int(offset)}" if limit else ""
-    rows = db.rows(c, f"SELECT {COLS} {BASE} {where} ORDER BY {SEV_ORDER}, s.score DESC, s.hostname {lim}", params)
-    scan = _scanner_cves(c)
-    names = _va_names(c)
-    for r in rows:
-        r["in_scanner"] = (r["cve"] or "").upper() in scan.get(r["ip"] or "", set())
-        r["title"] = r.get("title") or names.get((r["cve"] or "").upper()) or display_name(r)
-    if p.get("in_scanner") in ("0", "1"):  # applied after the join with the VA scan
-        rows = [r for r in rows if r["in_scanner"] == (p["in_scanner"] == "1")]
-    return rows
+    return _decorate(c, db.rows(c, f"SELECT {ROW_COLS} {BASE} {where} ORDER BY {ORDER} {lim}", params))
 
 
 @router.get("/api/spotlight/summary")
@@ -126,26 +194,86 @@ def spotlight_list(request: Request):
     page, size = db.page_args(p)
     with db.get_conn() as c:
         if p.get("in_scanner") in ("0", "1"):
-            rows = _rows(c, p)
-            return {"total": len(rows), "rows": rows[(page - 1) * size: page * size]}
-        where, params = _where(p)
-        total = c.execute(f"SELECT COUNT(*) {BASE} {where}", params).fetchone()[0]
+            total = len(_scanner_ids(c, p))
+        else:
+            where, params, need_host = _where(p)
+            total = c.execute(f"SELECT COUNT(*) {BASE if need_host else 'FROM spotlight_vulns s'} {where}", params).fetchone()[0]
         return {"total": total, "rows": _rows(c, p, size, (page - 1) * size)}
+
+
+SEV_NAMES = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+RANK = lambda col: f"MIN(CASE UPPER({col}) WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END)"  # noqa: E731
+# sort key -> (column, True when a bigger value is "worse" / comes first on desc)
+CVE_SORTS = {"cve": ("cve", False), "severity": ("sev_rank", True), "score": ("score", False), "exprt": ("exprt_rank", True), "hosts": ("hosts", False)}
+HOST_SORTS = {"hostname": ("hostname", False), "findings": ("findings", False), "critical": ("critical", False), "high": ("high", False),
+              "exploitable": ("exploitable", False)}
+_GROUPED, _GROUPED_MAX = OrderedDict(), 6
+
+
+def _grouped(c, kind, sql, params):
+    """(columns, rows) of a grouped Spotlight query, kept per filter until Spotlight / the hosts / the LOB map change: paging
+    and sorting the By CVE / By host lists is then a sort + slice in memory instead of re-grouping every finding per page."""
+    key = (kind, sql, tuple(params), db.sig(c, "SELECT COUNT(*), MAX(fetched_at) FROM spotlight_vulns",
+                                            "SELECT COUNT(*), MAX(last_seen) FROM hosts", "SELECT COUNT(*) FROM host_map"))
+    with _SCAN_LOCK:
+        hit = _GROUPED.get(key)
+        if hit is not None:
+            _GROUPED.move_to_end(key)
+            return hit
+    cur = c.execute(sql, params)
+    out = ([d[0] for d in cur.description], cur.fetchall())
+    with _SCAN_LOCK:
+        _GROUPED[key] = out
+        while len(_GROUPED) > _GROUPED_MAX:
+            _GROUPED.popitem(last=False)
+    return out
+
+
+def _page_sorted(p, cols, rows, sorts, default):
+    """Sort (sort / dir, then the default order as tie-break) and cut the page. default: [(column, descending)]."""
+    page, size = db.page_args(p)
+    ix = {c: i for i, c in enumerate(cols)}
+    order = list(default)
+    want = sorts.get(p.get("sort") or "")
+    if want:
+        col, rank = want
+        desc = p.get("dir") != "asc"
+        order = [(col, desc != rank)] + [o for o in order if o[0] != col]  # rank 0 = critical: worst first is ascending rank
+    rows = list(rows)
+    for col, desc in reversed(order):  # stable sorts, last key first; empty values always last
+        i = ix[col]
+        filled = [r for r in rows if r[i] is not None]
+        empty = [r for r in rows if r[i] is None]
+        filled.sort(key=lambda r: r[i].lower() if isinstance(r[i], str) else r[i], reverse=desc)
+        rows = filled + empty
+    return len(rows), [dict(zip(cols, r)) for r in rows[(page - 1) * size: page * size]]
+
+
+def _worst(rank, fallback=None):
+    return SEV_NAMES[rank] if rank is not None and 0 <= rank < len(SEV_NAMES) else fallback
 
 
 @router.get("/api/spotlight/by-cve")
 def spotlight_by_cve(request: Request):
+    """One row per CVE, paged and sorted on the server (page / size / sort / dir) with the true number of CVEs as total."""
     p = dict(request.query_params)
-    where, params = _where(p)
+    where, params, need_host = _where(p)
+    src = BASE if need_host else "FROM spotlight_vulns s"
     with db.get_conn() as c:
         names = _va_names(c)
-        rows = db.rows(c, f"""SELECT s.cve, MAX(s.title) title, MAX(s.kev) kev, MAX(s.severity) severity, MAX(s.score) score, MAX(s.exprt) exprt,
+        # severity / ExPRT: the worst of the CVE's findings (MAX() of the text picked 'MEDIUM' over 'CRITICAL').
+        # GROUP BY +s.cve: one pass over the table and a sort, ~2x faster than walking the cve index (a row look-up each)
+        cols, rows = _grouped(c, "cve", f"""SELECT s.cve, MAX(s.title) title, MAX(s.kev) kev, {RANK('s.severity')} sev_rank,
+            MAX(s.severity) severity_any, MAX(s.score) score, {RANK('s.exprt')} exprt_rank, MAX(s.exprt) exprt_any,
             MAX(CASE WHEN s.exploit_status IN ('Actively used','Easily accessible','Available') THEN s.exploit_status END) exploit_status,
             COUNT(DISTINCT s.aid) hosts, GROUP_CONCAT(DISTINCT s.product) product, MAX(s.remediation) remediation
-            {BASE} {where} GROUP BY s.cve ORDER BY hosts DESC, MAX(s.score) DESC LIMIT 2000""", params)
-    for r in rows:
+            {src} {where} GROUP BY +s.cve""", params)
+    total, out = _page_sorted(p, cols, rows, CVE_SORTS, [("hosts", True), ("score", True), ("cve", False)])
+    for r in out:
+        r["severity"] = _worst(r.pop("sev_rank"), r.pop("severity_any"))
+        r["exprt"] = _worst(r.pop("exprt_rank"), r.pop("exprt_any"))
         r["title"] = r["title"] or names.get((r["cve"] or "").upper()) or display_name(r)
-    return {"total": len(rows), "rows": rows}
+    return {"total": total, "rows": out}
 
 
 def display_name(r):
@@ -156,15 +284,28 @@ def display_name(r):
 
 @router.get("/api/spotlight/by-host")
 def spotlight_by_host(request: Request):
+    """One row per agent, paged and sorted on the server (page / size / sort / dir) with the true number of agents as total.
+    The host (connection IP, agent state) and LOB are looked up for the page's agents only."""
     p = dict(request.query_params)
-    where, params = _where(p)
+    where, params, need_host = _where(p)
+    src = BASE if need_host else "FROM spotlight_vulns s"
     with db.get_conn() as c:
-        rows = db.rows(c, f"""SELECT s.aid, MAX(s.hostname) hostname, MAX(COALESCE(NULLIF(h.connection_ip,''), s.ip)) ip, COUNT(*) findings,
+        cols, rows = _grouped(c, "host", f"""SELECT s.aid, MAX(s.hostname) hostname, MAX(s.ip) sip, COUNT(*) findings,
             SUM(UPPER(s.severity)='CRITICAL') critical, SUM(UPPER(s.severity)='HIGH') high,
-            SUM(s.exploit_status IN ('Actively used','Easily accessible','Available')) exploitable, MAX(h.online_state) online_state,
-            (SELECT GROUP_CONCAT(DISTINCT l.name) FROM host_map hm JOIN lobs l ON l.id=hm.lob_id WHERE hm.aid=s.aid) lob
-            {BASE} {where} GROUP BY s.aid ORDER BY critical DESC, high DESC, findings DESC LIMIT 5000""", params)
-    return {"total": len(rows), "rows": rows}
+            SUM(s.exploit_status IN ('Actively used','Easily accessible','Available')) exploitable
+            {src} {where} GROUP BY s.aid""", params)
+        total, out = _page_sorted(p, cols, rows, HOST_SORTS, [("critical", True), ("high", True), ("findings", True), ("aid", False)])
+        aids = [r["aid"] for r in out if r["aid"]]
+        hosts = {r["aid"]: r for r in db.rows(c, f"SELECT aid, connection_ip, online_state FROM hosts WHERE aid IN ({','.join('?' * len(aids))})",
+                                              aids)} if aids else {}
+        lobs = _lob_names(c, aids)
+    for r in out:
+        h = hosts.get(r["aid"]) or {}
+        r["ip"] = h.get("connection_ip") or r.pop("sip")
+        r.pop("sip", None)
+        r["online_state"] = h.get("online_state")
+        r["lob"] = lobs.get(r["aid"])
+    return {"total": total, "rows": out}
 
 
 EXPORT = [("hostname", "Hostname"), ("ip", "Connection IP"), ("lob", "LOB"), ("cve", "CVE"), ("title", "Vulnerability"), ("severity", "Severity"), ("score", "CVSS"),

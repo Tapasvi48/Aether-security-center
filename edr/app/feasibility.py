@@ -33,8 +33,10 @@ import base64
 import json
 from collections import namedtuple
 
+from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Body, File, HTTPException, Request, UploadFile
 
+from .params import int_list
 from . import db
 from .exporter import xlsx_response
 
@@ -861,12 +863,19 @@ def _yn(v):
 @router.post("/api/feasibility/sheet")
 async def feasibility_sheet_upload(request: Request, file: UploadFile = File(...)):
     """Apply a filled-in sheet: each Yes / No becomes the decision of the matching combinations. Only rows in the file change."""
+    data = await file.read()
+    by = actor(request)
+    # parsing the workbook and re-deciding every combination run in a worker thread: on the event loop they froze every
+    # other request until the sheet was applied
+    return await run_in_threadpool(_apply_sheet, data, by)
+
+
+def _apply_sheet(data, by):
     from .inventory import read_xlsx
     try:
-        book = read_xlsx(await file.read(), all_sheets=True)
+        book = read_xlsx(data, all_sheets=True)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(400, f"Not an Excel file: {e}")
-    by = actor(request)
     stats = {"pairs": 0, "pairs_stored": 0, "pairs_auto": 0, "lob_no": 0, "domain_no": 0, "skipped": 0}
     with db.get_conn() as c:
         from .sensor_support import classifier
@@ -1011,7 +1020,7 @@ def _query(p):
     """WHERE / ORDER BY of the node list. combo = JSON [lob_id, msp, domain, node_type, os_key] needs _fns(c)."""
     w, params = [], []
     if db.multi(p, "lob"):
-        s, v = db.in_clause("ic.lob_id", [int(x) for x in db.multi(p, "lob")])
+        s, v = db.in_clause("ic.lob_id", int_list(p, "lob"))
         w.append(s)
         params += v
     fz = [x for x in db.multi(p, "feasible") if x in VALID]

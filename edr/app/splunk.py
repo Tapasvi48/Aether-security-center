@@ -162,8 +162,7 @@ def asset_splunk_detections(hosts: str = "", ips: str = "", date_from: str = Que
     spl = (f'search index={NOTABLE_INDEX} ({q}) | eval t=strftime(_time, "%Y-%m-%dT%H:%M:%SZ") '
            "| table t rule_name urgency security_domain src dest host status_label | head 500")
     try:
-        import requests  # noqa: F401
-        c = dict(cfg)
+        c = dict(cfg)  # _search_window imports requests: a missing package is reported like any other error
         res = _search_window(c, spl, d_from, d_to)
     except Exception as e:  # noqa: BLE001
         return {"configured": True, "error": str(e), "rows": []}

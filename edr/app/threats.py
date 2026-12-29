@@ -44,7 +44,6 @@ class Graph:
     MAX_DST = 4096  # a destination wider than this (e.g. a /8) is too broad to call a path; it is listed as a note instead
 
     def __init__(self, c):
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         self.assets = {}
         for r in db.rows(c, """SELECT ip, name, lobs, edr_status, edr_applicable, crit, high, exposed, os, node_type FROM asset_registry
                                WHERE ip IS NOT NULL AND nat_of IS NULL"""):
@@ -226,7 +225,7 @@ def top_risks(c, d_from, d_to, lob="", limit=10, exposed_only=False):
     g = Graph(c)
     cand = [x for x in scored[: max(limit * 5, 50)] if x[0] > 0]
     from .commatrix import shadow_ports
-    from .registry import exposed_by_itself, is_public
+    from .registry import exposed_by_itself
     for x in cand:
         a, ext = x[1], x[2]
         if a["exposed"]:
@@ -452,7 +451,7 @@ def asset_posture(ips: str = "", names: str = "", aids: str = ""):
         shadow = 0
         if a and a["exposed"]:
             from .commatrix import shadow_ports
-            from .registry import exposed_by_itself, is_public
+            from .registry import exposed_by_itself
             pubs = [x for x in (a["public_ips"] or "").split(", ") if x] + ([a["ip"]] if exposed_by_itself(a["ip"]) else [])
             shadow = sum(sum(1 for q in shadow_ports(c, pub, [a["ip"]])[0] if q["shadow"] and q["open"]) for pub in pubs[:3])
     if not a:

@@ -14,6 +14,7 @@ def now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+@db.schema_once  # once per database / schema, not per request (each CREATE counted as a write)
 def ensure(c):
     c.executescript("""
     CREATE TABLE IF NOT EXISTS asset_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_key TEXT, label TEXT, body TEXT,

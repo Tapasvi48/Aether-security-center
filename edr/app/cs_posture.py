@@ -106,12 +106,24 @@ def fetch_policies(client):
 
 def agent_posture(c, agents):
     """Prevention policy (name, applied?), containment and reduced functionality mode, from each agent's device record."""
-    names = {r["id"]: r for r in db.rows(c, "SELECT * FROM prevention_policies")}
+    names = {r["id"]: r for r in db.rows(c, "SELECT id, name, enabled FROM prevention_policies")}
+    # two queries for all the agents (was two per agent, each decoding the whole device record of several KB): only the
+    # prevention policy part of the record is read, by SQLite's JSON functions
+    aids = [a["aid"] for a in agents]
+    state, pols = {}, {}
+    for i in range(0, len(aids), 500):
+        chunk = aids[i:i + 500]
+        ph = ",".join("?" * len(chunk))
+        state.update({r["aid"]: r for r in db.rows(c, f"SELECT aid, containment_status, rfm FROM hosts WHERE aid IN ({ph})", chunk)})
+        for r in c.execute(f"""SELECT aid, CASE WHEN json_valid(raw) THEN json_extract(raw, '$.device_policies.prevention') END
+                               FROM host_raw WHERE aid IN ({ph})""", chunk):
+            pols[r[0]] = db.jloads(r[1], {}) if r[1] else {}
     out = []
     for a in agents:
-        raw = db.one(c, "SELECT containment_status, rfm FROM hosts WHERE aid=?", (a["aid"],)) or {}
-        d = db.get_raw(c, a["aid"])
-        pol = ((d.get("device_policies") or {}).get("prevention")) or {}
+        raw = state.get(a["aid"]) or {}
+        pol = pols.get(a["aid"]) or {}
+        if not isinstance(pol, dict):
+            pol = {}
         p = names.get(pol.get("policy_id")) or {}
         out.append({"aid": a["aid"], "hostname": a["hostname"], "policy_id": pol.get("policy_id"), "policy": p.get("name") or pol.get("policy_id") or "",
                     "policy_enabled": p.get("enabled"), "applied": pol.get("applied"), "applied_date": pol.get("applied_date"),

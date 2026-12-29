@@ -2,6 +2,7 @@
 import re
 from datetime import datetime, timedelta, timezone
 
+from .params import flag_param, int_list
 from . import db
 from .sync import exclusion_patterns
 
@@ -228,7 +229,7 @@ def build_host_query(p: dict, settings):
         w.append("(" + " OR ".join(conds) + ")")
     if p.get("prevention_applied") in ("0", "1"):
         w.append("h.prevention_applied=?")
-        params.append(int(p["prevention_applied"]))
+        params.append(flag_param(p, "prevention_applied"))
     if p.get("reinstall") == "1":
         w.append("h.is_reinstall = 1")
     if p.get("reinstall_reason"):
@@ -249,7 +250,7 @@ def build_host_query(p: dict, settings):
         w.append("NOT EXISTS (SELECT 1 FROM host_map x WHERE x.aid=h.aid AND x.source='inventory')")
     elif p.get("inventory") == "any":
         w.append("EXISTS (SELECT 1 FROM host_map x WHERE x.aid=h.aid AND x.source='inventory')")
-    lobs = [int(x) for x in db.multi(p, "lob")]
+    lobs = int_list(p, "lob")
     lob_in = f"x.lob_id IN ({','.join('?' * len(lobs))})" if lobs else ""
     if lobs:
         w.append(f"EXISTS (SELECT 1 FROM host_map x WHERE x.aid=h.aid AND {lob_in})")

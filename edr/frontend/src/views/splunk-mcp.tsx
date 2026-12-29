@@ -151,7 +151,7 @@ function ToolsTab() {
         { key: "name", label: "Tool", render: (t: any) => <span className="font-mono text-[12.5px]">{t.name}</span> },
         { key: "summary", label: "What it does", wrap: true, render: (t: any) => <span className="text-fg-2">{t.summary}</span> },
         { key: "read_only", label: "Mode", render: (t: any) => <Badge tone={t.read_only ? "good" : "warn"}>{t.read_only ? "Read-only" : "Write"}</Badge> },
-        { key: "run", label: "", render: () => <Button size="sm" variant="ghost"><Play /> Run</Button> },
+        { key: "run", label: "", render: (t: any) => <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); setRun(t); }}><Play /> Run</Button> },
       ]} />
       {run && <RunModal tool={run} onClose={() => setRun(null)} />}
     </div>

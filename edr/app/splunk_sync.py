@@ -22,10 +22,12 @@ import math
 import random
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
+from .params import int_param, int_list
 from . import config, db
 from .splunk import settings as sp_settings
 
@@ -48,6 +50,7 @@ def iso(d):
     return d.strftime(ISO)
 
 
+@db.schema_once  # once per database / schema, not per request (each CREATE counted as a write)
 def ensure(c):
     c.executescript("""
     CREATE TABLE IF NOT EXISTS splunk_hosts (host TEXT PRIMARY KEY, host_norm TEXT, first_seen TEXT, last_seen TEXT, events_24h INTEGER DEFAULT 0,
@@ -66,6 +69,8 @@ def ensure(c):
         dest TEXT, user TEXT, host TEXT, status TEXT, owner TEXT, asset_ip TEXT, fetched_at TEXT);
     CREATE INDEX IF NOT EXISTS ix_spn_time ON splunk_notables(created_at);
     CREATE INDEX IF NOT EXISTS ix_spn_asset ON splunk_notables(asset_ip);
+    CREATE INDEX IF NOT EXISTS ix_spn_host ON splunk_notables(host);
+    CREATE INDEX IF NOT EXISTS ix_sph_asset_ls ON splunk_hosts(asset_ip, last_seen);
     CREATE TABLE IF NOT EXISTS splunk_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT, finished_at TEXT, status TEXT, full INTEGER,
         steps TEXT, message TEXT);
     -- SOC operations ------------------------------------------------------------------------------------------------
@@ -732,6 +737,10 @@ def _silent_cut(c):
 
 @router.get("/api/splunk/summary")
 def splunk_summary():
+    return _answer("summary", {}, _splunk_summary)  # every asset x every Splunk host: kept until a write, a minute at most
+
+
+def _splunk_summary():
     c = cfg()
     cut = _silent_cut(c)
     with db.get_conn() as d:
@@ -813,8 +822,8 @@ def splunk_coverage(request: Request):
     p, c = dict(request.query_params), cfg()
     cut = _silent_cut(c)
     w, prm = ["(r.in_inventory=1 OR r.in_edr=1)"], []
-    st = db.multi(p, "log")
     m = {"logging": "s.ls >= ?", "silent": "s.ls < ?", "none": "s.ls IS NULL"}
+    st = [x for x in db.multi(p, "log") if x in m]  # an unknown value made "()" (SQL error, HTTP 500)
     if st:
         w.append("(" + " OR ".join(m[x] for x in st if x in m) + ")")
         prm += [cut for x in st if x in m and x != "none"]
@@ -828,25 +837,81 @@ def splunk_coverage(request: Request):
         w.append("r.exposed=1 AND (s.ls IS NULL OR s.ls < ?)")
         prm.append(cut)
     if db.multi(p, "lob"):
-        sql, v = db.or_like("r.lob_ids", [int(x) for x in db.multi(p, "lob")], "%,{},%")
+        sql, v = db.or_like("r.lob_ids", int_list(p, "lob"), "%,{},%")
         w.append(sql)
         prm += v
     if p.get("q"):
         w.append("(r.ip LIKE ? OR r.name LIKE ?)")
         prm += [f"{p['q']}%", f"%{p['q']}%"]
     sort = {"ip": "r.ip_num", "name": "r.name", "last_log": "s.ls", "lobs": "r.lobs", "edr_status": "r.edr_status"}.get(p.get("sort") or "", "s.ls")
+    order = f"{sort} {'ASC' if p.get('dir') == 'asc' else 'DESC'} NULLS LAST, r.ip_num"
+    return _answer("coverage", p, lambda: _coverage(w, prm, cut, order, p))
+
+
+# the newest log per asset: an index-only scan of ix_sph_asset_ls; the host names / indexes are read for the page only
+_LAST_LOG = "(SELECT asset_ip, MAX(last_seen) ls FROM splunk_hosts WHERE asset_ip IS NOT NULL GROUP BY asset_ip)"
+
+
+def _coverage(w, prm, cut, order, p):
+    page, size = db.page_args(p)
+    where = " AND ".join(w)
     with db.get_conn() as d:
         ensure(d)
-        return _paged(d, f"""SELECT r.ip, r.name, r.lobs, r.msps, r.edr_status, r.exposed, r.os, s.ls last_log, s.hosts splunk_hosts, s.idx indexes,
-                             CASE WHEN s.ls >= ? THEN 'Logging' WHEN s.ls IS NOT NULL THEN 'Silent' ELSE 'No logs' END log_status
-                             FROM asset_registry r LEFT JOIN (SELECT asset_ip, MAX(last_seen) ls, GROUP_CONCAT(host, ', ') hosts,
-                             MAX(indexes) idx FROM splunk_hosts WHERE asset_ip IS NOT NULL GROUP BY asset_ip) s ON s.asset_ip=r.ip
-                             WHERE {' AND '.join(w)}""", [cut] + prm, p, f"{sort} {'ASC' if p.get('dir') == 'asc' else 'DESC'} NULLS LAST, r.ip_num")
+        # the count needs the Splunk join only when a filter reads it (s.ls)
+        frm = f"asset_registry r LEFT JOIN {_LAST_LOG} s ON s.asset_ip=r.ip" if "s.ls" in where else "asset_registry r"
+        total = d.execute(f"SELECT COUNT(*) FROM {frm} WHERE {where}", prm).fetchone()[0]
+        rows = db.rows(d, f"""SELECT r.ip, r.name, r.lobs, r.msps, r.edr_status, r.exposed, r.os, s.ls last_log,
+                              CASE WHEN s.ls >= ? THEN 'Logging' WHEN s.ls IS NOT NULL THEN 'Silent' ELSE 'No logs' END log_status
+                              FROM asset_registry r LEFT JOIN {_LAST_LOG} s ON s.asset_ip=r.ip
+                              WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?""", [cut] + prm + [size, (page - 1) * size])
+        ips = [r["ip"] for r in rows if r["last_log"] is not None]
+        agg = {x[0]: x for x in d.execute(f"""SELECT asset_ip, GROUP_CONCAT(host, ', '), MAX(indexes) FROM splunk_hosts
+                                              WHERE asset_ip IN ({','.join('?' * len(ips))}) GROUP BY asset_ip""", ips)} if ips else {}
+    for r in rows:
+        a = agg.get(r["ip"])
+        r["splunk_hosts"], r["indexes"] = (a[1], a[2]) if a else (None, None)
+    return {"total": total, "rows": rows}
+
+
+# ------------------------------------------------------------------ answers kept until the data changes
+# /api/splunk/* is left out of the API response cache (its pages read "now": silent since N hours). The heavier read answers
+# are kept here per query until any write (db.GEN) and for at most a minute, so paging and re-opening a tab is instant.
+_ANSWERS, _ANSWERS_MAX, _ANSWERS_TTL = OrderedDict(), 64, 60
+_ANSWERS_LOCK = threading.Lock()
+
+
+def _answer(name, p, fn):
+    key = (name, tuple(sorted((k, v) for k, v in p.items() if k != "_")))
+    now_s = time.time()
+    with _ANSWERS_LOCK:
+        hit = _ANSWERS.get(key)
+        if hit and hit[0] == db.GEN[0] and now_s - hit[1] < _ANSWERS_TTL:
+            _ANSWERS.move_to_end(key)
+            return hit[2]
+    gen = db.GEN[0]
+    out = fn()
+    if gen == db.GEN[0]:  # nothing was written while computing
+        with _ANSWERS_LOCK:
+            _ANSWERS[key] = (gen, now_s, out)
+            while len(_ANSWERS) > _ANSWERS_MAX:
+                _ANSWERS.popitem(last=False)
+    return out
+
+
+def _maybe_paged(p, rows, extra=None):
+    """Unpaged lists keep their old shape ({rows: [...]}) and get a total; page / size (or limit) cut them on the server."""
+    out = {"total": len(rows), "rows": rows, **(extra or {})}
+    if p.get("page") or p.get("size"):
+        page, size = db.page_args(p)
+        out["rows"] = rows[(page - 1) * size: page * size]
+    elif p.get("limit"):
+        out["rows"] = rows[:int_param(p, "limit", lo=1, hi=db.ALL_ROWS)]
+    return out
 
 
 @router.get("/api/splunk/sources")
-def splunk_sources():
-    c = cfg()
+def splunk_sources(request: Request):
+    p, c = dict(request.query_params), cfg()
     with db.get_conn() as d:
         ensure(d)
         rows = db.rows(d, "SELECT * FROM splunk_sources ORDER BY events_7d DESC")
@@ -856,7 +921,7 @@ def splunk_sources():
     for r in rows:
         r["status"] = "Stale" if (r["last_seen"] or "") < stale_cut else "Active"
         r["index_eps_24h"] = round(eps.get(r["idx"], 0), 1)
-    return {"rows": rows}
+    return _maybe_paged(p, rows)
 
 
 @router.get("/api/splunk/eps")
@@ -889,7 +954,7 @@ def splunk_notables(request: Request):
         w.append("LOWER(COALESCE(n.status,'new')) NOT IN ('closed','resolved')")
     if p.get("days"):
         w.append("n.created_at >= ?")
-        prm.append(iso(now() - timedelta(days=int(p["days"]))))
+        prm.append(iso(now() - timedelta(days=int_param(p, "days", lo=0, hi=3650))))
     if p.get("q"):
         w.append("(n.rule LIKE ? OR n.host LIKE ? OR n.dest LIKE ? OR n.src LIKE ? OR n.user LIKE ?)")
         prm += [f"%{p['q']}%"] * 5
@@ -904,25 +969,43 @@ def splunk_notables(request: Request):
 
 
 @router.get("/api/splunk/indexes")
-def splunk_indexes():
+def splunk_indexes(request: Request):
+    p = dict(request.query_params)
     with db.get_conn() as d:
         ensure(d)
         rows = db.rows(d, "SELECT * FROM splunk_indexes ORDER BY size_mb DESC")
         lic = {r[0]: r[1] for r in d.execute("SELECT idx, AVG(gb) FROM splunk_license WHERE day >= ? GROUP BY idx",
                                               ((now() - timedelta(days=30)).strftime("%Y-%m-%d"),))}
+    stale_cut = iso(now() - timedelta(days=1))
     for r in rows:
         r["license_gb_day"] = round(lic.get(r["name"], 0), 2)
-        r["stale"] = (r["max_time"] or "") < iso(now() - timedelta(days=1))
-    return {"rows": rows}
+        r["stale"] = (r["max_time"] or "") < stale_cut
+    return _maybe_paged(p, rows)
 
 
 @router.get("/api/splunk/forwarders")
-def splunk_forwarders():
-    with db.get_conn() as d:
-        ensure(d)
-        rows = db.rows(d, "SELECT * FROM splunk_forwarders ORDER BY last_seen")
-        versions = db.rows(d, "SELECT version, COUNT(*) n FROM splunk_forwarders GROUP BY 1 ORDER BY n DESC")
-    return {"rows": rows, "versions": versions}
+def splunk_forwarders(request: Request):
+    p = dict(request.query_params)
+    if p.get("page") or p.get("size") or p.get("limit"):  # paged: only the page is read
+        if p.get("page") or p.get("size"):
+            page, size = db.page_args(p)
+            lim, off = size, (page - 1) * size
+        else:
+            lim, off = int_param(p, "limit", lo=1, hi=db.ALL_ROWS), 0
+        with db.get_conn() as d:
+            ensure(d)
+            total = d.execute("SELECT COUNT(*) FROM splunk_forwarders").fetchone()[0]
+            rows = db.rows(d, "SELECT * FROM splunk_forwarders ORDER BY last_seen LIMIT ? OFFSET ?", (lim, off))
+            versions = db.rows(d, "SELECT version, COUNT(*) n FROM splunk_forwarders GROUP BY 1 ORDER BY n DESC")
+        return {"total": total, "rows": rows, "versions": versions}
+
+    def full():
+        with db.get_conn() as d:
+            ensure(d)
+            rows = db.rows(d, "SELECT * FROM splunk_forwarders ORDER BY last_seen")
+            versions = db.rows(d, "SELECT version, COUNT(*) n FROM splunk_forwarders GROUP BY 1 ORDER BY n DESC")
+        return {"total": len(rows), "rows": rows, "versions": versions}
+    return _answer("forwarders", {}, full)
 
 
 @router.get("/api/splunk/license")
