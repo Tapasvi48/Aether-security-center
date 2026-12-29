@@ -1,0 +1,15 @@
+# Production / offline image: the built console served by nginx, /api proxied to the backend.
+# No Vite dev server, no npm at run time, no font CDN (fonts are bundled). See docs/offline-vm.md.
+FROM node:20-alpine AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY . .
+# The console calls the API on its own origin (nginx below proxies /api to the backend).
+ENV VITE_API_BASE_URL=same-origin
+RUN npx vite build
+
+FROM nginx:1.27-alpine
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /app/dist /usr/share/nginx/html
+EXPOSE 80

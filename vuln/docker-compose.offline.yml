@@ -1,0 +1,101 @@
+# Air-gapped / offline VM: the console with no outbound connection at all (docs/offline-vm.md).
+#
+#   docker compose -f docker-compose.offline.yml up -d      # console on http://<vm>:8080
+#
+# Nothing here builds or pulls: the images come from the bundle made on the laptop
+# (python3 scripts/offline/vmctl.py bundle) and are loaded with `vmctl.py load-images`.
+# On the laptop they are built with docker-compose.offline.build.yml (vmctl.py bundle does that).
+#
+# Two layers keep it offline:
+#  1. OFFLINE_MODE=1: the backend refuses every outbound socket, DNS lookup and HTTP call except to
+#     loopback and the database, pauses every sync / feed refresh / External ASM scan, and the UI shows
+#     those features as switched off (backend/app/net_guard.py, backend/app/offline.py).
+#  2. The database and the backend sit on an `internal` Docker network, which has no route out of the
+#     host at all. Only the web front end (nginx: the built UI + a proxy for /api) is also on a normal
+#     network, to publish port 8080; nginx itself makes no outbound calls.
+
+# One project name whatever folder this file is in: a later bundle (a new dated folder) then works on
+# the same containers and database volume instead of starting a second, empty stack beside the first.
+name: vulnmanagement-offline
+
+x-images: &images
+  pull_policy: never
+
+services:
+  db:
+    <<: *images
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: vuln
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vuln}
+      POSTGRES_DB: vuln_platform
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    networks: [core]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vuln -d vuln_platform"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  backend:
+    <<: *images
+    image: vulnmanagement-backend:${VM_TAG:-offline}
+    environment:
+      DATABASE_URL: postgresql+psycopg://vuln:${POSTGRES_PASSWORD:-vuln}@db:5432/vuln_platform
+      UPLOAD_DIR: /data/uploads
+      EASM_DB_PATH: /data/easm/easm.db
+      EASM_SCAN_MODE: local
+      # The switch: no outbound connection from the backend (see docs/offline-vm.md).
+      OFFLINE_MODE: "1"
+      PUBLIC_INTEL_OFFLINE: "1"
+      # Extra hosts the backend may still reach while offline (comma separated), e.g. an Ollama on this VM.
+      OFFLINE_ALLOW_HOSTS: ${OFFLINE_ALLOW_HOSTS:-}
+      # Sign-in through the Aether Portal: PORTAL_SECRET = the portal's PORTAL_VULN_SECRET (32+ chars,
+      # empty = off); PORTAL_URL = its browser URL (empty = this host, port 8700); PORTAL_ONLY=1 sends
+      # the login page to the portal (?local=1 keeps the password form as a way in).
+      PORTAL_SECRET: ${PORTAL_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-}
+      PORTAL_ONLY: ${PORTAL_ONLY:-}
+      # No proxy: an air-gapped VM has none, and offline mode ignores one anyway.
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      ALL_PROXY: ""
+      NO_PROXY: "*"
+    volumes:
+      - ./data/uploads:/data/uploads
+      - ./data/easm:/data/easm
+    networks: [core]
+    depends_on:
+      db:
+        condition: service_healthy
+    # No --reload (no file watcher, no source mount); the asyncio loop keeps every socket in Python,
+    # where the offline guard sees it.
+    command: >
+      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --loop asyncio --proxy-headers --forwarded-allow-ips='*'"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5).status == 200 else 1)\""]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+    restart: unless-stopped
+
+  frontend:
+    <<: *images
+    image: vulnmanagement-frontend:${VM_TAG:-offline}
+    networks: [core, edge]
+    ports:
+      - "${CONSOLE_PORT:-8080}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+networks:
+  core:
+    internal: true   # no route to the outside world
+  edge: {}
+
+volumes:
+  db_data:
