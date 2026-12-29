@@ -1,7 +1,8 @@
 # Environment variable reference
 
-Every variable the four compose files read, per file and per service, with its default. Values go in the `.env` file
-next to the compose file (`deploy/laptop/.env` on the laptop, `~/aether-sc/vm-<name>/.env` on a VM). `sc.py setup`
+Every variable the five compose files read, per file and per service, with its default. Values go in the `.env` file
+next to the compose file (`deploy/laptop/.env` on the laptop, `~/aether-sc/vm-single/.env` on the single VM,
+`~/aether-sc/vm-<name>/.env` on one of three VMs). `sc.py setup`
 writes all of them; this page is for checking and fine-tuning.
 
 Rules for `.env`: one `KEY=value` per line, no quotes, no spaces around `=`, **never a `$`** (Compose reads it as a
@@ -17,15 +18,15 @@ if you know why.
 | Variable | Default | Meaning |
 |---|---|---|
 | `SC_HUB_USER` | `tapasvi11qwe` | Docker Hub user in the image names (`<user>/aether-scan`, `aether-vuln`, `aether-edr`) used by `setup`, `build`, `bundle` |
-| `SC_HOME` | `~/aether-sc` | VM: the folder `sc.py up` installs into (`$SC_HOME/vm-<name>/`) |
+| `SC_HOME` | `~/aether-sc` | VM: the folder `sc.py up` installs into (`$SC_HOME/vm-single/`, `$SC_HOME/vm-<name>/`) |
 
 ## Shared `.env` keys (laptop)
 
 | Key | Default | Written by setup | Used by |
 |---|---|---|---|
-| `EASM_IMAGE` | `tapasvi11qwe/aether-scan:latest` | yes | `aether-easm` |
+| `EASM_IMAGE` | `tapasvi11qwe/aether-scan:latest` | yes | `aether-easm`, `aether-portal` |
 | `VULN_IMAGE` | `tapasvi11qwe/aether-vuln:latest` | yes | `aether-vuln`, `vuln-data-perms` |
-| `EDR_IMAGE` | `tapasvi11qwe/aether-edr:latest` | yes | `aether-edr`, `aether-portal` |
+| `EDR_IMAGE` | `tapasvi11qwe/aether-edr:latest` | yes | `aether-edr` |
 | `TZ` | `UTC` (setup: `Asia/Kolkata`) | yes | all |
 | `BIND_ADDR` | `127.0.0.1` | yes (`127.0.0.1`) | every published port |
 | `MIRROR_NAME` | `laptop` | yes (`--laptop-name`) | the name the VM banners show (`EASM_MIRROR_NAME`, `VULN_MIRROR_NAME`, `EDR_MIRROR_NAME`) |
@@ -33,6 +34,12 @@ if you know why.
 ---
 
 ## deploy/laptop/docker-compose.yml (project `aether-laptop`)
+
+The laptop compose file sets no `*_BASE_PATH`, so each console uses its default prefix: `http://127.0.0.1:8770/easm/`,
+`http://127.0.0.1:8080/vuln/`, `http://127.0.0.1:8765/edr/` (the root redirects there; paths without the prefix still
+work). Set `EASM_BASE_PATH`, `VULN_BASE_PATH` or `EDR_BASE_PATH` to an empty value or `/` on a console to serve it at the
+root again; for Vuln and EDR the web UI must then be built with the same value (Docker build args `VULN_BASE_PATH`,
+`EDR_BASE_PATH`).
 
 ### aether-easm (port 8770)
 
@@ -44,7 +51,7 @@ if you know why.
 | `EASM_ADMIN_PASSWORD` | same | empty (one-time password printed in the logs) | its password; only used when the database has no users. Setup: `LAPTOP_EASM_ADMIN_PASSWORD` |
 | `EASM_COOKIE_SECURE` | same | `auto` | `1` / `0` / `auto` (Secure cookie when the request is HTTPS) |
 | `EASM_OFFLINE` | same | `0` | `1`: no outside lookups (not for the laptop, which scans) |
-| `EASM_MIRROR_URL` | same | empty | the EASM VM, e.g. `http://10.0.0.11:8770`. Setup: from `--easm-vm` |
+| `EASM_MIRROR_URL` | same | empty | single VM: `http://<vm>:8080/easm` (setup `--single-vm`); three VMs: `http://10.0.0.11:8770` (from `--easm-vm`) |
 | `EASM_MIRROR_TOKEN` | same | empty | push token (`aem_...`). URL + token set = push on |
 | `EASM_MIRROR_CA` | same | empty | PEM of the CA that signed the VM's HTTPS certificate (file in `easm/certs/`, path `/certs/<file>`) |
 | `EASM_MIRROR_INSECURE` | same | `0` | `1`: do not verify the VM's certificate (first test only) |
@@ -81,7 +88,7 @@ Uses `VULN_IMAGE`; makes `/data/uploads`, `/data/easm`, `/data/mirror` and gives
 | `OLLAMA_BASE_URL` | same | `http://host.docker.internal:11434` | AI features (Ollama on the laptop) |
 | `NVD_API_KEY`, `VULNCHECK_API_KEY`, `GREYNOISE_API_KEY` | same | empty | intel feed keys |
 | `CROWDSTRIKE_CLIENT_ID`, `CROWDSTRIKE_CLIENT_SECRET` | same | empty | CrowdStrike API |
-| `VULN_MIRROR_URL` | same | empty | the Vuln VM, e.g. `http://10.0.0.12:8080`. Setup: from `--vuln-vm` |
+| `VULN_MIRROR_URL` | same | empty | single VM: `http://<vm>:8080/vuln`; three VMs: `http://10.0.0.12:8080` (from `--vuln-vm`) |
 | `VULN_MIRROR_TOKEN` | same | empty | push token (`avm_...`) |
 | `VULN_MIRROR_SECONDS` | same | `300` | push interval when changed (minimum 30; `0` = on demand only) |
 | `VULN_MIRROR_CA` | same | empty | CA file (in `vuln/certs/`, path `/certs/<file>`) |
@@ -101,10 +108,10 @@ Also read by the backend (not in the compose file, see `vuln/docs/sync.md`): `VU
 | `EDR_HOST_PORT` | (host port) | `8765` | host port |
 | `EDR_ADMIN_USER` | `APP_USERNAME` | empty | Basic sign-in user (setup: `admin`). Empty user and password = no sign-in at all |
 | `EDR_ADMIN_PASSWORD` | `APP_PASSWORD` | empty | Basic sign-in password (setup: `LAPTOP_EDR_ADMIN_PASSWORD`) |
-| `EDR_MIRROR_URL` | same | empty | the EDR VM, e.g. `http://10.0.0.13:8765`. Setup: from `--edr-vm` |
+| `EDR_MIRROR_URL` | same | empty | single VM: `http://<vm>:8080/edr`; three VMs: `http://10.0.0.13:8765` (from `--edr-vm`) |
 | `EDR_MIRROR_TOKEN` | same | empty | push token (`edm_...`) |
 | `EDR_MIRROR_SECONDS` | same | `300` | push interval when changed (minimum 30) |
-| `EDR_MIRROR_CA` | same | empty | CA file path inside the container (the laptop compose mounts no `/certs` for EDR) |
+| `EDR_MIRROR_CA` | same | empty | CA file (in `easm/certs/`, which the laptop compose mounts at `/certs` for EDR too; path `/certs/<file>`) |
 | `EDR_MIRROR_INSECURE` | same | empty | `1`: skip certificate check |
 | `MIRROR_NAME` | `EDR_MIRROR_NAME` | `laptop` | banner name on the VM |
 | `PORTAL_EDR_SECRET` | `PORTAL_SECRET` | empty | not written for the laptop by setup |
@@ -125,11 +132,122 @@ that older volume). Also read by the console: `EDR_SESSION_HOURS` (8), `EDR_IDLE
 | `PORTAL_EASM_SECRET`, `PORTAL_VULN_SECRET`, `PORTAL_EDR_SECRET` | same | empty | not written for the laptop by setup |
 | | `PORTAL_EASM_INTERNAL_URL` etc. | `http://aether-easm:8770`, `http://aether-vuln:8080`, `http://aether-edr:8765` (fixed) | revoke pushes inside the laptop's Docker network |
 
-Volume `aether-portal-laptop-data`. Image: `EDR_IMAGE`.
+Volume `aether-portal-laptop-data`. Image: `EASM_IMAGE`.
+
+---
+
+## deploy/vm-single/docker-compose.yml (one VM, one port; project `aether-sc`)
+
+The default deployment. Written by `sc.py setup --single-vm <vm>` / `sc.py quick --vm <vm>` into
+`deploy/out/vm-single/.env`, installed on the VM as `~/aether-sc/vm-single/.env`. Every service has
+`pull_policy: never` and `restart: unless-stopped`. Networks: `edge` (the published port) and `apps`
+(`internal: true`: no route out of the VM).
+
+### aether-gateway (the one published port)
+
+| Variable (`.env`) | -> container | Default | Meaning |
+|---|---|---|---|
+| `GATEWAY_IMAGE` | (image) | `caddy:2-alpine` | the gateway image (stock Caddy; the bundle carries it) |
+| `BIND_ADDR` | (host address) | `0.0.0.0` | the address the port listens on |
+| `SC_PORT` | (host port) | `8080` | **the one port** open on the VM (setup: `--port`) |
+| `SC_LISTEN_PORT` | (container port) | `8080` | the port Caddy listens on inside the container; must match the port in `SC_SITE` |
+| `SC_SITE` | same | `:8080` | Caddy's site address. `:8080` = plain HTTP on 8080. HTTPS: `https://<vm address>:8443` (the address browsers type) |
+| `SC_TLS_HOST` | same | empty | HTTPS only: the VM address from `SC_SITE` (no scheme or port); browsers that reach the VM by IP send no TLS server name, so the gateway answers with this address's certificate. Setup writes it |
+| `SC_CADDYFILE` | (mounted file) | `Caddyfile` | `Caddyfile` = plain HTTP; `Caddyfile.https` = HTTPS with a certificate from Caddy's own CA (no internet needed; browsers warn until the CA is trusted). `setup --scheme https` sets it |
+
+HTTPS example: `SC_SITE=https://10.0.0.11:8443`, `SC_LISTEN_PORT=8443`, `SC_PORT=8443` (or the port the VPN opens),
+`SC_CADDYFILE=Caddyfile.https` (all written by `setup --single-vm ... --scheme https`). See [install-single-vm.md](install-single-vm.md#https-option).
+Mounts: `./Caddyfile` or `./Caddyfile.https` (read-only), volume `aether-gateway-data` at `/data` (Caddy's CA and certificates).
+
+### aether-portal (internal, port 8700)
+
+| Variable (`.env`) | -> container | Default | Meaning |
+|---|---|---|---|
+| `EASM_IMAGE` | (image) | `tapasvi11qwe/aether-scan:latest` | the portal runs from the EASM image (`python -m portal`) |
+| | `PORTAL_PORT`, `PORTAL_DB_PATH` | `8700`, `/data/portal/portal.db` (fixed) | |
+| | `PORTAL_GATEWAY` | `1` (fixed) | tiles and `/api/portal/go/<module>` go to `/easm`, `/vuln`, `/edr` on the portal's own address; `PORTAL_<MOD>_URL` stays empty |
+| | `PORTAL_TRUST_PROXY` | `1` (fixed) | the Origin check and the cookie Secure flag follow the gateway's `X-Forwarded-Host` / `X-Forwarded-Proto` |
+| | `PORTAL_EASM_INTERNAL_URL`, `PORTAL_VULN_INTERNAL_URL`, `PORTAL_EDR_INTERNAL_URL` | `http://aether-easm:8770/easm`, `http://aether-vuln:8080/vuln`, `http://aether-edr:8765/edr` (fixed) | revoke pushes over the internal network |
+| | `EASM_EGRESS_FILTER` | `0` (fixed) | |
+| `PORTAL_ADMIN_USER` | same | `admin` | first admin of a new portal |
+| `PORTAL_ADMIN_PASSWORD` | same | empty (one-time password in `docker logs aether-portal`) | setup writes it; only for a portal with no users |
+| `PORTAL_COOKIE_SECURE` | same | `auto` | |
+| `PORTAL_EASM_SECRET`, `PORTAL_VULN_SECRET`, `PORTAL_EDR_SECRET` | same | empty | one per module, 32+ characters (setup writes them) |
+| `TZ` | same | `UTC` (setup: `Asia/Kolkata`) | |
+| | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | empty, empty, `*` (fixed) | |
+
+Volume `aether-portal-data` (the same name the EASM VM's portal uses: users stay).
+
+### aether-easm (internal, port 8770, read-only copy)
+
+| Variable (`.env`) | -> container | Default | Meaning |
+|---|---|---|---|
+| `EASM_IMAGE` | (image) | `tapasvi11qwe/aether-scan:latest` | |
+| | `EASM_PORT`, `EASM_BASE_PATH` | `8770`, `/easm` (fixed) | served under `/easm` (and still without it) |
+| | `EASM_ROLE`, `EASM_OFFLINE`, `EASM_EGRESS_FILTER` | `mirror`, `1`, `0` (fixed) | read-only copy, no outside lookups; no DNS server (`dns: 127.0.0.1`) |
+| | `EASM_TRUST_PROXY` | `172.16.0.0/12,192.168.0.0/16,10.0.0.0/8` (fixed) | believe `X-Forwarded-*` only from peers in these private ranges (the gateway on the Docker network) |
+| | `EASM_MIRROR_USERS` | `vm` (fixed) | the VM keeps its own users |
+| | `PORTAL_URL` | `/` (fixed) | the portal on the same address |
+| `EASM_MIRROR_TOKEN` | same | empty | the token the VM accepts |
+| `EASM_MIRROR_MAX_MB` | same | `4096` | largest accepted push |
+| `EASM_ADMIN_USER`, `EASM_ADMIN_PASSWORD` | same | `admin`, empty | break-glass admin of a new database (setup: `EASM_VM_ADMIN_PASSWORD`), at `/easm/?local=1` |
+| `EASM_COOKIE_SECURE` | same | `auto` | |
+| `PORTAL_EASM_SECRET` | `PORTAL_SECRET` | empty | = the portal's `PORTAL_EASM_SECRET` |
+| `PORTAL_ONLY` | same | `1` | |
+
+Volume `easm-mirror-data` (same name as the EASM VM's).
+
+### vuln-db (PostgreSQL 16, internal)
+
+| Variable (`.env`) | Default | Meaning |
+|---|---|---|
+| `POSTGRES_PASSWORD` | `vuln` | setup writes a random value (`VM_POSTGRES_PASSWORD`); only applied when the volume is created |
+| `VULN_DB_VOLUME` | `aether-vuln-vm-db` | name of the database volume |
+
+Container `aether-vuln-db`; user `vuln`, database `vuln_platform` (fixed).
+
+### vuln-data-perms (one-shot) and aether-vuln (internal, port 8080)
+
+| Variable (`.env`) | -> container | Default | Meaning |
+|---|---|---|---|
+| `VULN_IMAGE` | (image) | `tapasvi11qwe/aether-vuln:latest` | full image name **with** tag (unlike the Vuln VM's compose file) |
+| `POSTGRES_PASSWORD` | in `DATABASE_URL` | `vuln` | |
+| | `VULN_BASE_PATH` | `/vuln` (fixed) | served under `/vuln` (and still without it); the UI in the image is built for the same prefix |
+| | `OFFLINE_MODE`, `PUBLIC_INTEL_OFFLINE` | `1` (fixed) | no outbound connection from the backend |
+| | `EASM_SCAN_MODE`, `UPLOAD_DIR`, `EASM_DB_PATH`, `VULN_MIRROR_DIR` | `local`, `/data/uploads`, `/data/easm/easm.db`, `/data/mirror` (fixed) | |
+| | `FORWARDED_ALLOW_IPS` | `*` (fixed) | only the gateway can reach this container (internal network) |
+| | `PORTAL_URL` | `/` (fixed) | |
+| `VULN_ROLE` | same | `mirror` (also when absent) | `mirror` = read-only copy; set it empty (`VULN_ROLE=`) for an ordinary offline console |
+| `VULN_MIRROR_TOKEN` | same | empty | the token the VM accepts |
+| `VULN_MIRROR_MAX_MB` | same | `4096` | largest accepted push |
+| `PORTAL_VULN_SECRET` | `PORTAL_SECRET` | empty | = the portal's `PORTAL_VULN_SECRET` |
+| `PORTAL_ONLY` | same | `1` | |
+| `TZ` | same | `UTC` | |
+
+Volume `aether-vuln-vm-data` at `/data`.
+
+### aether-edr (internal, port 8765)
+
+| Variable (`.env`) | -> container | Default | Meaning |
+|---|---|---|---|
+| `EDR_IMAGE` | (image) | `tapasvi11qwe/aether-edr:latest` | |
+| | `EDR_BASE_PATH` | `/edr` (fixed) | served under `/edr` (and still without it); the UI in the image is built for the same prefix |
+| | `FORWARDED_ALLOW_IPS` | `*` (fixed) | |
+| | `PORTAL_URL` | `/` (fixed) | |
+| `EDR_ROLE` | same | `mirror` when the key is **absent**; empty when set to empty | `EDR_ROLE=` (empty) = the console works on its own |
+| `EDR_MIRROR_TOKEN` | same | empty | the token the VM accepts |
+| `EDR_MIRROR_MAX_MB` | same | `4096` | |
+| `EDR_ADMIN_USER`, `EDR_ADMIN_PASSWORD` | `APP_USERNAME`, `APP_PASSWORD` | empty | break-glass Basic sign-in at `/edr/?local=1` (setup: `admin`, `EDR_VM_ADMIN_PASSWORD`) |
+| `PORTAL_EDR_SECRET` | `PORTAL_SECRET` | empty | = the portal's `PORTAL_EDR_SECRET` |
+| `PORTAL_ONLY` | same | `1` | |
+
+Volume `aether-edr-vm-data` (same name as the EDR VM's).
 
 ---
 
 ## deploy/vm-easm/docker-compose.yml (project `aether-easm-vm`)
+
+The sections from here on are the **three-VM** layout (later).
 
 ### aether-easm (port 8770, read-only mirror)
 
@@ -148,7 +266,7 @@ Volume `aether-portal-laptop-data`. Image: `EDR_IMAGE`.
 | `EASM_ADMIN_USER` | same | `admin` | first admin of a new database (break-glass at `/?local=1`) |
 | `EASM_ADMIN_PASSWORD` | same | empty | its password (setup: `EASM_VM_ADMIN_PASSWORD`); only for a database with no users |
 | `EASM_COOKIE_SECURE` | same | `auto` | |
-| `EASM_TRUST_PROXY` | same | `0` | `1` behind a TLS proxy on the same host (trust `X-Forwarded-*`) |
+| `EASM_TRUST_PROXY` | same | `0` | `1` = trust `X-Forwarded-*` from any peer (a TLS proxy on the same host); or a comma-separated list of addresses / CIDR ranges to trust only those peers (the single VM uses `172.16.0.0/12,192.168.0.0/16,10.0.0.0/8`); `0` = trust none |
 | `PORTAL_EASM_SECRET` | `PORTAL_SECRET` | empty | = the portal's `PORTAL_EASM_SECRET` |
 | `PORTAL_URL` | same | empty (= this host, port 8700) | setup: `http://<easm-vm>:8700` |
 | `PORTAL_ONLY` | same | `1` | sign-in page goes to the portal; `/?local=1` keeps the password form |
@@ -260,8 +378,8 @@ Made by `setup`, reused on every later run, replaced by `setup --rotate`.
 |---|---|
 | `PORTAL_EASM_SECRET`, `PORTAL_VULN_SECRET`, `PORTAL_EDR_SECRET` | the portal (EASM VM) and each console's `PORTAL_SECRET` on the VMs |
 | `EASM_MIRROR_TOKEN`, `VULN_MIRROR_TOKEN`, `EDR_MIRROR_TOKEN` | laptop `.env` and the matching VM `.env` |
-| `PORTAL_ADMIN_PASSWORD` | EASM VM `.env` (and laptop `.env`) |
-| `EASM_VM_ADMIN_PASSWORD` | EASM VM `EASM_ADMIN_PASSWORD` |
-| `EDR_VM_ADMIN_PASSWORD` | EDR VM `EDR_ADMIN_PASSWORD` |
+| `PORTAL_ADMIN_PASSWORD` | single VM / EASM VM `.env` (and laptop `.env`) |
+| `EASM_VM_ADMIN_PASSWORD` | single VM / EASM VM `EASM_ADMIN_PASSWORD` |
+| `EDR_VM_ADMIN_PASSWORD` | single VM / EDR VM `EDR_ADMIN_PASSWORD` |
 | `LAPTOP_EASM_ADMIN_PASSWORD`, `LAPTOP_EDR_ADMIN_PASSWORD` | laptop `EASM_ADMIN_PASSWORD`, `EDR_ADMIN_PASSWORD` |
-| `VM_POSTGRES_PASSWORD` | Vuln VM `POSTGRES_PASSWORD` |
+| `VM_POSTGRES_PASSWORD` | single VM / Vuln VM `POSTGRES_PASSWORD` |

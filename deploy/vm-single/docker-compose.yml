@@ -1,0 +1,197 @@
+# Aether Security Center on ONE VM behind ONE port (no internet on the VM).
+#
+#   http://<vm>:8080/        sign-in page (portal) with a tile per module
+#   http://<vm>:8080/easm/   EASM (read-only copy of the laptop's console)
+#   http://<vm>:8080/vuln/   vulnerability management (read-only copy)
+#   http://<vm>:8080/edr/    EDR asset console (read-only copy; EDR_ROLE= empty in .env: works on its own)
+# The laptop pushes its data through the same port (http://<vm>:8080/easm, /vuln, /edr).
+#
+# Only the gateway publishes a port. The consoles, the portal and the database sit on internal Docker networks.
+# In the bundle folder made on the laptop with `python3 scripts/sc.py bundle single`:
+#   python3 sc.py load      (sha256 checked, docker load)
+#   python3 sc.py up        (installs into ~/aether-sc/vm-single/, starts, waits until healthy)
+# Guide: docs/install-single-vm.md
+
+name: aether-sc
+
+x-offline: &offline
+  pull_policy: never
+  restart: unless-stopped
+
+services:
+  aether-gateway:
+    <<: *offline
+    image: ${GATEWAY_IMAGE:-caddy:2-alpine}
+    container_name: aether-gateway
+    ports:
+      - "${BIND_ADDR:-0.0.0.0}:${SC_PORT:-8080}:${SC_LISTEN_PORT:-8080}"
+    volumes:
+      - ./${SC_CADDYFILE:-Caddyfile}:/etc/caddy/Caddyfile:ro   # Caddyfile = HTTP, Caddyfile.https = HTTPS (own CA)
+      - gateway-data:/data              # Caddy's own CA and certificates (HTTPS)
+    environment:
+      SC_SITE: ${SC_SITE:-:8080}
+      SC_TLS_HOST: ${SC_TLS_HOST:-}         # HTTPS only: the VM address in SC_SITE (no scheme or port)
+    networks: [edge, apps]
+    depends_on: [aether-portal, aether-easm, aether-vuln, aether-edr]
+
+  aether-portal:
+    <<: *offline
+    image: ${EASM_IMAGE:-tapasvi11qwe/aether-scan:latest}
+    container_name: aether-portal
+    command: ["python", "-m", "portal"]
+    volumes:
+      - portal-data:/data/portal
+    environment:
+      PORTAL_PORT: "8700"
+      PORTAL_DB_PATH: /data/portal/portal.db
+      TZ: ${TZ:-UTC}
+      EASM_EGRESS_FILTER: "0"
+      PORTAL_GATEWAY: "1"               # module tiles go to /easm, /vuln, /edr on this same address
+      PORTAL_TRUST_PROXY: "1"
+      PORTAL_ADMIN_USER: ${PORTAL_ADMIN_USER:-admin}
+      PORTAL_ADMIN_PASSWORD: ${PORTAL_ADMIN_PASSWORD:-}
+      PORTAL_COOKIE_SECURE: ${PORTAL_COOKIE_SECURE:-auto}
+      PORTAL_EASM_SECRET: ${PORTAL_EASM_SECRET:-}
+      PORTAL_VULN_SECRET: ${PORTAL_VULN_SECRET:-}
+      PORTAL_EDR_SECRET: ${PORTAL_EDR_SECRET:-}
+      PORTAL_EASM_INTERNAL_URL: http://aether-easm:8770/easm
+      PORTAL_VULN_INTERNAL_URL: http://aether-vuln:8080/vuln
+      PORTAL_EDR_INTERNAL_URL: http://aether-edr:8765/edr
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      NO_PROXY: "*"
+    networks: [apps]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8700/api/portal/health', timeout=4)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+
+  aether-easm:
+    <<: *offline
+    image: ${EASM_IMAGE:-tapasvi11qwe/aether-scan:latest}
+    container_name: aether-easm
+    dns: ["127.0.0.1"]
+    volumes:
+      - easm-data:/data
+    environment:
+      EASM_PORT: "8770"
+      EASM_BASE_PATH: /easm
+      TZ: ${TZ:-UTC}
+      EASM_ROLE: mirror
+      EASM_OFFLINE: "1"
+      EASM_EGRESS_FILTER: "0"
+      EASM_TRUST_PROXY: 172.16.0.0/12,192.168.0.0/16,10.0.0.0/8
+      EASM_MIRROR_TOKEN: ${EASM_MIRROR_TOKEN:-}
+      EASM_MIRROR_USERS: vm
+      EASM_MIRROR_MAX_MB: ${EASM_MIRROR_MAX_MB:-4096}
+      EASM_ADMIN_USER: ${EASM_ADMIN_USER:-admin}
+      EASM_ADMIN_PASSWORD: ${EASM_ADMIN_PASSWORD:-}
+      EASM_COOKIE_SECURE: ${EASM_COOKIE_SECURE:-auto}
+      PORTAL_SECRET: ${PORTAL_EASM_SECRET:-}
+      PORTAL_URL: /
+      PORTAL_ONLY: ${PORTAL_ONLY:-1}
+    networks: [apps]
+
+  vuln-db:
+    <<: *offline
+    image: postgres:16-alpine
+    container_name: aether-vuln-db
+    environment:
+      POSTGRES_USER: vuln
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vuln}
+      POSTGRES_DB: vuln_platform
+    volumes:
+      - vuln-db:/var/lib/postgresql/data
+    networks: [apps]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vuln -d vuln_platform"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  vuln-data-perms:
+    image: ${VULN_IMAGE:-tapasvi11qwe/aether-vuln:latest}
+    pull_policy: never
+    user: "0:0"
+    entrypoint: ["sh", "-c"]
+    command: ["mkdir -p /data/uploads /data/easm /data/mirror && chown -R 10001:10001 /data"]
+    volumes:
+      - vuln-data:/data
+    network_mode: none
+    restart: "no"
+
+  aether-vuln:
+    <<: *offline
+    image: ${VULN_IMAGE:-tapasvi11qwe/aether-vuln:latest}
+    container_name: aether-vuln
+    volumes:
+      - vuln-data:/data
+    environment:
+      DATABASE_URL: postgresql+psycopg://vuln:${POSTGRES_PASSWORD:-vuln}@vuln-db:5432/vuln_platform
+      VULN_BASE_PATH: /vuln
+      UPLOAD_DIR: /data/uploads
+      EASM_DB_PATH: /data/easm/easm.db
+      VULN_MIRROR_DIR: /data/mirror
+      EASM_SCAN_MODE: local
+      TZ: ${TZ:-UTC}
+      OFFLINE_MODE: "1"
+      PUBLIC_INTEL_OFFLINE: "1"
+      VULN_ROLE: ${VULN_ROLE-mirror}
+      VULN_MIRROR_TOKEN: ${VULN_MIRROR_TOKEN:-}
+      VULN_MIRROR_MAX_MB: ${VULN_MIRROR_MAX_MB:-4096}
+      FORWARDED_ALLOW_IPS: "*"          # only the gateway reaches this container (internal network)
+      PORTAL_SECRET: ${PORTAL_VULN_SECRET:-}
+      PORTAL_URL: /
+      PORTAL_ONLY: ${PORTAL_ONLY:-1}
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      NO_PROXY: "*"
+    networks: [apps]
+    depends_on:
+      vuln-db:
+        condition: service_healthy
+      vuln-data-perms:
+        condition: service_completed_successfully
+
+  aether-edr:
+    <<: *offline
+    image: ${EDR_IMAGE:-tapasvi11qwe/aether-edr:latest}
+    container_name: aether-edr
+    volumes:
+      - edr-data:/data
+    environment:
+      TZ: ${TZ:-UTC}
+      EDR_BASE_PATH: /edr
+      EDR_ROLE: ${EDR_ROLE-mirror}
+      EDR_MIRROR_TOKEN: ${EDR_MIRROR_TOKEN:-}
+      EDR_MIRROR_MAX_MB: ${EDR_MIRROR_MAX_MB:-4096}
+      APP_USERNAME: ${EDR_ADMIN_USER:-}
+      APP_PASSWORD: ${EDR_ADMIN_PASSWORD:-}
+      PORTAL_SECRET: ${PORTAL_EDR_SECRET:-}
+      PORTAL_URL: /
+      PORTAL_ONLY: ${PORTAL_ONLY:-1}
+      FORWARDED_ALLOW_IPS: "*"
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      NO_PROXY: "*"
+    networks: [apps]
+
+networks:
+  edge: {}                              # the published port
+  apps:
+    internal: true                      # consoles, portal, database: no route out of the VM at all
+
+volumes:
+  gateway-data:
+    name: aether-gateway-data
+  portal-data:
+    name: aether-portal-data            # same volume as the earlier portal: users stay
+  easm-data:
+    name: easm-mirror-data              # same volume as the earlier EASM VM copy
+  vuln-db:
+    name: ${VULN_DB_VOLUME:-aether-vuln-vm-db}
+  vuln-data:
+    name: aether-vuln-vm-data
+  edr-data:
+    name: aether-edr-vm-data

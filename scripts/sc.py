@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """sc.py - Aether Security Center helper. One file, Python 3.8+ standard library only (Linux, WSL, macOS, Windows).
 
-Laptop (in the repository folder):
+Laptop (in the repository folder), everything in ONE command (one VM, one port):
+  python3 scripts/sc.py quick --vm 10.0.0.11 [--port 8080] [--build]
+                                                       secrets + .env files, every image, laptop consoles up,
+                                                       dist/vm-single-<date>/ to copy to the VM
+Laptop, step by step:
   python3 scripts/sc.py doctor                         check Docker, WSL folder, git ownership, .env files
   python3 scripts/sc.py setup --easm-vm 10.0.0.11 --vuln-vm 10.0.0.12 --edr-vm 10.0.0.13
                                                        make every secret once, write deploy/laptop/.env and one .env per VM
@@ -58,6 +62,13 @@ TARGETS = {
     "vm-edr": {"compose": "deploy/vm-edr/docker-compose.yml", "modules": ["edr"],
                "health": [("EDR asset console", "EDR_HOST_PORT", 8765, "/api/auth/config")]},
 }
+TARGETS["vm-single"] = {
+    "compose": "deploy/vm-single/docker-compose.yml", "modules": ["easm", "vuln", "edr"], "files": ["Caddyfile", "Caddyfile.https"],
+    "extra_images": ["postgres:16-alpine", "caddy:2-alpine"],
+    "health": [("Sign-in portal", "SC_PORT", 8080, "/api/portal/health"),
+               ("EASM", "SC_PORT", 8080, "/easm/api/easm/health"),
+               ("Vulnerability management", "SC_PORT", 8080, "/vuln/api/health"),
+               ("EDR asset console", "SC_PORT", 8080, "/edr/api/auth/config")]}
 TARGETS["laptop"]["health"] = [("EASM", "EASM_HOST_PORT", 8770, "/api/easm/health"),
                                ("Vulnerability management", "VULN_HOST_PORT", 8080, "/api/health"),
                                ("EDR asset console", "EDR_HOST_PORT", 8765, "/api/auth/config")]
@@ -126,17 +137,23 @@ def read_env(path):
     return out
 
 
-def write_env(path, header, items):
-    """items: list of (key, value) or ("#", comment). Plain KEY=value lines, LF endings, UTF-8 without BOM."""
+def write_env(path, header, items, keep_extra=True):
+    """items: list of (key, value) or ("#", comment). Plain KEY=value lines, LF endings, UTF-8 without BOM.
+    keep_extra: keys already in the file that `items` does not set (added by hand, e.g. *_MIRROR_CA) are kept."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if keep_extra and path.exists():
+        known = {k for k, _ in items}
+        extra = [(k, v) for k, v in read_env(path).items() if k not in known]
+        if extra:
+            items = list(items) + [("#", "kept from the earlier file (added by hand)")] + extra
     lines = [f"# {h}" for h in header] + [""]
     for k, v in items:
         if k == "#":
             lines += ["", f"# {v}"]
             continue
         v = "" if v is None else str(v)
-        if any(ch in v for ch in "$'\"\n\r ") or v.startswith("#"):
+        if any(ch in v for ch in "$'\"\n\r") or v.startswith("#") or v != v.strip():
             die(f"refusing to write {k}: its value has a character compose would misread ($, quotes, spaces)")
         lines.append(f"{k}={v}")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -264,6 +281,10 @@ def cmd_setup(args):
     portal_host = {"easm": args.easm_vm, "vuln": args.vuln_vm, "edr": args.edr_vm}.get(args.portal_on, args.portal_on)
     portal_url = url(portal_host, 8700, sch)
     tz = args.tz
+    if args.single_vm:                  # one VM, one port: everything through the gateway
+        base = url(args.single_vm, args.port, sch)
+        easm_url, vuln_url, edr_url = base + "/easm", base + "/vuln", base + "/edr"
+        portal_url = base + "/"
 
     # laptop: keep using the data of the older compose files when it is there
     vols = existing_volumes()
@@ -318,6 +339,32 @@ def cmd_setup(args):
                ("EDR_ROLE", "mirror"), ("EDR_MIRROR_TOKEN", s["EDR_MIRROR_TOKEN"]),
                ("EDR_ADMIN_USER", "admin"), ("EDR_ADMIN_PASSWORD", s["EDR_VM_ADMIN_PASSWORD"]),
                ("PORTAL_EDR_SECRET", s["PORTAL_EDR_SECRET"])] + common_portal)
+    if args.single_vm:
+        write_env(OUT / "vm-single" / ".env",
+                  ["ONE VM, ONE port: gateway + portal + EASM + vulnerability management + EDR console. Written by",
+                   "`sc.py setup --single-vm` on the laptop. Sign in at the address in the comment below."],
+                  [("#", f"sign in at {base}/"),
+                   ("EASM_IMAGE", img["easm"]), ("VULN_IMAGE", img["vuln"]), ("EDR_IMAGE", img["edr"]),
+                   ("TZ", tz), ("BIND_ADDR", "0.0.0.0"), ("SC_PORT", str(args.port)),
+                   ("#", "the gateway: Caddyfile = plain HTTP; Caddyfile.https = HTTPS with Caddy's own CA (setup --scheme https)"),
+                   ("SC_CADDYFILE", "Caddyfile.https" if sch == "https" else "Caddyfile"),
+                   ("SC_SITE", f"https://{args.single_vm}:{args.port}" if sch == "https" else f":{args.port}"),
+                   ("SC_LISTEN_PORT", str(args.port)),
+                   ("SC_TLS_HOST", args.single_vm if sch == "https" else ""),
+                   ("PORTAL_ADMIN_USER", "admin"), ("PORTAL_ADMIN_PASSWORD", s["PORTAL_ADMIN_PASSWORD"]),
+                   ("PORTAL_EASM_SECRET", s["PORTAL_EASM_SECRET"]), ("PORTAL_VULN_SECRET", s["PORTAL_VULN_SECRET"]),
+                   ("PORTAL_EDR_SECRET", s["PORTAL_EDR_SECRET"]), ("PORTAL_ONLY", "1"),
+                   ("EASM_MIRROR_TOKEN", s["EASM_MIRROR_TOKEN"]), ("VULN_MIRROR_TOKEN", s["VULN_MIRROR_TOKEN"]),
+                   ("EDR_MIRROR_TOKEN", s["EDR_MIRROR_TOKEN"]),
+                   ("EASM_ADMIN_USER", "admin"), ("EASM_ADMIN_PASSWORD", s["EASM_VM_ADMIN_PASSWORD"]),
+                   ("EDR_ADMIN_USER", "admin"), ("EDR_ADMIN_PASSWORD", s["EDR_VM_ADMIN_PASSWORD"]),
+                   ("POSTGRES_PASSWORD", s["VM_POSTGRES_PASSWORD"]),
+                   ("#", "EDR_ROLE= (empty) makes the EDR console work on its own instead of a copy of the laptop"),
+                   ("VULN_ROLE", "mirror"), ("EDR_ROLE", "mirror")])
+        say("")
+        say("Done. Next:  python3 scripts/sc.py up laptop   then   python3 scripts/sc.py bundle single --build")
+        say(f"  Sign-in page on the VM: {base}/   portal admin password: {s['PORTAL_ADMIN_PASSWORD']}")
+        return
     if args.portal_on != "easm":
         say("  note: the compose files start the portal on the EASM VM. To host it elsewhere see docs/rbac.md.")
     say("")
@@ -353,7 +400,9 @@ def image_exists(d, ref):
 
 def cmd_bundle(args):
     d = docker_cmd()
-    names = list(t for t in TARGETS if t != "laptop") if args.target == "all" else [args.target]
+    if args.target == "single":
+        args.target = "vm-single"
+    names = [t for t in TARGETS if t not in ("laptop", "vm-single")] if args.target == "all" else [args.target]
     stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M")
     dist = Path(args.out or (ROOT / "dist"))
     for t in names:
@@ -364,13 +413,17 @@ def cmd_bundle(args):
         refs = []
         for m in TARGETS[t]["modules"]:
             ref = env.get(IMAGES[m]["env"]) or f"{IMAGES[m]['repo']}:{env.get('VM_TAG', 'latest')}"
-            if m == "vuln":
-                ref = f"{env.get('VULN_IMAGE', IMAGES['vuln']['repo'])}:{env.get('VM_TAG', 'latest')}"
+            if m == "vuln" and "VM_TAG" in env:      # the vm-vuln compose splits the image name and its tag
+                ref = f"{env.get('VULN_IMAGE', IMAGES['vuln']['repo'])}:{env['VM_TAG']}"
             refs.append(ref)
         refs += TARGETS[t].get("extra_images", [])
+        if args.build:                  # always rebuild: after a git pull the old :latest must not be reused
+            for m in TARGETS[t]["modules"]:
+                ns = argparse.Namespace(module=m, tag=refs[TARGETS[t]["modules"].index(m)].rsplit(":", 1)[1], ca=args.ca)
+                cmd_build(ns)
         for ref in refs:
             if not image_exists(d, ref):
-                say(f"  {ref} is not on this computer: pulling it")
+                say(f"  {ref} is not on this computer: pulling it (or use --build to build it from this checkout)")
                 run(d + ["pull", ref])
         out = dist / f"{t}-{stamp}"
         out.mkdir(parents=True, exist_ok=True)
@@ -383,13 +436,15 @@ def cmd_bundle(args):
         tar.unlink()
         shutil.copy2(ROOT / TARGETS[t]["compose"], out / "docker-compose.yml")
         shutil.copy2(envf, out / ".env")
+        for extra in TARGETS[t].get("files", []):
+            shutil.copy2((ROOT / TARGETS[t]["compose"]).parent / extra, out / extra)
         shutil.copy2(Path(__file__), out / "sc.py")
-        for doc in ("install-vm.md", "troubleshooting.md"):
+        for doc in ("install-single-vm.md", "install-vm.md", "troubleshooting.md"):
             if (ROOT / "docs" / doc).exists():
                 shutil.copy2(ROOT / "docs" / doc, out / doc)
+        files = ["images.tar.gz", "docker-compose.yml"] + TARGETS[t].get("files", [])
         manifest = {"target": t, "made_at": stamp, "version": version(), "images": refs,
-                    "files": {"images.tar.gz": sha256_file(out / "images.tar.gz"),
-                              "docker-compose.yml": sha256_file(out / "docker-compose.yml")}}
+                    "files": {f: sha256_file(out / f) for f in files}}
         (out / "bundle.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         size = (out / "images.tar.gz").stat().st_size / 1e6
         say(f"Bundle for {t}: {out}  ({size:.0f} MB). Copy the whole folder to the VM, then: python3 sc.py load && python3 sc.py up")
@@ -443,13 +498,21 @@ def compose_for(target):
 def wait_health(target, timeout=240):
     env = read_env(compose_for(target)[1])
     checks = [(n, int(env.get(var) or port), path) for n, var, port, path in TARGETS[target].get("health", [])]
+    scheme = "https" if env.get("SC_CADDYFILE", "").endswith(".https") else "http"
     t0 = time.time()
     pending = list(checks)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    handlers = [urllib.request.ProxyHandler({})]
+    if scheme == "https":           # this machine's own gateway, by 127.0.0.1: its certificate names the VM address
+        import ssl
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        handlers.append(urllib.request.HTTPSHandler(context=ctx))
+    opener = urllib.request.build_opener(*handlers)
     while pending and time.time() - t0 < timeout:
         for c in list(pending):
             try:
-                with opener.open(f"http://127.0.0.1:{c[1]}{c[2]}", timeout=4) as r:
+                with opener.open(f"{scheme}://127.0.0.1:{c[1]}{c[2]}", timeout=4) as r:
                     if r.status == 200:
                         say(f"  {c[0]}: up on port {c[1]}")
                         pending.remove(c)
@@ -469,6 +532,8 @@ def cmd_up(args):
         dest = install_dir(target)
         dest.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "docker-compose.yml", dest / "docker-compose.yml")
+        for extra in TARGETS[target].get("files", []):
+            shutil.copy2(ROOT / extra, dest / extra)
         if (dest / ".env").exists() and not args.replace_env:
             new, old = read_env(ROOT / ".env"), read_env(dest / ".env")
             if new != old:
@@ -512,7 +577,11 @@ def cmd_up(args):
     if target == "laptop":
         say("Laptop consoles: EASM http://127.0.0.1:8770  |  Vulnerability mgmt http://127.0.0.1:8080  |  EDR http://127.0.0.1:8765")
     else:
-        say(f"Started {target}. Sign in through the portal: {env.get('PORTAL_URL') or 'http://<easm-vm>:8700'}")
+        if target == "vm-single":
+            where = env.get("SC_SITE", "") if env.get("SC_SITE", "").startswith("https://") else f"http://<this VM>:{env.get('SC_PORT', '8080')}"
+            say(f"Started. Sign in at {where}/ (portal admin: PORTAL_ADMIN_PASSWORD in .env)")
+        else:
+            say(f"Started {target}. Sign in through the portal: {env.get('PORTAL_URL') or 'http://<easm-vm>:8700'}")
     return 0 if ok else 1
 
 
@@ -555,6 +624,21 @@ def cmd_sync(args):
     return rc
 
 
+def cmd_quick(args):
+    """Laptop, one command: secrets + settings, every image (pulled, or built with --build), the laptop consoles up,
+    and one offline bundle for the single VM."""
+    say("== 1/3 settings and secrets")
+    cmd_setup(argparse.Namespace(easm_vm="", vuln_vm="", edr_vm="", portal_on="easm", scheme=args.scheme, tag=args.tag,
+                                 tz=args.tz, laptop_name=args.laptop_name, rotate=False, single_vm=args.vm, port=args.port))
+    say("== 2/3 images + the bundle for the VM")
+    cmd_bundle(argparse.Namespace(target="single", out=args.out, build=args.build, ca=args.ca))
+    if not args.no_laptop:
+        say("== 3/3 the laptop consoles")
+        cmd_up(argparse.Namespace(target="laptop", build=False, replace_env=False, copy_data_from=""))
+    say("")
+    say("Copy the dist/vm-single-<date> folder to the VM, then on the VM:  python3 sc.py load && python3 sc.py up")
+
+
 # ------------------------------------------------------------------ main
 def main(argv=None):
     p = argparse.ArgumentParser(prog="sc.py", description="Aether Security Center helper (docs/README.md)")
@@ -570,13 +654,28 @@ def main(argv=None):
     s.add_argument("--tz", default="Asia/Kolkata")
     s.add_argument("--laptop-name", default="laptop", help="how the VMs' banners name the laptop")
     s.add_argument("--rotate", action="store_true", help="make new secrets (then rebuild and copy every VM bundle)")
+    s.add_argument("--single-vm", default="", help="ONE VM for everything, behind ONE port: its address (IP or name)")
+    s.add_argument("--port", type=int, default=8080, help="the one port open on the single VM (default 8080)")
+    q = sub.add_parser("quick", help="laptop, ONE command: setup + all images + laptop up + the single-VM bundle")
+    q.add_argument("--vm", required=True, help="the VM's address as the laptop and browsers reach it")
+    q.add_argument("--port", type=int, default=8080, help="the one port open on the VM (default 8080)")
+    q.add_argument("--scheme", default="http", choices=["http", "https"])
+    q.add_argument("--tag", default="")
+    q.add_argument("--tz", default="Asia/Kolkata")
+    q.add_argument("--laptop-name", default="laptop")
+    q.add_argument("--build", action="store_true", help="build the images from this checkout (no Docker Hub needed)")
+    q.add_argument("--ca", default="", help="extra root CA (PEM) for a TLS-inspecting proxy during --build")
+    q.add_argument("--out", default="")
+    q.add_argument("--no-laptop", action="store_true", help="only make the VM bundle")
     b = sub.add_parser("build", help="laptop: build the images from this checkout")
     b.add_argument("module", nargs="?", choices=["all", "easm", "vuln", "edr"])
     b.add_argument("--tag", default="")
     b.add_argument("--ca", default="", help="extra root CA (PEM) for a TLS-inspecting proxy during the build")
     bu = sub.add_parser("bundle", help="laptop: one offline folder per VM (images + compose + .env)")
-    bu.add_argument("target", choices=["all", "vm-easm", "vm-vuln", "vm-edr"])
+    bu.add_argument("target", choices=["single", "all", "vm-easm", "vm-vuln", "vm-edr"])
     bu.add_argument("--out", default="")
+    bu.add_argument("--build", action="store_true", help="build images missing on this computer from this checkout")
+    bu.add_argument("--ca", default="", help="extra root CA (PEM) for a TLS-inspecting proxy during --build")
     sub.add_parser("load", help="VM: check and docker load the bundle's images")
     for name, h in (("up", "start (VM: install into ~/aether-sc/<vm>/ first)"), ("down", "stop"), ("status", "containers + health")):
         x = sub.add_parser(name, help=h)
@@ -594,7 +693,7 @@ def main(argv=None):
     sy.add_argument("action", choices=["check", "push", "status"])
     sy.add_argument("module", nargs="?", choices=list(SYNC))
     a = p.parse_args(argv)
-    fn = {"doctor": cmd_doctor, "setup": cmd_setup, "build": cmd_build, "bundle": cmd_bundle, "load": cmd_load,
+    fn = {"quick": cmd_quick, "doctor": cmd_doctor, "setup": cmd_setup, "build": cmd_build, "bundle": cmd_bundle, "load": cmd_load,
           "up": cmd_up, "down": cmd_down, "status": cmd_status, "logs": cmd_logs, "sync": cmd_sync}[a.cmd]
     return fn(a) or 0
 

@@ -17,7 +17,7 @@ is not the only thing that talks to the outside on the laptop:
 | Vulnerability management console | **yes, on its own schedule** | CISA KEV, FIRST EPSS, NVD, CIRCL, exploit / PoC feeds (GitHub, GitLab, Sploitus), vendor advisories (Cisco, Siemens, Red Hat CSAF, GitHub advisories, Microsoft MSRC) every 24 h; Ollama for AI scoring; and only if configured: CrowdStrike Spotlight, Tenable.sc / Tenable.io, Qualys, Rapid7, ServiceNow, Jira, Teams, SMTP / IMAP / Microsoft Graph mail, LDAP (section 3) |
 | EDR asset console | **yes, on its own schedule** | only what you configure: CrowdStrike Falcon (and Falcon MCP), Splunk (and Splunk MCP), Tenable, ServiceNow CMDB, Seceon, Red Hat Satellite, Ollama; on a button press: Shodan InternetDB, RDAP, RIPEstat, GreyNoise, VirusTotal, the CQL Hub download (section 4) |
 | Sign-in portal | no internet | only its best-effort "revoke" call to the consoles (section 5), which stays on the VM / Docker network |
-| Laptop -> VM sync | to the VM only | each console pushes a snapshot to its VM copy over HTTPS (section 6) |
+| Laptop -> VM sync | to the VM only | each console pushes a snapshot to its VM copy through the VM's one port: HTTP on 8080 by default, HTTPS as an option (section 6) |
 
 So the answer to "all connection will be from scanner only, right?" is: **all from the laptop, yes; from the scan
 engine only, no.** The vulnerability-management and EDR consoles on the laptop pull their intel and their vendor APIs
@@ -25,13 +25,14 @@ themselves, on their own timers, whether a scan runs or not. That is fine for th
 the VM does not), but it means the laptop's firewall / proxy must allow those hosts too, not just the scan traffic.
 
 **What the offline VM needs:** inbound only, on one port: browsers and the laptop's three pushes (sections 6 and 8).
-Nothing outbound. Each console on the VM refuses outbound calls in code:
+Nothing outbound. On the single VM the consoles, the portal and Postgres sit on a Docker network with `internal: true`
+(no route out of the VM at all), and each console also refuses outbound calls in code:
 
 - EASM: `EASM_ROLE=mirror` returns from start-up before any scheduler, scan, tool probe or upkeep starts
   (`easm/server.py:115-129`), forces `EASM_OFFLINE=1` (`easm/server.py:36-37`), and every outside lookup session raises
   at once on the mirror (`easm/outside.py:73-76`).
 - Vulnerability management: `VULN_ROLE=mirror` turns off every background job (`vuln/backend/app/main.py:304-311`), and
-  `OFFLINE_MODE=1` (set by `vuln/docker-compose.offline.yml`) patches the socket module so every connect and DNS lookup
+  `OFFLINE_MODE=1` (set by `deploy/vm-single/docker-compose.yml` and `vuln/docker-compose.offline.yml`) patches the socket module so every connect and DNS lookup
   to anything but loopback, the database and `OFFLINE_ALLOW_HOSTS` is refused (`vuln/backend/app/net_guard.py:619-930`),
   and API actions that need the outside answer 409 (`vuln/backend/app/offline.py:30-58`).
 - EDR: `EDR_ROLE=mirror` starts no scheduler and installs a socket guard that refuses every non-loopback connect
@@ -44,9 +45,13 @@ provider's discovery, JWKS and token endpoints, `easm/sso.py:254`, `:284`, `:691
 vulnerability management's own Active Directory sign-in (LDAP/LDAPS to a domain controller, `vuln/backend/app/auth.py:189`;
 blocked by `OFFLINE_MODE` unless the DC is listed in `OFFLINE_ALLOW_HOSTS`).
 
-**How to check that the laptop's syncs work:** vulnerability management: Settings -> Intel connectivity
-(`GET /api/system/connectivity`, `POST /api/system/connectivity/test`, `vuln/backend/app/api/routes/system.py:450-498`)
-tests every public feed and shows which host failed and why. EASM: Connectors page, "Test" per source
+**How to check that the laptop's syncs work:** vulnerability management: **Settings -> Prioritization sources ->
+Feeds & external connections** lists all 20 outside sources prioritization uses, each with its switch, last sync, result,
+error and item count, and a **Test** button (admin; one small request, nothing stored; refused in offline mode and on
+the VM's read-only copy): `GET /api/intel/feeds`, `PUT /api/intel/feeds/{id}`, `POST /api/intel/feeds/{id}/test`
+(`vuln/backend/app/prioritization/intel_feeds.py`, `vuln/backend/app/api/routes/intel.py:245-272`). Settings -> Intel
+connectivity (`GET /api/system/connectivity`, `POST /api/system/connectivity/test`,
+`vuln/backend/app/api/routes/system.py:450-498`) tests every public feed and shows which host failed and why. EASM: Connectors page, "Test" per source
 (`POST /api/easm/connectors/test/{name}`, `easm/server.py:3979`). EDR: Connectors page
 (`/api/connectors/overview` and `/api/connectors/<name>/test`, `edr/app/connectorhub.py:107-159`), plus each integration's
 own "Test connection" and its last-sync status.
@@ -61,6 +66,7 @@ own "Test connection" and its last-sync status.
 | EASM scan policy / profile (Scan Policies page) | which passive sources, reputation feeds, OSINT sources, web tools, nuclei, deep scan a scan uses (`easm/policy.py:31-52`, preview of every command: `easm/scanner.py:7166`) |
 | EASM settings `osint_*`, `subfinder_enabled`, `gau_enabled`, `findomain_enabled`, `urlscan_enabled`, `bbot_enabled` (off), `takeover_enabled`, `cdn_ranges_refresh_days` (0 = never), `nuclei_template_update` (off) | per-source on/off (`easm/db.py:285-465`) |
 | `EASM_INTEGRATIONS_SCHEDULER=0` | no scheduled SIEM push / export / report (`easm/integrations.py:759-761`) |
+| Vuln: **Settings -> Prioritization sources -> Feeds & external connections**, one switch per feed (CISA KEV, EPSS, NVD, CIRCL, ExploitDB, Metasploit, Nuclei index, PoC-in-GitHub, trickest, Sploitus, AttackerKB, VulnCheck KEV, GreyNoise, CrowdStrike intel, vendor CSAF, MSRC, GitHub advisories, OSV (off by default), PSIRT RSS, AI model) | a feed that is off makes no outbound call: schedules, Sync all, manual syncs and the per-CVE lookups keep to the data already stored, and the network guard refuses requests under that feed's URLs. The advisory rows reuse the advisory sources' own switches (under the advisories master switch); the AI model row is the `ai_reasoning` tier (changing it rescores). Stored in app setting `intel_feed_switches` (`vuln/backend/app/prioritization/intel_feeds.py:1-24`). `OFFLINE_MODE` / `PUBLIC_INTEL_OFFLINE` stay above every switch |
 | `OFFLINE_MODE=1` or System -> Offline mode (vuln) | the vuln console makes no outbound call at all (socket-level), its schedulers pause (`vuln/backend/app/net_guard.py:619-660`) |
 | `PUBLIC_INTEL_OFFLINE=1` (vuln) | only the public intel feeds stop (KEV, EPSS, NVD, CIRCL, exploit / PoC feeds, advisories); vendor APIs you configured keep working (`vuln/backend/app/net_guard.py:110-118`, `vuln/backend/app/remediation/scheduler.py:109-110`) |
 | `intel_refresh_interval_hours=0` (Exploitability settings) | no scheduled KEV / EPSS / NVD refresh; manual refresh still works (`vuln/backend/app/config.py:83-87`) |
@@ -232,8 +238,9 @@ network to the console containers; nothing leaves the VM. The consoles check por
 
 ## 6. Laptop -> VM sync
 
-Each laptop console pushes a cleaned snapshot to its read-only copy on the VM (HTTPS, bearer token, SHA-256 checked).
-Laptop outbound, VM inbound; the VM never calls the laptop.
+Each laptop console pushes a cleaned snapshot to its read-only copy on the VM (bearer token, SHA-256 checked; plain HTTP
+on the VM's one port, 8080 by default, or HTTPS with the gateway's `tls internal` option and `*_MIRROR_CA` on the
+laptop). Laptop outbound, VM inbound; the VM never calls the laptop.
 
 | Module | Laptop variables | Endpoints on the VM | Interval | Code |
 |---|---|---|---|---|
@@ -242,12 +249,14 @@ Laptop outbound, VM inbound; the VM never calls the laptop.
 | Vuln | `VULN_MIRROR_URL`, `VULN_MIRROR_TOKEN`, `VULN_MIRROR_CA`, `VULN_MIRROR_INSECURE` | `POST /api/mirror/hello`, `/plan`, `/snapshot` | `VULN_MIRROR_SECONDS` (300; 0 = on demand) | `vuln/backend/app/mirror.py:9-45`, `:661` |
 | EDR | `EDR_MIRROR_URL`, `EDR_MIRROR_TOKEN`, `EDR_MIRROR_CA`, `EDR_MIRROR_INSECURE` | `POST /api/mirror/hello`, `/snapshot` | `EDR_MIRROR_SECONDS` (300) | `edr/app/mirror.py:1-40`, `:320-322` |
 
-With the one-port gateway on a single VM, all three `*_MIRROR_URL`s point at the same host and port, each with its
-module's path prefix (the console's API paths above are then under `/easm`, `/vuln`, `/edr`).
+With the one-port gateway on a single VM (the default), all three `*_MIRROR_URL`s point at the same host and port,
+each with its module's path prefix: `http://<vm>:8080/easm`, `http://<vm>:8080/vuln`, `http://<vm>:8080/edr` (the
+console's API paths above are then under `/easm`, `/vuln`, `/edr`). With three VMs each URL is that VM's own port.
 
 The image transfer (`scripts/sc.py bundle` on the laptop, copy, `scripts/sc.py load` on the VM: `docker save` /
-`docker load`, `scripts/sc.py:374-413`) needs a way to copy one file to the VM (the install guide uses scp); the VM
-pulls nothing from a registry.
+`docker load`, `scripts/sc.py:392-470`) needs a way to copy one folder of about 1.3 GB to the VM: whatever copy path
+you have (USB disk, RDP drive, a jump host; `scp` only if SSH is reachable, which the one-port VPN may not allow); the
+VM pulls nothing from a registry.
 
 ## 7. Image build time only (never at run time)
 
@@ -285,16 +294,17 @@ Ollama models are pulled by you with `ollama pull` (from `registry.ollama.ai`), 
   `cloud.tenable.com` / Nessus 8834, ServiceNow, Jira, Seceon, Satellite, Qualys, Rapid7, Teams webhook, SMTP
   587/465, IMAP 993 or `login.microsoftonline.com` + `graph.microsoft.com`, LDAP 636/389, Nessus / OpenVAS (8834 / 9390).
 - Ollama: local (`host.docker.internal:11434`); no rule needed unless it runs elsewhere.
-- The VM: its one gateway port (HTTPS), for the three pushes.
+- The VM: its one gateway port (8080 HTTP by default, or the port of the HTTPS option), for the three pushes.
 - Installs / upgrades only: Docker Hub, and for local builds `deb.debian.org`, `pypi.org`, `files.pythonhosted.org`,
   `registry.npmjs.org`, `proxy.golang.org`, `sum.golang.org`, `github.com`, `codeload.github.com`.
 - Nothing needs to reach the laptop from outside, except the Seceon webhook if you use it, and remote scanners if you
   run them (they connect to the laptop's EASM console).
 
-**VM, inbound:** one port, the gateway's HTTPS port, from the VPN: browsers (portal at `/`, consoles under `/easm`,
-`/vuln`, `/edr`) and the laptop's pushes. The consoles' own ports (8770, 8080, 8765, 8700) and Postgres stay on the
-VM's internal Docker network. Plus whatever you use to copy the image bundle on install / upgrade (scp 22), which can
-be closed again afterwards.
+**VM, inbound:** one port, the gateway's (8080, plain HTTP, by default; `SC_PORT`; HTTPS with Caddy's own CA as an
+option, [install-single-vm.md](install-single-vm.md#https-option)), from the VPN: browsers (portal at `/`, consoles
+under `/easm`, `/vuln`, `/edr`) and the laptop's pushes. The consoles' own ports (8770, 8080, 8765, 8700) and Postgres
+stay on the VM's internal Docker network and are not published. Plus whatever you use to copy the image bundle on
+install / upgrade (USB, RDP drive, jump host, or scp 22 if open), which can be closed again afterwards.
 
 **VM, outbound:** nothing. Block all egress. The only connections the VM makes are inside it (the portal's revoke call
 to the consoles, the vuln console to its Postgres). Exceptions only if you deliberately enable EASM's own OIDC sign-in

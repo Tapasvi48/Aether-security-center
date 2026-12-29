@@ -15,6 +15,19 @@ Without `VULN_ROLE` and `VULN_MIRROR_*` nothing here runs: every console works e
 The same pattern runs for External ASM (`EASM_ROLE=mirror`) and the EDR console (`EDR_ROLE=mirror`); see the
 Security Center documentation.
 
+**Aether Security Center (the default deployment):** the VM is one machine behind one port, with this console at
+`/vuln/` (`VULN_BASE_PATH=/vuln`). The laptop then pushes to
+
+```
+VULN_MIRROR_URL=http://<vm>:8080/vuln
+```
+
+`python3 scripts/sc.py quick --vm <vm>` (or `setup --single-vm <vm>`) writes it and the token for you, and the VM's
+compose file (`deploy/vm-single/docker-compose.yml`, container `aether-vuln`) sets `VULN_ROLE=mirror`. The URL must
+end in `/vuln`: without it the push reaches the sign-in portal (`401 Sign in required`). Guides:
+`docs/install-single-vm.md` and `docs/sync.md` at the repository root. The steps below are the stand-alone setup with
+this folder's own compose files.
+
 ## Set it up
 
 **1. The VM** (folder of the offline bundle, see [offline-vm.md](offline-vm.md)). In `.env`:
@@ -39,6 +52,7 @@ sign-in, users and roles stay writable on the mirror.
 
 ```
 VULN_MIRROR_URL=http://10.20.30.40:8080            # the VM console, as the laptop reaches it (VPN)
+# Security Center single VM (one port, gateway): VULN_MIRROR_URL=http://10.20.30.40:8080/vuln
 VULN_MIRROR_TOKEN=avm_<the same token>
 VULN_MIRROR_SECONDS=300                            # 0 = push only when asked
 # HTTPS in front of the VM:
@@ -61,7 +75,7 @@ If the laptop has `HTTPS_PROXY` set, add the VM's address to `NO_PROXY`, or the 
 |---|---|---|---|
 | `VULN_ROLE` | VM | empty | `mirror`: read-only copy of the laptop. Forces offline mode, starts no scheduler |
 | `VULN_MIRROR_TOKEN` | both | empty | laptop: the token it sends; VM: the token it accepts (compared in constant time) |
-| `VULN_MIRROR_URL` | laptop | empty | the VM console's base URL. URL and token both set = the push is on |
+| `VULN_MIRROR_URL` | laptop | empty | the VM console's base URL, with the console's path prefix when it sits behind the Security Center gateway (`http://<vm>:8080/vuln`). URL and token both set = the push is on |
 | `VULN_MIRROR_SECONDS` | laptop | `300` | push this often **when the data changed** (at least 30); `0` = only on demand |
 | `VULN_MIRROR_CA` | laptop | empty | PEM file of the CA that signed the VM's HTTPS certificate |
 | `VULN_MIRROR_INSECURE` | laptop | empty | `1`: do not verify the VM's certificate (first test only) |
@@ -166,6 +180,38 @@ Inside the container (`docker compose exec backend python -m app.mirror ...`):
 | `--export FILE` | laptop | write the same snapshot (all files included) to a file, + `FILE.sha256` |
 | `--apply FILE` | VM | apply such a file exactly like a network push (then `docker compose restart backend`) |
 
+## Feed switches and tests
+
+What the **laptop** console pulls from the outside for prioritization can be switched off feed by feed: **Settings ->
+Prioritization sources -> Feeds & external connections** (`/configure/intel-feeds`). Twenty feeds, in six groups:
+
+| Group | Feeds |
+|---|---|
+| Public threat intel | CISA KEV, FIRST EPSS, NVD CVE API, CIRCL CVE search |
+| Public exploit sources | ExploitDB, Metasploit modules, Nuclei templates index, PoC-in-GitHub, trickest/cve, Sploitus |
+| Keyed intel services | AttackerKB, VulnCheck KEV, GreyNoise (each only with its key) |
+| CrowdStrike | CrowdStrike Falcon intelligence (only with a client id) |
+| Vendor advisories | vendor CSAF, Microsoft MSRC, GitHub security advisories, OSV.dev (**off** by default), PSIRT RSS / Atom |
+| AI model | AI model (Ollama) |
+
+For each feed the page shows the switch, the last sync (time, result, error) and how many items it holds, and a
+**Test** button.
+
+- **Switch** (admin): a feed that is off makes **no outbound call**. The scheduler, Sync all, manual syncs and the
+  per-CVE lookups of scoring keep to the data already stored, and the network guard refuses any request under that
+  feed's URLs as a second line. A feed never switched keeps its default (on, except OSV). The vendor advisory rows
+  are the same switches as on the Advisory sources page (under the advisories master switch); the AI model row is the
+  AI reasoning tier of Risk configuration, and changing it rescores. Stored in app setting `intel_feed_switches`.
+- **Test** (admin): one small request to the feed's endpoint; nothing is stored. It reports whether the feed answered,
+  the HTTP status, whether the key was accepted and how long it took. It works while the feed is switched off, so a
+  feed can be checked before it is turned on. Refused in offline mode and on the VM's read-only copy.
+- `OFFLINE_MODE` and `PUBLIC_INTEL_OFFLINE` stay above every switch. On the VM (`VULN_ROLE=mirror`, offline) the page
+  is read-only: the VM fetches nothing, it shows what the laptop pushed.
+
+API: `GET /api/intel/feeds`, `PUT /api/intel/feeds/{id}` with `{"enabled": true|false}` (admin),
+`POST /api/intel/feeds/{id}/test` (admin); behind the gateway under `/vuln` (`/vuln/api/intel/feeds`). Code:
+`backend/app/prioritization/intel_feeds.py`, `backend/app/api/routes/intel.py`.
+
 ## How it relates to vmctl.py (file transfer)
 
 `scripts/offline/vmctl.py` stays the way to move **images** and to make the **first transfer**; the network sync
@@ -193,6 +239,7 @@ users: `python -m app.mirror --export` on the laptop, copy the file, `--apply` o
 | `HTTP 401: Invalid mirror token` | the tokens differ (laptop `VULN_MIRROR_TOKEN` vs the VM's) |
 | `HTTP 409: This console is not a mirror` | the VM is not started with `VULN_ROLE=mirror` |
 | `the VM could not be reached: ...` | address / port / VPN; with `HTTPS_PROXY` set, add the VM to `NO_PROXY` |
+| `HTTP 401` with `Sign in required` | behind the Security Center gateway: `VULN_MIRROR_URL` lacks `/vuln`, so the portal answered |
 | `the VM's certificate is not trusted` | set `VULN_MIRROR_CA` (or `VULN_MIRROR_INSECURE=1` for a first test) |
 | `row counts differ after the restore` | the snapshot was damaged or tampered with; nothing changed on the VM |
 | `the laptop runs a newer database version` | load the laptop's image on the VM first |

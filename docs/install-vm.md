@@ -1,5 +1,8 @@
 # Install on the VMs (offline)
 
+> **This is the three-VM layout (one VM per module, for later).** The default is **one VM behind one port**:
+> [install-single-vm.md](install-single-vm.md). Section 1.1 below (Docker from offline media) applies to both.
+
 Three VMs, one product each, **no internet**. Each runs its product as a **read-only copy** of the laptop's console
 (mirror role) and keeps its own users and sign-ins. The EASM VM also runs the sign-in portal.
 

@@ -1,15 +1,22 @@
 # Install on the laptop
 
-The laptop has internet and runs all three consoles. Each console pushes its data to its own VM. This guide starts
-from a clean Windows laptop (WSL2 + Docker Desktop) and also covers plain Linux.
+The laptop has internet and runs all three consoles. Each console pushes its data to the VM (by default one VM
+behind one port; later one VM per module). This guide starts from a clean Windows laptop (WSL2 + Docker Desktop) and
+also covers plain Linux.
+
+> **Shortest path:** once sections A or B are done, one command does all of section C for the single VM:
+> `python3 scripts/sc.py quick --vm <vm address> --build` ([install-single-vm.md](install-single-vm.md)). Section C
+> below explains the same steps one by one, and the three-VM variant.
 
 What you end up with:
 
 | Console | Address on the laptop |
 |---|---|
-| Aether EASM | http://127.0.0.1:8770 |
-| Vulnerability management | http://127.0.0.1:8080 |
-| EDR asset console | http://127.0.0.1:8765 |
+| Aether EASM | http://127.0.0.1:8770/easm/ |
+| Vulnerability management | http://127.0.0.1:8080/vuln/ |
+| EDR asset console | http://127.0.0.1:8765/edr/ |
+
+(Each console lives under its path prefix; the bare `http://127.0.0.1:8770/` etc. redirect there.)
 
 Everything below uses **one helper**, `scripts/sc.py` (Python 3.8+, standard library only). It writes every settings
 file for you. **Do not copy and paste compose files or secrets by hand**: pasted YAML loses its indentation, and a
@@ -125,7 +132,14 @@ Your data stays in its Docker volumes and is picked up in the next step (see C6)
 
 ### C3. Generate every setting and secret
 
-Give the three VM addresses as **the laptop and the browsers reach them** (IP or host name):
+Give the VM address as **the laptop and the browsers reach it** (IP or host name). One VM, one port (the default):
+
+```bash
+python3 scripts/sc.py setup --single-vm 10.0.0.11 --port 8080
+```
+
+This also writes `deploy/out/vm-single/.env`, and the laptop's pushes go to `http://10.0.0.11:8080/easm`, `/vuln` and
+`/edr`. For three VMs (later) give the three addresses instead:
 
 ```bash
 python3 scripts/sc.py setup --easm-vm 10.0.0.11 --vuln-vm 10.0.0.12 --edr-vm 10.0.0.13
@@ -165,8 +179,8 @@ python3 scripts/sc.py build            # all three; or: build easm | build vuln 
 ```
 
 They are tagged `tapasvi11qwe/aether-scan`, `tapasvi11qwe/aether-vuln`, `tapasvi11qwe/aether-edr`, each with
-`:latest` and the version in `VERSION`. Behind a TLS-inspecting proxy (for example Zscaler) give the build its root
-CA: `python3 scripts/sc.py build --ca /path/to/root-ca.crt` (used for npm / pip during the build only, never stored
+`:latest` and its own version (`easm/IMAGE_VERSION`, `vuln/IMAGE_VERSION`, `edr/IMAGE_VERSION`). Behind a
+TLS-inspecting proxy (for example Zscaler) give the build its root CA: `python3 scripts/sc.py build --ca /path/to/root-ca.crt` (used for npm / pip during the build only, never stored
 in an image).
 
 Once the images are on Docker Hub, skip this step: the next step pulls whatever is missing.
@@ -226,8 +240,12 @@ Add a module name to act on one: `python3 scripts/sc.py sync check vuln`.
 ### C8. Make the VM bundles
 
 ```bash
-python3 scripts/sc.py bundle all          # or: bundle vm-easm | bundle vm-vuln | bundle vm-edr
+python3 scripts/sc.py bundle single       # one VM: dist/vm-single-<date>/ (add --build to build missing images)
+python3 scripts/sc.py bundle all          # three VMs: or bundle vm-easm | bundle vm-vuln | bundle vm-edr
 ```
+
+The single-VM folder is described in [install-single-vm.md](install-single-vm.md#1-laptop-one-command). For three
+VMs:
 
 Each VM gets a folder `dist/vm-<name>-<YYYYMMDD-HHMM>/` holding `images.tar.gz`, `docker-compose.yml`, `.env`,
 `sc.py`, `bundle.json` (image list + SHA-256 of the images and the compose file) and copies of

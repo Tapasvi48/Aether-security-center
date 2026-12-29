@@ -4,6 +4,19 @@ The three products use the same pattern: the **laptop's console pushes** a snaps
 console**, which runs in **mirror role** and shows it read-only. The VM never calls out; the laptop always starts the
 connection.
 
+On the **single VM** (the default) all three pushes go through the **one gateway port**, each to its module's path:
+
+| Laptop setting (`deploy/laptop/.env`) | Single VM (default) | Three VMs (later) |
+|---|---|---|
+| `EASM_MIRROR_URL` | `http://<vm>:8080/easm` | `http://<easm-vm>:8770` |
+| `VULN_MIRROR_URL` | `http://<vm>:8080/vuln` | `http://<vuln-vm>:8080` |
+| `EDR_MIRROR_URL` | `http://<vm>:8080/edr` | `http://<edr-vm>:8765` |
+
+`sc.py setup --single-vm <vm> [--port N]` (or `sc.py quick --vm <vm>`) writes these; `--scheme https` makes them
+`https://`. The URL must carry the prefix: without it the request reaches the portal, which answers
+`401 Sign in required`. The gateway passes each push on unchanged to the console (request bodies up to 8 GB,
+30-minute requests).
+
 ```
 laptop console                                         VM console (mirror role)
   data changed? ──every 300 s──┐
@@ -21,6 +34,7 @@ laptop console                                         VM console (mirror role)
 | VM role | `EASM_ROLE=mirror` | `VULN_ROLE=mirror` (also forces offline mode) | `EDR_ROLE=mirror` (empty = standalone) |
 | Laptop settings | `EASM_MIRROR_URL`, `EASM_MIRROR_TOKEN` | `VULN_MIRROR_URL`, `VULN_MIRROR_TOKEN` | `EDR_MIRROR_URL`, `EDR_MIRROR_TOKEN` |
 | VM settings | `EASM_MIRROR_TOKEN` | `VULN_MIRROR_TOKEN` | `EDR_MIRROR_TOKEN` |
+| Push URL (single VM) | `http://<vm>:8080/easm` | `http://<vm>:8080/vuln` | `http://<vm>:8080/edr` |
 | Token prefix (`sc.py setup`) | `aem_` | `avm_` | `edm_` |
 | When | after every finished scan, every `EASM_MIRROR_SECONDS` (300) when changed, on demand | every `VULN_MIRROR_SECONDS` (300, minimum 30; `0` = on demand only) when changed, on demand | every `EDR_MIRROR_SECONDS` (300, minimum 30) when changed, on demand |
 | What is sent | SQLite copy of the console database (online backup API), the passive-lookup cache, screenshots / page snapshots the VM lacks | `pg_dump` of the whole database in one snapshot, the settings (credentials blanked), External ASM's SQLite files, uploaded files the VM lacks, a manifest with row counts | SQLite copy of the data database (online backup API) |
@@ -40,14 +54,15 @@ Without the `*_MIRROR_*` settings nothing of this runs: every console works on i
 
 ## Setting it up
 
-`python3 scripts/sc.py setup --easm-vm ... --vuln-vm ... --edr-vm ...` does everything: it makes one token per module,
-puts URL + token into `deploy/laptop/.env` and the same token into each VM's `.env`, and the VM compose files set the
-mirror role. Nothing to type by hand.
+`python3 scripts/sc.py quick --vm <vm>` (or `setup --single-vm <vm>`; for three VMs `setup --easm-vm ... --vuln-vm ...
+--edr-vm ...`) does everything: it makes one token per module, puts URL + token into `deploy/laptop/.env` and the
+same token into the VM's `.env`, and the VM compose files set the mirror role. Nothing to type by hand.
 
-The pushes go over plain HTTP to `http://<vm>:<port>` by default (inside your network / VPN). For HTTPS, put a TLS
-proxy in front of the VM, run `setup --scheme https`, and give the laptop the CA that signed the VM's certificate:
-`EASM_MIRROR_CA=/certs/<file>` (file in `easm/certs/`) or `VULN_MIRROR_CA=/certs/<file>` (file in `vuln/certs/`).
-`*_MIRROR_INSECURE=1` skips the check, for a first test only.
+The pushes go over plain HTTP by default (inside your network / VPN). For HTTPS on the single VM, turn on the
+gateway's HTTPS option and give the laptop the gateway's CA ([install-single-vm.md](install-single-vm.md#https-option)):
+`EASM_MIRROR_CA=/certs/<file>` (file in `easm/certs/`, which the laptop compose also mounts for EDR, so
+`EDR_MIRROR_CA=/certs/<file>`) and `VULN_MIRROR_CA=/certs/<file>` (file in `vuln/certs/`). For three VMs, put a TLS
+proxy in front of each VM and run `setup --scheme https`. `*_MIRROR_INSECURE=1` skips the check, for a first test only.
 
 ## Commands
 
@@ -71,13 +86,20 @@ docker exec aether-vuln python -m app.mirror --push-now --force
 In the consoles: EASM **Administration -> Central console sync -> Push now**; Vuln and EDR have
 `POST /api/mirror/push-now` for admins (`{"force": true}` sends even unchanged data).
 
-On a **VM**, what was received last:
+On the **VM**, what was received last:
 
 ```bash
+# single VM
+docker exec aether-easm python -m easm.mirror --status
+docker exec aether-vuln python -m app.mirror --status
+docker exec aether-edr  python -m app.mirror --status
+curl -s http://127.0.0.1:8080/easm/api/easm/health                          # EASM: role + last_snapshot_at
+
+# three VMs
 docker exec aether-easm python -m easm.mirror --status                       # EASM VM
 docker exec vulnmanagement-offline-backend-1 python -m app.mirror --status   # Vuln VM
 docker exec aether-edr python -m app.mirror --status                         # EDR VM
-curl -s http://127.0.0.1:8770/api/easm/health                               # EASM: role + last_snapshot_at
+curl -s http://127.0.0.1:8770/api/easm/health                               # EASM VM
 ```
 
 ## Status and what "OK" looks like
@@ -102,8 +124,9 @@ curl -s http://127.0.0.1:8770/api/easm/health                               # EA
 
 | What happens | Result |
 |---|---|
-| VM unreachable (VM down, VPN down, firewall) | the laptop keeps working; the push is retried at the next interval; `sync status` shows the last error |
-| Wrong token | `HTTP 401: Invalid mirror token`: laptop and VM `.env` differ. Re-copy the VM's `.env` from `deploy/out/vm-<name>/.env` (`sc.py up --replace-env` in a new bundle folder) |
+| VM unreachable (VM down, VPN down, firewall, the one port not open) | the laptop keeps working; the push is retried at the next interval; `sync status` shows the last error |
+| Wrong token | `HTTP 401: Invalid mirror token`: laptop and VM `.env` differ. Re-copy the VM's `.env` from `deploy/out/vm-single/.env` (three VMs: `deploy/out/vm-<name>/.env`) into the bundle folder and run `sc.py up --replace-env` |
+| Wrong path (single VM) | `HTTP 401` with `Sign in required` (the portal answered, not the console): the `*_MIRROR_URL` lacks `/easm`, `/vuln` or `/edr`; re-run `sc.py setup --single-vm` / `quick` |
 | VM not in mirror role | `HTTP 409 ... not a mirror / not a read-only copy`: the VM's `.env` lacks `*_ROLE=mirror` |
 | Snapshot damaged in transit | refused by the checksum; nothing changes on the VM |
 | Too large | `HTTP 413`: raise `*_MIRROR_MAX_MB` in the VM's `.env` |
@@ -112,6 +135,14 @@ curl -s http://127.0.0.1:8770/api/easm/health                               # EA
 | Laptop behind a proxy | add the VM addresses to the proxy bypass (`NO_PROXY`, or Docker Desktop -> Resources -> Proxies) |
 
 More: [troubleshooting.md](troubleshooting.md).
+
+## What the laptop itself pulls from the internet
+
+The pushes only carry what the laptop consoles already hold. What the laptop consoles fetch from the outside (intel
+feeds, vendor APIs) is listed per module in [external-connections.md](external-connections.md). In vulnerability
+management on the laptop, **Settings -> Prioritization sources -> Feeds & external connections** has an on/off
+switch per feed, its last sync and result, and a **Test** button (admin; one small request, nothing stored):
+[vuln/docs/sync.md](../vuln/docs/sync.md#feed-switches-and-tests). On the VM's read-only copy that page is read-only.
 
 ## Vuln: the file-based path still works
 

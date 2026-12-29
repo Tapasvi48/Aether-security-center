@@ -7,9 +7,18 @@ call at all**. Later refreshes go the same way: laptop first, then a new export 
 can reach the VM over the network, automatically: the laptop pushes its data to the VM every few minutes and the VM
 shows it read-only (**[sync.md](sync.md)**).
 
+> **Aether Security Center (the default deployment)** installs this console differently: on **one VM behind one
+> port** together with EASM, the EDR console and the sign-in portal, from one bundle made on the laptop with
+> `python3 scripts/sc.py quick --vm <vm> --build` and installed with `python3 sc.py load && python3 sc.py up`. The
+> console is then at `http://<vm>:8080/vuln/` (container `aether-vuln`, `VULN_BASE_PATH=/vuln`, read-only copy of the
+> laptop with `OFFLINE_MODE=1`), and the laptop pushes to `VULN_MIRROR_URL=http://<vm>:8080/vuln`. See
+> `docs/install-single-vm.md` at the repository root. This page describes the stand-alone offline VM with
+> `vmctl.py` and this folder's `docker-compose.offline.yml`.
+
 The VM runs **one image**, `aether-vuln` (`vuln/Dockerfile`, published as `tapasvi11qwe/aether-vuln:<tag>`): the
 built UI and the API in one container on port 8080, plus the PostgreSQL 16 client tools and the Security Center
-portal. The database is the stock `postgres:16-alpine`.
+portal. The UI is built for the path prefix `/vuln` (build arg `VULN_BASE_PATH`): `http://<vm>:8080/` redirects to
+`http://<vm>:8080/vuln/`, and paths without the prefix keep working. The database is the stock `postgres:16-alpine`.
 
 ```
 laptop (internet)                                   VM (no network)

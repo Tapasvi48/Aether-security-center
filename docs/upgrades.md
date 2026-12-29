@@ -1,7 +1,7 @@
 # Upgrades, rollback and secret rotation
 
-Data, users and settings survive every upgrade: they live in Docker volumes (and, on the Vuln VM, in
-`~/aether-sc/vm-vuln/data/`), and a VM keeps its installed `.env`.
+Data, users and settings survive every upgrade: they live in Docker volumes (and, on a three-VM Vuln VM, in
+`~/aether-sc/vm-vuln/data/`), and a VM keeps its installed `.env`. The default single VM: [Single VM](#single-vm).
 
 ## Image versions
 
@@ -16,12 +16,15 @@ Publishing to Docker Hub: bump the version file and push to `main`; the workflow
 (Settings -> Secrets and variables -> Actions). They can also be started by hand (Actions -> Run workflow).
 
 **No Docker Hub needed:** `python3 scripts/sc.py build` builds all three on the laptop and tags each with `:latest`
-and the version in the root `VERSION` file. `sc.py bundle` then takes the local images; Docker Hub is never contacted
-for an image that is already on the laptop.
+and its own version (`easm/IMAGE_VERSION`, `vuln/IMAGE_VERSION`, `edr/IMAGE_VERSION`; the root `VERSION` only when a
+module has no version file). `sc.py bundle` then takes the local images; Docker Hub is never contacted for an image
+that is already on the laptop. `postgres:16-alpine` and `caddy:2-alpine` (the single VM's gateway) are stock images:
+pulled once on the laptop, then carried in the bundle.
 
 By default every `.env` uses `:latest`. To pin a version use `sc.py setup ... --tag <tag>` (the same tag for all three
 images, which fits images built with `sc.py build --tag <tag>`), or edit `EASM_IMAGE` / `VULN_IMAGE` / `EDR_IMAGE` in
-`deploy/laptop/.env`, and `EASM_IMAGE`, `VM_TAG` or `EDR_IMAGE` in `deploy/out/vm-*/.env`.
+`deploy/laptop/.env`, and `EASM_IMAGE`, `VULN_IMAGE`, `EDR_IMAGE` in `deploy/out/vm-single/.env` (three VMs:
+`EASM_IMAGE`, `VM_TAG` or `EDR_IMAGE` in `deploy/out/vm-*/.env`).
 
 ## Upgrade the laptop
 
@@ -43,6 +46,95 @@ python3 scripts/sc.py up laptop
 
 Re-run `python3 scripts/sc.py setup ...` (same arguments) after a `git pull` if the release notes say new settings were
 added; it keeps your secrets.
+
+## Single VM
+
+The default deployment ([install-single-vm.md](install-single-vm.md)). Everything is in `~/aether-sc/vm-single/` on
+the VM (compose project `aether-sc`); run the `docker compose` commands below in that folder (the `.env` there is read
+automatically; prefix `sudo` if your user is not in the `docker` group).
+
+### Upgrade (single VM)
+
+Laptop:
+
+```bash
+cd ~/aether-security-center
+git pull
+python3 scripts/sc.py build             # new images (bundle --build / quick --build also rebuild every time)
+python3 scripts/sc.py up laptop         # recreates the consoles whose image changed
+python3 scripts/sc.py bundle single     # dist/vm-single-<date>/ with the existing deploy/out/vm-single/.env
+```
+
+VM, in the new bundle folder: `python3 sc.py load && python3 sc.py up`. `up` keeps `~/aether-sc/vm-single/.env`
+(only the image names come from the bundle), and copies the new `docker-compose.yml` and `Caddyfile`. Volumes, users
+and the portal database stay. Upgrade the VM before or together with the laptop (a newer Vuln database schema on the
+laptop is refused by an older VM until it is upgraded).
+
+`quick` also works for an upgrade, but it **rewrites** `deploy/laptop/.env` and `deploy/out/vm-single/.env` (the
+secrets are reused): re-add anything you added there by hand, such as the HTTPS lines or `*_MIRROR_CA`.
+
+Rollback: in the previous bundle folder on the VM, `python3 sc.py load && python3 sc.py up` (the Vuln caveat in
+[Roll back a version](#roll-back-a-version) applies).
+
+### Backup before an upgrade (single VM)
+
+```bash
+cd ~/aether-sc/vm-single
+# portal users, EASM copy, EDR copy, Vuln files, the gateway's CA (HTTPS)
+for v in aether-portal-data easm-mirror-data aether-edr-vm-data aether-gateway-data aether-vuln-vm-data; do
+  docker run --rm --user 0:0 -v "$v":/data -v "$PWD":/backup --entrypoint sh \
+    tapasvi11qwe/aether-scan:latest -c "tar czf /backup/$v.tgz -C /data ."
+done
+# Vuln database (custom format)
+docker exec aether-vuln-db pg_dump -U vuln -Fc vuln_platform > vuln_platform.dump
+```
+
+(Use the `EASM_IMAGE` tag from `.env` if it is not `latest`: it is only used as a small shell with `tar`.)
+
+### Roll back a push (single VM)
+
+First stop the laptop from pushing again (`python3 scripts/sc.py down laptop`, or fix the data there), then on the VM:
+
+```bash
+cd ~/aether-sc/vm-single
+
+# EASM (previous copies: /data/mirror-backups/previous.db newest, previous-2.db)
+docker compose stop aether-easm
+docker run --rm --user 0:0 -v easm-mirror-data:/data --entrypoint sh tapasvi11qwe/aether-scan:latest -c \
+  'cd /data && mkdir -p mirror-backups/bad && mv easm.db* mirror-backups/bad/ && cp mirror-backups/previous.db easm.db'
+docker compose start aether-easm
+
+# EDR (previous-1.db newest .. previous-3.db)
+docker compose stop aether-edr
+docker run --rm --user 0:0 -v aether-edr-vm-data:/data --entrypoint sh tapasvi11qwe/aether-edr:latest -c \
+  'cd /data && mkdir -p mirror-backups/bad && mv edr_assets.db* mirror-backups/bad/ && cp mirror-backups/previous-1.db edr_assets.db && chown 10001:10001 edr_assets.db'
+docker compose start aether-edr
+
+# Vuln (previous databases vuln_platform__prev_<time>, newest 2 kept)
+docker compose exec vuln-db psql -U vuln -d postgres -c '\l vuln_platform*'      # find the name
+docker compose stop aether-vuln
+docker compose exec vuln-db psql -U vuln -d postgres \
+  -c 'ALTER DATABASE vuln_platform RENAME TO vuln_platform__bad' \
+  -c 'ALTER DATABASE "vuln_platform__prev_<time>" RENAME TO vuln_platform'
+docker compose start aether-vuln
+```
+
+### Rotate secrets (single VM)
+
+```bash
+python3 scripts/sc.py setup --rotate --single-vm 10.0.0.11 --port 8080
+python3 scripts/sc.py up laptop
+```
+
+Copy `deploy/out/vm-single/.env` over the `.env` in the VM's current bundle folder and run there
+`python3 sc.py up --replace-env`; then on the laptop `python3 scripts/sc.py sync check`. The effects are those in the
+table under [Rotate secrets](#rotate-secrets), with one exception for the database password: before
+`--replace-env`, either keep the old `POSTGRES_PASSWORD` in the new `.env`, or change it in the database first:
+`docker exec aether-vuln-db psql -U vuln -d postgres -c "ALTER USER vuln PASSWORD '<new value>'"`.
+
+---
+
+The sections below are written for the **three-VM** layout; the single-VM equivalents are above.
 
 ## Upgrade the VMs
 

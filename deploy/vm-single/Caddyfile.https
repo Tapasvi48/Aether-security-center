@@ -1,0 +1,72 @@
+# Aether Security Center gateway: the ONE port the VPN opens. Every module sits behind it on its own path.
+#   /easm/*  EASM console        /vuln/*  vulnerability management        /edr/*  EDR asset console
+#   everything else: the sign-in portal (the landing page with a tile per module)
+# Paths go through unchanged: each console serves under its own prefix (EASM_BASE_PATH, VULN_BASE_PATH, EDR_BASE_PATH).
+# HTTPS variant (SC_CADDYFILE=Caddyfile.https; SC_SITE=https://<vm address>:<port>). Otherwise like Caddyfile:
+# plain HTTP on SC_SITE (default ":8080"). For HTTPS, .env selects Caddyfile.https instead (SC_CADDYFILE), which adds a
+# certificate from Caddy's own CA (no internet needed; browsers warn until that CA is trusted): docs/install-single-vm.md
+{
+	admin off
+	# clients that reach the VM by IP send no TLS server name: answer with the certificate for the VM's address
+	default_sni {$SC_TLS_HOST}
+	auto_https disable_redirects
+	servers {
+		timeouts {
+			read_body 30m
+			read_header 30s
+			write 30m
+			idle 5m
+		}
+	}
+}
+
+{$SC_SITE::8443} {
+	tls internal
+	encode gzip
+	request_body {
+		max_size 8GB
+	}
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+	}
+
+	@easm path /easm /easm/*
+	handle @easm {
+		reverse_proxy aether-easm:8770 {
+			flush_interval -1
+			transport http {
+				read_timeout 30m
+				write_timeout 30m
+			}
+		}
+	}
+	@vuln path /vuln /vuln/*
+	handle @vuln {
+		reverse_proxy aether-vuln:8080 {
+			flush_interval -1
+			transport http {
+				read_timeout 30m
+				write_timeout 30m
+			}
+		}
+	}
+	@edr path /edr /edr/*
+	handle @edr {
+		reverse_proxy aether-edr:8765 {
+			flush_interval -1
+			transport http {
+				read_timeout 30m
+				write_timeout 30m
+			}
+		}
+	}
+	handle {
+		reverse_proxy aether-portal:8700
+	}
+	log {
+		output stdout
+		format console
+	}
+}

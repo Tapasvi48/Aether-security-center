@@ -1,11 +1,12 @@
 # Sign-in and access control (RBAC)
 
-People sign in **once**, on the Security Center portal (`http://<easm-vm>:8700`), and see one tile for each module they
-may open. A portal admin decides, per user and per module, whether the module is **on or off** and **which role** the
+People sign in **once**, on the Security Center portal, and see one tile for each module they may open. On the single
+VM (the default) the portal is the root of the one port: `http://<vm>:8080/`, with the consoles at `/easm/`, `/vuln/`
+and `/edr/` on the same address. (Three VMs, later: `http://<easm-vm>:8700`.) A portal admin decides, per user and per module, whether the module is **on or off** and **which role** the
 user has there.
 
 ```
-portal :8700 ──(user picks a tile)──> 302 to the module's console with a one-time ticket ──> console session
+portal  /  ──(user picks a tile)──> 302 to /<module>/... with a one-time ticket ──> console session
             ──(admin takes access away)──> revoke ticket posted to the console ──> that user's sessions end at once
 ```
 
@@ -22,11 +23,11 @@ The last active portal admin can never be demoted, disabled or deleted. Nobody c
 
 ### Module roles
 
-| Module | Portal id | Roles an admin can pick | Console |
-|---|---|---|---|
-| Aether EASM | `easm` | `none`, `viewer`, `admin` | `http://<easm-vm>:8770` |
-| Vulnerability management | `vuln` | `none`, `viewer`, `analyst`, `admin`, `oem`, `msp` | `http://<vuln-vm>:8080` |
-| EDR asset console | `edr` | `none`, `viewer`, `admin` | `http://<edr-vm>:8765` |
+| Module | Portal id | Roles an admin can pick | Console (single VM) | Console (three VMs) |
+|---|---|---|---|---|
+| Aether EASM | `easm` | `none`, `viewer`, `admin` | `http://<vm>:8080/easm/` | `http://<easm-vm>:8770` |
+| Vulnerability management | `vuln` | `none`, `viewer`, `analyst`, `admin`, `oem`, `msp` | `http://<vm>:8080/vuln/` | `http://<vuln-vm>:8080` |
+| EDR asset console | `edr` | `none`, `viewer`, `admin` | `http://<vm>:8080/edr/` | `http://<edr-vm>:8765` |
 
 `none` = the module is **off** for that user: no tile, and `/api/portal/go/<module>` answers 403. Switching a module on
 without picking a role gives the first role after `none` (`viewer`). `oem` and `msp` need an **organization** (the
@@ -52,9 +53,9 @@ in full.
 
 ## First sign-in
 
-1. Open `http://<easm-vm>:8700`.
-2. User `admin`, password `PORTAL_ADMIN_PASSWORD` (printed by `python3 scripts/sc.py setup` on the laptop; also in
-   `deploy/secrets.env`). With an empty `PORTAL_ADMIN_PASSWORD`, the portal makes a one-time password and prints it
+1. Open `http://<vm>:8080/` (three VMs: `http://<easm-vm>:8700`).
+2. User `admin`, password `PORTAL_ADMIN_PASSWORD` (printed by `python3 scripts/sc.py quick` / `setup` on the laptop;
+   also in `deploy/secrets.env`, and on the VM in `~/aether-sc/vm-single/.env`). With an empty `PORTAL_ADMIN_PASSWORD`, the portal makes a one-time password and prints it
    once in `docker logs aether-portal`; you must change it at first sign-in.
 3. The first admin is `admin` in all three modules.
 
@@ -74,7 +75,7 @@ Portal -> **Users** -> **Add user**:
 | Portal role | `user` or `admin` |
 | Modules | for each module: the on/off switch and the role (and organization for `oem` / `msp`) |
 
-Give the user the portal address and the one-time password. At first sign-in they choose their own password; until
+Give the user the portal address (`http://<vm>:8080/`) and the one-time password. At first sign-in they choose their own password; until
 then they can only change it or sign out.
 
 ## Change access
@@ -87,8 +88,10 @@ then they can only change it or sign out.
 | Delete the user | the same, then the user is removed from the portal |
 | Reset password | a new one-time password (shown once); the user's portal sessions end; must change at next sign-in |
 
-The revoke is a server-to-server POST from the portal to the console's address (`PORTAL_<MOD>_INTERNAL_URL`, which
-`sc.py setup` sets to the same VM address browsers use). It is best effort with a 3-second deadline and recorded in
+The revoke is a server-to-server POST from the portal to the console's address (`PORTAL_<MOD>_INTERNAL_URL`). On the
+single VM the compose file sets it to the console's container on the internal network (`http://aether-easm:8770/easm`,
+`http://aether-vuln:8080/vuln`, `http://aether-edr:8765/edr`); for three VMs `sc.py setup` sets it to the same VM
+address browsers use. It is best effort with a 3-second deadline and recorded in
 the audit log. If a console could not be reached, the change still applies at the user's next sign-in through the
 portal, and the console's own session ends at its idle / absolute limit.
 
@@ -115,17 +118,40 @@ sign-in is in the portal's audit log (**Audit** page; kept `PORTAL_AUDIT_KEEP_DA
   console's `PORTAL_SECRET` equals its own module's secret. A secret shorter than 32 characters switches that module
   off ("not set up" on the tile).
 - `sc.py setup` makes all three and writes them into the right `.env` files. Never reuse one secret for two modules.
-- `PORTAL_URL` on each console = the portal's browser address (`http://<easm-vm>:8700`); `PORTAL_ONLY=1` makes the
-  console's sign-in page send people to the portal.
+- `PORTAL_URL` on each console = the portal's browser address: `/` on the single VM (same origin), or
+  `http://<easm-vm>:8700` for three VMs. `PORTAL_ONLY=1` makes the console's sign-in page send people to the portal.
+  A signed-out browser goes to `/?app=<module>` and lands in that module after sign-in.
+- Single VM: the portal runs with `PORTAL_GATEWAY=1` (tiles and `/api/portal/go/<module>` use `/easm`, `/vuln`, `/edr`
+  on its own address; `PORTAL_<MOD>_URL` stays empty) and `PORTAL_TRUST_PROXY=1` (the Origin check and the cookie
+  Secure flag follow the gateway's `X-Forwarded-Host` / `X-Forwarded-Proto`).
 
 ## Break-glass (when the portal is down or you are locked out)
+
+Single VM (the default; everything in `~/aether-sc/vm-single/.env`):
+
+| What | How |
+|---|---|
+| EASM | `http://<vm>:8080/easm/?local=1`, user `admin`, password `EASM_ADMIN_PASSWORD` (for a new volume; an existing `easm-mirror-data` volume keeps the earlier admin password) |
+| EDR | `http://<vm>:8080/edr/?local=1`, Basic sign-in with `EDR_ADMIN_USER` / `EDR_ADMIN_PASSWORD` (always admin) |
+| Vulnerability management | `http://<vm>:8080/vuln/?local=1` shows the password form for a **local** Vuln account (see below) |
+| Portal itself | `docker exec aether-portal python -m portal --reset-admin admin` prints a new one-time password for `admin` (creates the user if missing, enables it, makes it a portal admin, ends its sessions) |
+
+A local Vuln account: create one in advance on the Vuln **Users** page while signed in as an admin through the portal
+(users and roles stay writable on the read-only copy). On a VM with no Vuln account at all, the first one can only be
+made from inside the container (nobody who merely reaches the port can claim it):
+
+```bash
+docker exec -it aether-vuln python -c "import json,urllib.request as u; print(u.build_opener(u.ProxyHandler({})).open(u.Request('http://127.0.0.1:8080/api/auth/setup', data=json.dumps({'name':'Break-glass admin','email':'admin@vm.local','password':'CHOOSE-A-LONG-PASSWORD'}).encode(), headers={'Content-Type':'application/json'})).read().decode())"
+```
+
+Three VMs:
 
 | Where | How |
 |---|---|
 | EASM VM console | `http://<easm-vm>:8770/?local=1`, user `admin`, password `EASM_ADMIN_PASSWORD` from the EASM VM's `.env` (for a new volume; an existing volume keeps the earlier admin password) |
 | EDR VM console | `http://<edr-vm>:8765/?local=1`, Basic sign-in with `EDR_ADMIN_USER` / `EDR_ADMIN_PASSWORD` from the EDR VM's `.env` (always admin) |
-| Vuln VM console | `http://<vuln-vm>:8080/?local=1` shows the password form: a **local** Vuln account with a password (create one in advance on the Users page while signed in as an admin through the portal; on a VM with no account at all, make the first one from inside the container: [install-vm.md](install-vm.md)) |
-| Portal itself | on the EASM VM: `docker exec aether-portal python -m portal --reset-admin admin` prints a new one-time password for `admin` (creates the user if missing, enables it, makes it a portal admin, ends its sessions) |
+| Vuln VM console | `http://<vuln-vm>:8080/?local=1`, a local Vuln account as above (container `vulnmanagement-offline-backend-1`; [install-vm.md](install-vm.md)) |
+| Portal itself | on the EASM VM: `docker exec aether-portal python -m portal --reset-admin admin` |
 
 Keep the VM `.env` files (or `deploy/secrets.env` on the laptop) somewhere safe: they hold the break-glass passwords.
 
@@ -143,6 +169,8 @@ visit). To try the portal on the laptop too:
    (the portal runs from the EASM image on port 8700).
 
 ## Hosting the portal on another VM (advanced, manual)
+
+This applies to the **three-VM** layout only. On the single VM the portal and every console are on the same machine.
 
 The portal ships in all three images, but `sc.py setup` and the compose files run it on the **EASM VM** only
 (`--portal-on` accepts `easm`). To move it to the Vuln VM, which has a ready `portal` service in its compose file:
