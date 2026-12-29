@@ -21,6 +21,7 @@ services:
       - ./backend:/app
       - ./data/uploads:/data/uploads
       - ./data/easm:/data/easm  # External ASM's own database, screenshots and scan evidence
+      - ./data/mirror:/data/mirror  # laptop -> VM sync state (docs/sync.md)
       - ./certs:/certs:ro  # extra root CAs, e.g. Zscaler (see certs/README.md)
     environment:
       DATABASE_URL: postgresql+psycopg://vuln:vuln@db:5432/vuln_platform
@@ -53,6 +54,14 @@ services:
       PORTAL_ONLY: ${PORTAL_ONLY:-}
       # Laptop: the UI (Vite) is on 5173 and the API on 8000, so after a portal sign-in the browser goes to the UI here.
       PORTAL_APP_URL: ${PORTAL_APP_URL:-http://localhost:5173}
+      # Laptop -> VM sync (docs/sync.md): push this console's data to the VM's read-only copy. Both empty = off.
+      VULN_MIRROR_URL: ${VULN_MIRROR_URL:-}
+      VULN_MIRROR_TOKEN: ${VULN_MIRROR_TOKEN:-}
+      VULN_MIRROR_SECONDS: ${VULN_MIRROR_SECONDS:-300}
+      VULN_MIRROR_CA: ${VULN_MIRROR_CA:-}
+      VULN_MIRROR_INSECURE: ${VULN_MIRROR_INSECURE:-}
+      VULN_MIRROR_DIR: /data/mirror
+      VULN_MIRROR_NAME: ${VULN_MIRROR_NAME:-laptop}   # how the VM's banner names this console
     ports:
       - "8000:8000"
     extra_hosts:

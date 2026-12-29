@@ -22,6 +22,7 @@ import { PrioritizeIndicator } from "../live/PrioritizeIndicator";
 import { JobsIndicator } from "../live/JobsUI";
 import { TopLoadingBar } from "./LoadingBar";
 import { OfflinePill, OfflineRouteNotice } from "../live/offline";
+import { MirrorBanner } from "../live/mirror";
 
 import { RAIL, type RailItem } from "./rail";
 export { RAIL };
@@ -226,7 +227,7 @@ export function Shell({ areas, children }: { areas: Area[]; children: ReactNode 
           <button className="btn sm pill ask-ai" onClick={() => setAi(true)} data-tour="ask-ai"><Icon name="sparkle" size={14} /> Ask AI</button>
         </header>
         <TopbarProvider value={topbar}>
-          <div className="content" ref={contentRef}><LiveRouteBanner /><OfflineRouteNotice />{children}</div>
+          <div className="content" ref={contentRef}><MirrorBanner /><LiveRouteBanner /><OfflineRouteNotice />{children}</div>
         </TopbarProvider>
       </div>
       <CommandPalette open={palette} onClose={() => setPalette(false)} />

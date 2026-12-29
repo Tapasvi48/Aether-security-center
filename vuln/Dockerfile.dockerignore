@@ -1,0 +1,16 @@
+# Build context = the repository root; vuln/Dockerfile needs only these folders.
+*
+!vuln/backend
+!vuln/frontend
+!vuln/docker
+!portal
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/node_modules
+**/dist
+**/.env
+vuln/backend/graphify-out
+vuln/backend/data
+vuln/frontend/tsconfig.tsbuildinfo
+portal/data

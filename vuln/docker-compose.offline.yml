@@ -1,18 +1,22 @@
-# Air-gapped / offline VM: the console with no outbound connection at all (docs/offline-vm.md).
+# Air-gapped / offline VM: Vulnerability Management with no outbound connection at all (docs/offline-vm.md).
 #
-#   docker compose -f docker-compose.offline.yml up -d      # console on http://<vm>:8080
+#   docker compose -f docker-compose.offline.yml up -d      # console (UI + API) on http://<vm>:8080
 #
 # Nothing here builds or pulls: the images come from the bundle made on the laptop
 # (python3 scripts/offline/vmctl.py bundle) and are loaded with `vmctl.py load-images`.
-# On the laptop they are built with docker-compose.offline.build.yml (vmctl.py bundle does that).
+# On the laptop the console image is built with docker-compose.offline.build.yml (vmctl.py bundle does that):
+# ONE image, aether-vuln (vuln/Dockerfile), serves the built UI and the API on port 8080; no nginx.
 #
 # Two layers keep it offline:
 #  1. OFFLINE_MODE=1: the backend refuses every outbound socket, DNS lookup and HTTP call except to
 #     loopback and the database, pauses every sync / feed refresh / External ASM scan, and the UI shows
 #     those features as switched off (backend/app/net_guard.py, backend/app/offline.py).
-#  2. The database and the backend sit on an `internal` Docker network, which has no route out of the
-#     host at all. Only the web front end (nginx: the built UI + a proxy for /api) is also on a normal
-#     network, to publish port 8080; nginx itself makes no outbound calls.
+#  2. The database sits only on an `internal` Docker network, which has no route out of the host at all. The
+#     console is on it too, plus a normal network to publish port 8080 (an air-gapped VM has no route out anyway).
+#
+# Laptop -> VM sync over the network (docs/sync.md): set VULN_ROLE=mirror and VULN_MIRROR_TOKEN in .env next to
+# this file. The VM then shows the laptop's data read-only and keeps its own users; without them it is an ordinary
+# offline console (filled once with `vmctl.py import`).
 
 # One project name whatever folder this file is in: a later bundle (a new dated folder) then works on
 # the same containers and database volume instead of starting a second, empty stack beside the first.
@@ -39,57 +43,89 @@ services:
       retries: 20
     restart: unless-stopped
 
+  # One-shot: the console runs as uid 10001; this makes the data folders (bind-mounted from ./data) its own.
+  data-perms:
+    <<: *images
+    image: ${VULN_IMAGE:-aether-vuln}:${VM_TAG:-offline}
+    user: "0:0"
+    entrypoint: ["sh", "-c"]
+    command: ["mkdir -p /data/uploads /data/easm /data/mirror /data/portal && find /data \\( ! -user 10001 -o ! -group 10001 \\) -exec chown -h 10001:10001 {} +"]
+    volumes:
+      - ./data:/data
+    network_mode: none
+    restart: "no"
+
+  # The service keeps the name `backend` (vmctl.py stops / starts it by that name).
   backend:
     <<: *images
-    image: vulnmanagement-backend:${VM_TAG:-offline}
+    image: ${VULN_IMAGE:-aether-vuln}:${VM_TAG:-offline}
     environment:
       DATABASE_URL: postgresql+psycopg://vuln:${POSTGRES_PASSWORD:-vuln}@db:5432/vuln_platform
       UPLOAD_DIR: /data/uploads
       EASM_DB_PATH: /data/easm/easm.db
+      VULN_MIRROR_DIR: /data/mirror
       EASM_SCAN_MODE: local
       # The switch: no outbound connection from the backend (see docs/offline-vm.md).
       OFFLINE_MODE: "1"
       PUBLIC_INTEL_OFFLINE: "1"
       # Extra hosts the backend may still reach while offline (comma separated), e.g. an Ollama on this VM.
       OFFLINE_ALLOW_HOSTS: ${OFFLINE_ALLOW_HOSTS:-}
-      # Sign-in through the Aether Portal: PORTAL_SECRET = the portal's PORTAL_VULN_SECRET (32+ chars,
+      # Sign-in through the Security Center portal: PORTAL_SECRET = the portal's PORTAL_VULN_SECRET (32+ chars,
       # empty = off); PORTAL_URL = its browser URL (empty = this host, port 8700); PORTAL_ONLY=1 sends
       # the login page to the portal (?local=1 keeps the password form as a way in).
       PORTAL_SECRET: ${PORTAL_SECRET:-}
       PORTAL_URL: ${PORTAL_URL:-}
       PORTAL_ONLY: ${PORTAL_ONLY:-}
+      # Laptop -> VM sync (docs/sync.md). VULN_ROLE=mirror: a read-only copy of the laptop console, filled by its
+      # pushes; VULN_MIRROR_TOKEN = the token it accepts (or `python -m app.mirror --new-token` in the container).
+      VULN_ROLE: ${VULN_ROLE:-}
+      VULN_MIRROR_TOKEN: ${VULN_MIRROR_TOKEN:-}
+      VULN_MIRROR_MAX_MB: ${VULN_MIRROR_MAX_MB:-4096}
+      VULN_MIRROR_KEEP: ${VULN_MIRROR_KEEP:-2}
+      # X-Forwarded-* is trusted only from these addresses (a TLS proxy in front of the console, if any).
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
       # No proxy: an air-gapped VM has none, and offline mode ignores one anyway.
       HTTP_PROXY: ""
       HTTPS_PROXY: ""
       ALL_PROXY: ""
       NO_PROXY: "*"
     volumes:
-      - ./data/uploads:/data/uploads
-      - ./data/easm:/data/easm
-    networks: [core]
+      - ./data:/data
+    networks: [core, edge]
+    ports:
+      - "${CONSOLE_PORT:-8080}:8080"
     depends_on:
       db:
         condition: service_healthy
-    # No --reload (no file watcher, no source mount); the asyncio loop keeps every socket in Python,
-    # where the offline guard sees it.
-    command: >
-      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --loop asyncio --proxy-headers --forwarded-allow-ips='*'"
-    healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5).status == 200 else 1)\""]
-      interval: 15s
-      timeout: 10s
-      retries: 20
-      start_period: 60s
+      data-perms:
+        condition: service_completed_successfully
+    # The image's entry point runs `alembic upgrade head`, then uvicorn on 8080 (no --reload, asyncio loop).
     restart: unless-stopped
 
-  frontend:
+  # Optional: the Security Center sign-in portal from this same image (by default it runs on the EASM VM).
+  #   docker compose -f docker-compose.offline.yml --profile portal up -d     -> http://<vm>:8700
+  # Its settings (PORTAL_VULN_SECRET, PORTAL_VULN_URL, ...) go in portal.env next to this file.
+  portal:
     <<: *images
-    image: vulnmanagement-frontend:${VM_TAG:-offline}
+    image: ${VULN_IMAGE:-aether-vuln}:${VM_TAG:-offline}
+    profiles: ["portal"]
+    command: ["portal"]
+    env_file:
+      - path: ./portal.env
+        required: false
+    environment:
+      PORTAL_DB_PATH: /data/portal/portal.db
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      NO_PROXY: "*"
+    volumes:
+      - ./data:/data
     networks: [core, edge]
     ports:
-      - "${CONSOLE_PORT:-8080}:80"
+      - "${PORTAL_PORT:-8700}:8700"
     depends_on:
-      - backend
+      data-perms:
+        condition: service_completed_successfully
     restart: unless-stopped
 
 networks:

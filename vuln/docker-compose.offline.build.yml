@@ -1,15 +1,15 @@
-# Laptop only: builds the two images docker-compose.offline.yml runs (docs/offline-vm.md).
+# Laptop only: builds the console image docker-compose.offline.yml runs (docs/offline-vm.md).
 #
-#   docker compose -f docker-compose.offline.yml -f docker-compose.offline.build.yml build
+#   docker compose -f docker-compose.offline.yml -f docker-compose.offline.build.yml build backend
 #
+# The image is vuln/Dockerfile with the REPOSITORY ROOT as its build context (it also carries portal/).
 # python3 scripts/offline/vmctl.py bundle runs this, pulls postgres and saves everything to one tar.
+# Equivalent plain command, from the repository root:
+#   docker build -f vuln/Dockerfile -t aether-vuln:offline .
+# Published name: tapasvi11qwe/aether-vuln:<tag> (VULN_IMAGE=tapasvi11qwe/aether-vuln in .env to run that one).
 services:
   backend:
     pull_policy: build
     build:
-      context: ./backend
-  frontend:
-    pull_policy: build
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile.prod
+      context: ..
+      dockerfile: vuln/Dockerfile

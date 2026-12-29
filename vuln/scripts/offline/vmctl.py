@@ -60,6 +60,8 @@ INTEL_TABLES = [
 ]
 
 IMAGES_BASE = ["postgres:16-alpine"]
+# The console: ONE image (vuln/Dockerfile) serving the UI and the API on 8080. Published as tapasvi11qwe/aether-vuln.
+CONSOLE_IMAGE = "aether-vuln"
 EASM_SCANNER_IMAGE = "vuln-easm-scanner:latest"
 
 
@@ -396,7 +398,7 @@ def cmd_import(args) -> None:
                 die(f"database {db.db_name} already has {tables} tables. Re-run with --replace to drop it and "
                     "restore the archive (everything in it now is lost).")
         if db.mode == "compose":
-            run(db.compose("stop", "backend", "frontend"), check=False)
+            run(db.compose("stop", "backend"), check=False)
         log(f"recreating database {db.db_name}")
         db.sql(f'drop database if exists "{db.db_name}" with (force)', dbname="postgres")
         db.sql(f'create database "{db.db_name}" owner "{db.db_user}"', dbname="postgres")
@@ -504,7 +506,7 @@ def cmd_verify(args) -> None:
 # ------------------------------------------------------------------ images
 def images_for(args) -> list[str]:
     tag = args.tag
-    imgs = IMAGES_BASE + [f"vulnmanagement-backend:{tag}", f"vulnmanagement-frontend:{tag}"]
+    imgs = IMAGES_BASE + [f"{args.image}:{tag}"]
     if args.with_easm_scanner:
         imgs.append(EASM_SCANNER_IMAGE)
     return imgs
@@ -512,10 +514,11 @@ def images_for(args) -> list[str]:
 
 def cmd_save_images(args) -> Path:
     project = Path(args.project_dir).resolve()
-    env = dict(os.environ, VM_TAG=args.tag)
+    env = dict(os.environ, VM_TAG=args.tag, VULN_IMAGE=args.image)
     if not args.no_build:
+        # vuln/Dockerfile, built with the repository root as its context (it also carries portal/).
         run(["docker", "compose", "--project-directory", str(project), "-f", str(project / "docker-compose.offline.yml"),
-             "-f", str(project / "docker-compose.offline.build.yml"), "build"], env=env)
+             "-f", str(project / "docker-compose.offline.build.yml"), "build", "backend"], env=env)
         for img in IMAGES_BASE:
             run(["docker", "pull", img])
         if args.with_easm_scanner:
@@ -563,7 +566,11 @@ def cmd_bundle(args) -> None:
     if guide.is_file():
         shutil.copy2(guide, out / "offline-vm.md")
     write_lf(out / ".env", (
-        f"VM_TAG={args.tag}\nCONSOLE_PORT=8080\nOFFLINE_ALLOW_HOSTS=\n"
+        f"VULN_IMAGE={args.image}\nVM_TAG={args.tag}\nCONSOLE_PORT=8080\nOFFLINE_ALLOW_HOSTS=\n"
+        "# Laptop -> VM sync over the network (docs/sync.md): this VM as the laptop's read-only copy.\n"
+        "# VULN_MIRROR_TOKEN = the token the laptop sends (make one: openssl rand -hex 32, or leave it empty and run\n"
+        "# docker compose exec backend python -m app.mirror --new-token). Users stay this VM's own.\n"
+        "# VULN_ROLE=mirror\n# VULN_MIRROR_TOKEN=\n"
         "# Sign-in through the Aether Portal (docs/offline-vm.md). PORTAL_SECRET = the portal's\n"
         "# PORTAL_VULN_SECRET (32+ characters; empty = off). PORTAL_URL = the portal's address in the\n"
         "# browser (empty = this VM, port 8700). PORTAL_ONLY=1 sends the login page to the portal\n"
@@ -622,6 +629,8 @@ def main(argv=None) -> None:
         if project:
             sp.add_argument("--project-dir", default=str(REPO))
         sp.add_argument("--tag", default="offline")
+        sp.add_argument("--image", default=CONSOLE_IMAGE,
+                        help=f"console image name (default {CONSOLE_IMAGE}; tapasvi11qwe/aether-vuln for the published one)")
         sp.add_argument("--with-easm-scanner", action="store_true",
                         help=f"also save {EASM_SCANNER_IMAGE} (External ASM scanner; scans stay off in offline mode)")
         sp.add_argument("--no-build", action="store_true", help="save the images already built")

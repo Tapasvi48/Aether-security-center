@@ -303,6 +303,13 @@ async def lifespan(application: FastAPI):
         _backfill_scan_history(db)
         _clear_ai_state(db)
     background = os.environ.get("DISABLE_BACKGROUND_JOBS", "").lower() not in ("1", "true", "yes")
+    # Laptop -> VM sync (app/mirror.py): the VM's read-only copy runs no scheduler at all.
+    from app import mirror as _mirror
+
+    if _mirror.is_mirror():
+        background = False
+        logger.info("Read-only mirror of the laptop console (VULN_ROLE=mirror): mirror token %s",
+                    _mirror.token_source() or "NOT set (VULN_MIRROR_TOKEN or python -m app.mirror --new-token)")
     # External ASM (app/easm): its SQLite schema, and its scan / connector schedulers when background work is on
     from app.easm import embedded as _easm
 
@@ -310,14 +317,20 @@ async def lifespan(application: FastAPI):
     if background:  # tests turn these off: they would run against the real DB and network
         threading.Thread(target=_startup_scoring, name="startup-scoring", daemon=True).start()
         start_scheduler()
+        _mirror.start()     # laptop: pushes to the VM when VULN_MIRROR_URL / VULN_MIRROR_TOKEN are set
     try:
         yield
     finally:
         if background:
             stop_scheduler()
+            _mirror.stop()
 
 
 from app import net_guard  # noqa: E402
+
+# The VM's read-only copy of the laptop (VULN_ROLE=mirror) makes no outbound call: offline mode, as OFFLINE_MODE=1.
+if os.environ.get("VULN_ROLE", "").strip().lower() == "mirror":
+    os.environ["OFFLINE_MODE"] = "1"
 
 net_guard.install_trust()
 net_guard.install()
@@ -481,6 +494,18 @@ async def offline_actions(request: Request, call_next):
 
 
 @app.middleware("http")
+async def mirror_read_only(request: Request, call_next):
+    """VULN_ROLE=mirror (app/mirror.py): every request that would change the laptop's data answers 403
+    {"detail": "mirror_read_only"}. Sign-in, users and roles, password changes and the mirror endpoints stay open.
+    Inner to the sign-in check, so a signed-out caller still gets 401 first."""
+    from app import mirror
+
+    if mirror.refuses(request.method, request.url.path):
+        return mirror.refusal_response()
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def require_sign_in(request: Request, call_next):
     """Once the first user exists every /api call needs a session token. OEM / MSP accounts
     reach only their portal; viewers only read; user and AD management is admin-only."""
@@ -489,6 +514,10 @@ async def require_sign_in(request: Request, call_next):
     path = request.url.path
     if (request.method == "OPTIONS" or not path.startswith("/api/") or path == "/api/health"
             or path.startswith("/api/auth/") and not path.startswith("/api/auth/ldap")):
+        return await call_next(request)
+    from app import mirror as _mirror
+
+    if _mirror.is_agent_path(request.method, path):   # laptop -> VM sync: its own bearer token (app/mirror.py)
         return await call_next(request)
     easm = path.startswith("/api/easm/")
     if easm:
@@ -530,6 +559,17 @@ async def require_sign_in(request: Request, call_next):
         return await call_next(request)
     finally:
         auth.current_user.reset(reset)
+
+
+@app.middleware("http")
+async def mirror_switching(request: Request, call_next):
+    """The VM's copy is switching databases (a fraction of a second): API calls wait for the next try."""
+    from app import mirror
+
+    if mirror.switching() and request.url.path.startswith("/api/") and request.url.path != "/api/health":
+        return JSONResponse({"detail": "The VM is applying the laptop's latest data; try again in a few seconds.",
+                             "error": "mirror_applying"}, status_code=503, headers={"Retry-After": "3"})
+    return await call_next(request)
 
 
 from app.db import lob_scope as _lob_scope  # noqa: E402,F401 - registers the per-user LOB scope criteria
@@ -602,6 +642,9 @@ app.include_router(_import_routes.router)
 from app.api.routes import advisories as _advisory_routes, cases as _case_routes  # noqa: E402
 app.include_router(_advisory_routes.router)
 app.include_router(_case_routes.router)
+# Laptop -> VM sync (docs/sync.md): /api/mirror/hello|plan|snapshot (bearer token), status, push-now, token.
+from app import mirror as _mirror_module  # noqa: E402
+app.include_router(_mirror_module.router)
 
 
 from fastapi import Depends  # noqa: E402
@@ -621,3 +664,10 @@ def health(db=Depends(get_db)):
     except Exception:  # noqa: BLE001
         return JSONResponse({"status": "degraded", "database": "unreachable", "version": app.version},
                             status_code=503)
+
+
+# The built UI (vuln/Dockerfile: one container serves the UI and the API). Last: its catch-all route must come after
+# every API route. Without UI_DIR (the laptop's dev setup: Vite on 5173) nothing is added.
+from app import ui_static as _ui_static  # noqa: E402
+
+_ui_static.mount(app)

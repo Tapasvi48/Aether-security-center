@@ -862,9 +862,10 @@ export async function backendFetch<T = unknown>(path: string, init: { method?: s
   try {
     const first = await backendFetchOnce<T>(path, init);
     // A read the server turned away because every database connection was busy is tried once
-    // more after the wait it asks for (a burst of page loads right after an import).
+    // more after the wait it asks for (a burst of page loads right after an import), and so is one
+    // that met the VM's read-only copy switching to the laptop's latest data (docs/sync.md).
     const busy = first.status === 503 && (init.method ?? "GET") === "GET" && !!first.data && typeof first.data === "object"
-      && (first.data as { error?: string }).error === "database_busy";
+      && ["database_busy", "mirror_applying", "database_unavailable"].includes((first.data as { error?: string }).error ?? "");
     if (!busy) return first;
     await new Promise((r) => setTimeout(r, 3000));
     return await backendFetchOnce<T>(path, init);
