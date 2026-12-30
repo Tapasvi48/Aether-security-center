@@ -303,11 +303,11 @@ function askConfirm({ title, body = "", verb = "Confirm", danger = false, icon }
 /* ASN → choose subnets. Nothing is pre-ticked: the user picks which announced ranges become seeds ("Add") and which
    of those are scanned now ("Scan now"); the rest stay out. Ranges an existing seed already covers cannot be picked.
    Resolves {cidrs, scan} or null when cancelled / nothing picked. */
-function openAsnChooser(res) {
+function openAsnChooser(res, { scanNow = true } = {}) {
   return new Promise((resolve) => {
     const rows = res.prefixes || [];
     const d = dialogShell({ title: `Choose subnets from ${res.asn}`, verb: "Add selected", icon: "share-network", onCancel: () => resolve(null),
-      body: `<p class="text-[12.5px] text-fg2 leading-relaxed">${esc(res.asn)} announces ${plural(res.total || rows.length, "subnet")}. Tick the ones that are yours to add as seeds, and tick <b>Scan now</b> only for those you want scanned straight away. Nothing else is added or scanned.</p>
+      body: `<p class="text-[12.5px] text-fg2 leading-relaxed">${esc(res.asn)} announces ${plural(res.total || rows.length, "subnet")}. Tick the ones that are yours to add as seeds${scanNow ? `, and tick <b>Scan now</b> only for those you want scanned straight away. Nothing else is added or scanned; the others wait for their repeat scan.` : ". Nothing else is added, and none is scanned now (you chose to wait for the schedule or not to scan yet)."}</p>
         <div class="flex flex-wrap items-center gap-2 text-[12px]">
           <input data-f placeholder="Filter subnets…" class="h-8 w-[200px] rounded-lg border border-border bg-surface px-2.5 outline-none focus:border-borderStrong"/>
           <button type="button" data-all class="btn btn-ghost h-8 px-2.5">Select all shown</button>
@@ -315,17 +315,17 @@ function openAsnChooser(res) {
           <span data-n class="ml-auto text-muted tnum"></span></div>
         <div class="max-h-[46vh] overflow-auto rounded-lg border border-border">
           <table class="w-full text-[12.5px]"><thead class="sticky top-0 bg-surface2 text-left text-fg2"><tr>
-            <th class="px-3 py-2 w-14">Add</th><th class="px-2 py-2">Subnet</th><th class="px-2 py-2 text-right">Addresses</th><th class="px-3 py-2 w-24">Scan now</th></tr></thead>
+            <th class="px-3 py-2 w-14">Add</th><th class="px-2 py-2">Subnet</th><th class="px-2 py-2 text-right">Addresses</th><th class="px-3 py-2 w-24 ${scanNow ? "" : "hidden"}">Scan now</th></tr></thead>
           <tbody>${rows.map((p, i) => `<tr data-row="${i}" class="border-t border-border/60">
             <td class="px-3 py-1.5"><input type="checkbox" data-add="${i}" class="size-4 accent-[#2f6bed]" ${p.covered_by ? "disabled" : ""} aria-label="Add ${esc(p.cidr)}"/></td>
             <td class="px-2 py-1.5"><span class="font-mono">${esc(p.cidr)}</span>${p.covered_by ? `<div class="text-[11px] text-muted">Already added: ${esc(p.covered_by)}</div>` : ""}</td>
             <td class="px-2 py-1.5 text-right tnum text-fg2">${fmt(p.addresses)}</td>
-            <td class="px-3 py-1.5"><input type="checkbox" data-scan="${i}" class="size-4 accent-[#2f6bed]" disabled aria-label="Scan ${esc(p.cidr)} now"/></td></tr>`).join("")}</tbody></table></div>` });
+            <td class="px-3 py-1.5 ${scanNow ? "" : "hidden"}"><input type="checkbox" data-scan="${i}" class="size-4 accent-[#2f6bed]" disabled aria-label="Scan ${esc(p.cidr)} now"/></td></tr>`).join("")}</tbody></table></div>` });
     d.panel.style.width = "min(720px, 94vw)";
     const $$ = (s) => [...d.panel.querySelectorAll(s)];
     const count = () => {
       const a = $$("[data-add]:checked").length, s = $$("[data-scan]:checked").length;
-      d.panel.querySelector("[data-n]").textContent = `${a} to add · ${s} to scan now`;
+      d.panel.querySelector("[data-n]").textContent = scanNow ? `${a} to add · ${s} to scan now` : `${a} to add`;
     };
     const sync = (i) => { const add = d.panel.querySelector(`[data-add="${i}"]`), sc = d.panel.querySelector(`[data-scan="${i}"]`);
       sc.disabled = !add.checked; if (!add.checked) sc.checked = false; };
@@ -338,7 +338,7 @@ function openAsnChooser(res) {
     count();
     d.form.onsubmit = (e) => { e.preventDefault();
       const cidrs = $$("[data-add]:checked").map((c) => rows[c.dataset.add].cidr);
-      const scan = $$("[data-scan]:checked").map((c) => rows[c.dataset.scan].cidr);
+      const scan = scanNow ? $$("[data-scan]:checked").map((c) => rows[c.dataset.scan].cidr) : [];
       if (!cidrs.length) { const er = d.form.querySelector("[data-err]"); er.textContent = "Tick at least one subnet to add, or cancel."; er.classList.remove("hidden"); return; }
       d.close(); resolve({ cidrs, scan }); };
   });
@@ -668,7 +668,17 @@ function renderProgress(s) {
   if (!jobs.length) state.livePillOff = false;
   state._wasRunning = jobs.length > 0;
 }
-/* scan profiles a run can pick (GET /scan/profiles); "" = the On-demand policy as saved on Scan Policies */
+/* a seed's repeat interval (targets.schedule_minutes): the Scan Console's Repeat select and the Add seeds form */
+const SEED_REPEAT = [[0, "Manual"], [360, "Every 6 h"], [720, "Every 12 h"], [1440, "Every day"], [2880, "Every 2 days"], [10080, "Every week"]];
+/* a seed's own scan profile picker: "" = the default (the cadence policies: On-demand for the first scan and Scan
+   now, Weekly for repeat scans), then the profiles a run can pick. A key the list lacks (deleted) stays shown. */
+function seedProfileOptions(cur, curName) {
+  const pol = state.ondemandProfile && state.ondemandProfile !== "custom" ? ` (${profileLabel(state.ondemandProfile)})` : "";
+  const list = state.scanProfiles || [];
+  const extra = cur && !list.some((p) => p.key === cur) ? `<option value="${esc(cur)}" selected>${esc(curName || cur)}</option>` : "";
+  return `<option value=""${cur ? "" : " selected"}>Default — policy${esc(pol)}</option>` + list.map((p) => `<option value="${esc(p.key)}" title="${esc(p.note || "")}"${p.key === cur ? " selected" : ""}>${esc(p.label)}</option>`).join("") + extra;
+}
+/* scan profiles a run can pick (GET /scan/profiles); "" = each seed's own profile, else the On-demand policy */
 const PROFILE_FALLBACK = [["fast", "Fast"], ["basic", "Basic"], ["medium", "Medium"], ["standard", "Standard"], ["complete", "Complete"]];
 function profileLabel(k) { const p = (state.scanProfiles || []).find((x) => x.key === k); return p ? p.label : ((PROFILE_FALLBACK.find(([x]) => x === k) || [])[1] || k); }
 async function loadScanProfiles() {   // fetched on each Scan Console visit: the On-demand policy's profile can change
@@ -679,7 +689,7 @@ async function loadScanProfiles() {   // fetched on each Scan Console visit: the
 function paintProfileSelect(sel) {
   if (!sel) return;
   const pol = state.ondemandProfile && state.ondemandProfile !== "custom" ? ` (${profileLabel(state.ondemandProfile)})` : "";
-  sel.innerHTML = `<option value="">On-demand policy${esc(pol)}</option>` + (state.scanProfiles || []).map((p) => `<option value="${esc(p.key)}" title="${esc(p.note || "")}">${esc(p.label)} profile</option>`).join("");
+  sel.innerHTML = `<option value="">Seed's own profile${esc(pol)}</option>` + (state.scanProfiles || []).map((p) => `<option value="${esc(p.key)}" title="${esc(p.note || "")}">${esc(p.label)} profile</option>`).join("");
   sel.value = (state.scanProfiles || []).some((p) => p.key === state.scanProfile) ? state.scanProfile : "";
   if (sel.value !== (state.scanProfile || "")) { state.scanProfile = sel.value; store.set("aether.scanProfile", sel.value); }
 }
@@ -2291,6 +2301,11 @@ function openAddSeedsModal(onDone, surface = "external") {
       <label class="block"><span class="text-[12px] text-fg2">Scan with</span><select data-scanner class="mt-1.5 h-10 w-full rounded-xl border border-border bg-surface px-3 text-[13px] outline-none cursor-pointer">
         <option value="">${(typeof AUTH !== "undefined" && AUTH.user && AUTH.user.scan_mode === "remote") ? "Default scanner" : "This server"}</option>${(state.nodes || []).map((n) => `<option value="${n.id}">${esc(n.name)}${n.online ? "" : " (offline)"}</option>`).join("")}</select>
         <span class="block text-[11.5px] text-muted mt-1">Every scan of these seeds — the first one, Scan now and the weekly scan — runs on this scanner. Change it later in Scan Console.</span></label>
+      <div class="grid grid-cols-3 gap-3">
+        <label class="block"><span class="text-[12px] text-fg2">Scan profile</span><select data-sprof class="mt-1.5 h-10 w-full rounded-xl border border-border bg-surface px-3 text-[13px] outline-none cursor-pointer">${seedProfileOptions("")}</select></label>
+        <label class="block"><span class="text-[12px] text-fg2">Repeat scan</span><select data-repeat class="mt-1.5 h-10 w-full rounded-xl border border-border bg-surface px-3 text-[13px] outline-none cursor-pointer disabled:opacity-60">${SEED_REPEAT.map(([m, l]) => `<option value="${m}" ${m === 10080 ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label class="block"><span class="text-[12px] text-fg2">First scan</span><select data-first class="mt-1.5 h-10 w-full rounded-xl border border-border bg-surface px-3 text-[13px] outline-none cursor-pointer"><option value="now" selected>Scan now</option><option value="schedule">Wait for the schedule</option><option value="manual">Don't scan yet</option></select></label></div>
+      <div data-shint class="text-[11.5px] text-muted -mt-1"></div>
       <div data-stat class="text-[12.5px] text-muted tnum">0 seeds added</div>
       <div data-err class="hidden rounded-xl border border-crit/30 bg-crit/8 px-3.5 py-2.5 text-[12.5px] text-crit"></div>
       <div class="flex justify-end gap-2 pt-1"><button type="button" data-x2 class="btn btn-ghost h-10 px-5">Cancel</button><button type="button" data-add class="btn btn-accent h-10 px-5 inline-flex items-center gap-2">${ph("plus", "text-[14px]")}Add seeds</button></div></div></div>`);
@@ -2302,6 +2317,25 @@ function openAddSeedsModal(onDone, surface = "external") {
   setTimeout(() => panel.querySelector("[data-txt]")?.focus(), 0);
   const detect = (v) => /^as[n:]?\d+$/i.test(v.replace(/[\s.]/g, "")) && !/^(\d{1,3}\.){3}/.test(v) ? "asn" : /^(\d{1,3}\.){3}\d{1,3}$/.test(v) ? "ip" : /^(\d{1,3}\.){3}\d{1,3}\/(\d{1,2})$/.test(v) ? "cidr" : /\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}-\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/.test(v) ? "range" : /^\d+\.\d+\.\d+\.\d+\/\d+/.test(v) ? "cidr" : (v.match(/\./g) || []).length >= 1 ? "host" : "host";
   const errB = panel.querySelector("[data-err]"), stat = panel.querySelector("[data-stat]");
+  const profSel = panel.querySelector("[data-sprof]"), repSel = panel.querySelector("[data-repeat]"), firstSel = panel.querySelector("[data-first]");
+  loadScanProfiles().then(() => { if (profSel.isConnected) { const cur = profSel.value; profSel.innerHTML = seedProfileOptions(cur); } });
+  let repBefore = repSel.value;
+  const hint = () => {
+    const prof = profSel.value ? `the ${profSel.options[profSel.selectedIndex].text} profile` : "the On-demand policy (repeat scans: the Weekly policy)";
+    const rep = repSel.options[repSel.selectedIndex].text.toLowerCase();
+    panel.querySelector("[data-shint]").textContent = firstSel.value === "manual"
+      ? `Not scanned and no repeat scan — run it from Scan Console when you are ready (with ${prof}). If the console-wide weekly scan is on, it still covers these seeds a week from now.`
+      : firstSel.value === "schedule"
+        ? (+repSel.value ? `No scan now — the first scan runs ${{ 360: "6 hours", 720: "12 hours", 1440: "a day", 2880: "2 days", 10080: "a week" }[+repSel.value] || rep} after the seed is added, with ${prof}.`
+          : "Repeat is Manual, so there is no schedule — the seeds are scanned when you run them (or by the console-wide weekly scan, if it is on).")
+        : `Scanned now with ${prof}; ${+repSel.value ? `then ${rep}` : "no repeat scan"}.`;
+  };
+  firstSel.onchange = () => {   // "don't scan yet" adds the seeds without a repeat scan of their own
+    if (firstSel.value === "manual") { if (!repSel.disabled) repBefore = repSel.value; repSel.value = "0"; repSel.disabled = true; }
+    else if (repSel.disabled) { repSel.disabled = false; repSel.value = repBefore; }
+    hint();
+  };
+  profSel.onchange = hint; repSel.onchange = hint; hint();
   panel.querySelector("[data-add]").onclick = async () => {
     const kindSel = panel.querySelector("[data-kind]").value;
     const list = [...new Set(panel.querySelector("[data-txt]").value.split(/[\n,\s]+/).map((s) => s.trim()).filter(Boolean))];
@@ -2310,10 +2344,12 @@ function openAddSeedsModal(onDone, surface = "external") {
     const btn = panel.querySelector("[data-add]"); btn.disabled = true;
     const owner = panel.querySelector("[data-owner]").value, lob = panel.querySelector("[data-lob]").value, tags = panel.querySelector("[data-tags]").value;
     const scannerId = panel.querySelector("[data-scanner]").value;
-    let added = 0; const errs = [];
+    const first = firstSel.value, sched = { scan_profile: profSel.value, schedule_minutes: +repSel.value, first_scan: first, autoscan: first === "now" };
+    const WHAT = { started: " · scan started", queued: " · scan queued", busy: " · not scanned (every scan slot busy)", schedule: " · first scan on schedule", manual: " · not scanned yet" };
+    let added = 0, nStart = 0, nQueue = 0, nBusy = 0; const errs = [];
     for (const v of list) {
       const kind = kindSel === "auto" ? detect(v) : kindSel;
-      const body = { value: v, label: v, owner, lob, tags, kind, surface, ...(scannerId ? { scanner_id: +scannerId } : {}) };
+      const body = { value: v, label: v, owner, lob, tags, kind, surface, ...sched, ...(scannerId ? { scanner_id: +scannerId } : {}) };
       try {
         let res;
         try { res = await api("/targets", { method: "POST", body }); }
@@ -2326,15 +2362,18 @@ function openAddSeedsModal(onDone, surface = "external") {
         }
         if (res.choose) {
           // an ASN: nothing is added until the user picks subnets, and only the ticked ones are scanned
-          const pick = await openAsnChooser(res);
+          const pick = await openAsnChooser(res, { scanNow: first === "now" });
           if (!pick) { errs.push(`${v}: no subnets chosen`); continue; }
           res = await api("/targets", { method: "POST", body: { ...body, cidrs: pick.cidrs, scan: pick.scan } });
           added += res.cidrs || 0;
-          stat.textContent = `${added} seed${added === 1 ? "" : "s"} added${res.scans_started ? ` · ${plural(res.scans_started, "scan")} started` : " · not scanned"}`;
+          nStart += res.scans_started || 0; nBusy += res.seeds_not_started || 0;
+          stat.textContent = `${added} seed${added === 1 ? "" : "s"} added${res.scans_started ? ` · ${plural(res.scans_started, "scan")} started` : ""}${res.seeds_not_started ? ` · ${plural(res.seeds_not_started, "subnet")} not started (every scan slot busy)` : ""}${!res.scans_started && !res.seeds_not_started ? (first === "now" ? " · not scanned" : WHAT[first]) : ""}`;
           if ((res.skipped || []).length) errs.push(`${v}: ${plural(res.skipped.length, "subnet")} already covered by existing seeds — skipped`);
         } else {
           added++;
-          stat.textContent = `${added} seed${added === 1 ? "" : "s"} added${res.scan_started ? " · scan started" : ""}`;
+          const what = res.scan || (res.scan_started ? "started" : "");
+          if (what === "started") nStart++; else if (what === "queued") nQueue++; else if (what === "busy") nBusy++;
+          stat.textContent = `${added} seed${added === 1 ? "" : "s"} added${WHAT[what] || ""}`;
         }
         if (tags) regTags(tags); state.tagCatalog = null;
       }
@@ -2342,7 +2381,9 @@ function openAddSeedsModal(onDone, surface = "external") {
     }
     btn.disabled = false;
     if (errs.length) { errB.innerHTML = errs.map(esc).join("<br/>"); errB.classList.remove("hidden"); }
-    if (added) { toast(`${added} seed${added === 1 ? "" : "s"} added`); if (onDone) onDone(); if (!errs.length) close(); }
+    const scans = first !== "now" ? (first === "schedule" ? " · first scan on schedule" : " · not scanned yet")
+      : [nStart ? `${fmt(nStart)} scan${nStart === 1 ? "" : "s"} started` : "", nQueue ? `${fmt(nQueue)} queued` : "", nBusy ? `${fmt(nBusy)} not started (every scan slot busy — run ${nBusy === 1 ? "it" : "them"} from Scan Console later)` : ""].filter(Boolean).map((x) => " · " + x).join("");
+    if (added) { toast(`${added} seed${added === 1 ? "" : "s"} added${scans}`); if (onDone) onDone(); if (!errs.length) close(); }
   };
   // Enter submits: a single-line (one seed) textarea submits on Enter; Cmd/Ctrl+Enter always submits.
   panel.querySelector("[data-txt]").addEventListener("keydown", (e) => {
@@ -2731,7 +2772,9 @@ const VIEWS = {
     const pill = (m) => `<span class="inline-flex items-center gap-1.5 rounded-[5px] px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap" style="color:${m[1]};background:${m[2]}">${m[3] ? ph(m[3], "text-[11px]") : ""}${m[0]}</span>`;
     const ring = (pct) => { const R = 15, C = 2 * Math.PI * R, off = C * (1 - Math.min(100, Math.max(0, pct || 0)) / 100);
       return `<span class="relative size-9 shrink-0 inline-grid place-items-center"><svg width="36" height="36" viewBox="0 0 36 36" class="-rotate-90"><circle cx="18" cy="18" r="${R}" fill="none" stroke="#e4e6eb" stroke-width="3.4"/><circle cx="18" cy="18" r="${R}" fill="none" stroke="#2f6bed" stroke-width="3.4" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/></svg><span class="absolute text-[9px] font-semibold tnum text-accent">${Math.round(pct || 0)}%</span></span>`; };
-    const CAD = [[0, "Manual"], [360, "Every 6 h"], [720, "Every 12 h"], [1440, "Every day"], [2880, "Every 2 days"], [10080, "Every week"]];
+    const CAD = SEED_REPEAT;
+    /* the seed's own scan profile: every full scan of it (first, Run now with "Seed's own profile", repeat) runs it */
+    const profSel = (r) => `<select data-sc-prof="${r.id}" class="h-8 max-w-[150px] rounded-lg border border-border bg-white px-2 text-[12px] text-fg2 outline-none focus:border-borderStrong cursor-pointer" title="This seed's scan profile. Default = the On-demand policy for Run now, the Weekly policy for repeat scans.">${seedProfileOptions(r.scan_profile || "", r.scan_profile_name)}</select>`;
     const rowHtml = (r) => {
       const st = STP[r.live] || STP.idle;
       const pct = r.job ? Math.round((r.job.overall || 0) * 100) : null;
@@ -2743,6 +2786,7 @@ const VIEWS = {
         <td class="px-2 py-3"><div class="flex items-center gap-2.5">${r.live === "running" ? ring(pct) : `<span class="size-9 shrink-0 grid place-items-center text-muted">${ph(r.live === "scheduled" ? "calendar-dots" : r.live === "pending" ? "hourglass-medium" : "pause-circle", "text-[17px]")}</span>`}<span class="min-w-0">${pill(st)}<span class="block text-[11px] text-muted mt-1 truncate max-w-[170px]">${phase}</span></span></div></td>
         <td class="px-2 py-3 text-fg2 whitespace-nowrap text-[12px] capitalize">${esc((r.job && r.job.mode) || r.kind || "full")}</td>
         <td class="px-2 py-3 whitespace-nowrap">${pill(LST[r.lastSt] || LST.never)}<span class="block text-[11px] text-muted mt-1" title="${r.lastAt ? esc(tsDate(r.lastAt).toLocaleString()) : ""}">${r.lastAt ? rel(r.lastAt) : "—"}${r.lastSt !== "ok" && r.last_ok_at ? ` · last OK ${rel(r.last_ok_at)}` : ""}</span></td>
+        <td class="px-2 py-3">${profSel(r)}</td>
         <td class="px-2 py-3">${cadSel}</td>
         <td class="px-2 py-3">${nodeSel(r)}</td>
         <td class="pl-2 pr-5 py-3 text-right whitespace-nowrap">
@@ -2768,11 +2812,11 @@ const VIEWS = {
           <div class="ml-auto flex items-center gap-2 pb-3">
             <label class="inline-flex items-center gap-2 h-8 px-2.5 rounded-lg border border-border bg-white text-[12.5px] text-fg2 cursor-pointer select-none" title="The full scan always runs. Turn this on to also run the deep vulnerability scan (Nessus / OpenVAS) with it.">
               <input id="sc-deep" type="checkbox" class="size-4 accent-[#2b4bf2]" ${state.deepScan ? "checked" : ""}/>Include deep scan</label>
-            <select id="sc-profile" title="Scan profile for Run now / Scan all seeds (this run only). On-demand policy = the steps saved on Scan Policies." class="h-8 max-w-[190px] rounded-lg border border-border bg-white px-2 text-[12.5px] text-fg2 outline-none focus:border-borderStrong"></select>
+            <select id="sc-profile" title="Scan profile for Run now / Scan all seeds (this run only). Seed's own profile = each seed runs the profile set on it, and a seed without one runs the On-demand policy saved on Scan Policies (shown in brackets)." class="h-8 max-w-[190px] rounded-lg border border-border bg-white px-2 text-[12.5px] text-fg2 outline-none focus:border-borderStrong"></select>
             <select id="sc-node" title="Run the selected scan on this server or on a remote scanner" class="h-8 max-w-[190px] rounded-lg border border-border bg-white px-2 text-[12.5px] text-fg2 outline-none focus:border-borderStrong"></select>
             <button id="sc-run-all" class="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-accent text-white text-[12.5px] font-medium hover:bg-accent/90 transition-colors">${ph("crosshair", "text-[13px]")}Scan all seeds</button></div></div>
-        <div class="overflow-x-auto"><table class="text-[12.5px] min-w-[860px] w-full"><thead><tr class="border-b border-border text-left text-muted">
-          <th class="pl-5 pr-2 py-2.5 font-medium">Task / seed</th><th class="px-2 py-2.5 font-medium">State</th><th class="px-2 py-2.5 font-medium">Mode</th><th class="px-2 py-2.5 font-medium">Last scan</th><th class="px-2 py-2.5 font-medium">Repeat</th><th class="px-2 py-2.5 font-medium">Scanner</th><th class="pl-2 pr-5 py-2.5 font-medium text-right">Actions</th></tr></thead>
+        <div class="overflow-x-auto"><table class="text-[12.5px] min-w-[1000px] w-full"><thead><tr class="border-b border-border text-left text-muted">
+          <th class="pl-5 pr-2 py-2.5 font-medium">Task / seed</th><th class="px-2 py-2.5 font-medium">State</th><th class="px-2 py-2.5 font-medium">Mode</th><th class="px-2 py-2.5 font-medium">Last scan</th><th class="px-2 py-2.5 font-medium">Profile</th><th class="px-2 py-2.5 font-medium">Repeat</th><th class="px-2 py-2.5 font-medium">Scanner</th><th class="pl-2 pr-5 py-2.5 font-medium text-right">Actions</th></tr></thead>
           <tbody id="sc-rows"></tbody></table></div></div>
       <div class="card p-5"><div class="text-[13.5px] font-medium mb-1">Recent runs</div><div class="text-[11.5px] text-muted mb-3">The last scans across every seed — pick a task above to drill into its assets.</div>
         <div class="overflow-x-auto -mx-5"><table class="text-[12.5px] min-w-[760px] w-full"><thead><tr class="border-b border-border text-left text-muted"><th class="pl-5 pr-2 py-2.5 font-medium">Scope</th><th class="px-2 py-2.5 font-medium">Type</th><th class="px-2 py-2.5 font-medium">Trigger</th><th class="px-2 py-2.5 font-medium">Started</th><th class="px-2 py-2.5 font-medium">Duration</th><th class="px-2 py-2.5 font-medium">Status</th><th class="pl-2 pr-5 py-2.5 font-medium">Results</th></tr></thead>
@@ -2786,7 +2830,7 @@ const VIEWS = {
         + kpi(rows, n("completed"), "Completed", "", "seal-check", "completed");
       $("#sc-tabs", v).innerHTML = TABS.map(([k, l]) => `<button data-sc-tab="${k}" class="h-8 px-3 rounded-lg text-[12.5px] font-medium transition-colors ${state.scTab === k ? "bg-accent/10 text-accent" : "text-fg2 hover:bg-surface2"}">${l}<span class="ml-1.5 tnum ${state.scTab === k ? "text-accent/70" : "text-muted"}">${n(k)}</span></button>`).join("");
       const list = inTab(rows, state.scTab);
-      $("#sc-rows", v).innerHTML = list.length ? list.map(rowHtml).join("") : emptyRow(7, state.scTab === "all" ? "No seeds yet — add one from External Attack Surface → Seeds." : `Nothing in ${state.scTab}.`, state.scTab === "all" ? ["Add seeds", "#attacksurface?tab=seeds"] : null);
+      $("#sc-rows", v).innerHTML = list.length ? list.map(rowHtml).join("") : emptyRow(8, state.scTab === "all" ? "No seeds yet — add one from External Attack Surface → Seeds." : `Nothing in ${state.scTab}.`, state.scTab === "all" ? ["Add seeds", "#attacksurface?tab=seeds"] : null);
       const paintNodes = () => {
         const sel = $("#sc-node", v); if (!sel) return;
         const cur = String(state.scanNode || "");
@@ -2819,6 +2863,9 @@ const VIEWS = {
         b.disabled = true;
         try { const res = await api(`/targets/${b.dataset.scDel}`, { method: "DELETE" }); toast(`Seed deleted${res.stopped_scans ? ` · ${plural(res.stopped_scans, "running scan")} stopped` : ""}`); load(); }
         catch (e) { toast(e.message, true); b.disabled = false; } });
+      v.querySelectorAll("[data-sc-prof]").forEach((sel) => sel.onchange = async () => {
+        try { await api(`/targets/${sel.dataset.scProf}`, { method: "PUT", body: { scan_profile: sel.value } }); toast(sel.value ? `Every scan of this seed now runs the ${sel.options[sel.selectedIndex].text} profile` : "This seed is back on the default — the On-demand / Weekly policy"); load(); }
+        catch (e) { toast(`Could not change the profile: ${e.message}`, true); load(); } });
       v.querySelectorAll("[data-sc-cad]").forEach((sel) => sel.onchange = async () => { try { await api(`/targets/${sel.dataset.scCad}`, { method: "PUT", body: { schedule_minutes: +sel.value, enabled: 1 } }); const lbl = sel.options[sel.selectedIndex]?.text || ""; toast(+sel.value ? `Recurring scan set — ${lbl.toLowerCase()}` : "Recurring scan turned off — this seed now scans only on demand"); load(); } catch (e) { toast(`Could not change the schedule: ${e.message}`, true); load(); } });
     };
     const load = async () => {
@@ -2834,7 +2881,7 @@ const VIEWS = {
     $("#sc-deep", v).onchange = (e) => { state.deepScan = e.target.checked; store.set("aether.deepScan", state.deepScan); };
     $("#sc-node", v).onchange = (e) => { state.scanNode = e.target.value; store.set("aether.scanNode", state.scanNode); };
     $("#sc-profile", v).onchange = (e) => { state.scanProfile = e.target.value; store.set("aether.scanProfile", state.scanProfile); };
-    loadScanProfiles().then(() => paintProfileSelect($("#sc-profile", v)));
+    loadScanProfiles().then(() => { paintProfileSelect($("#sc-profile", v)); if (document.getElementById("sc-rows")) paint(); });   // the seed rows' profile selects too
     $("#sc-run-all", v).onclick = () => startScan(null);
     await load();
     if (state._scTimer) clearInterval(state._scTimer);
