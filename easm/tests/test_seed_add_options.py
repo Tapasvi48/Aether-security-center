@@ -111,12 +111,13 @@ class SeedAddTests(unittest.TestCase):
         self.assertIsNone(db.one("SELECT 1 FROM targets WHERE value='45.33.32.4'"))
 
     def test_outcome_busy_and_queued(self):
+        # every slot busy: the first scan waits in the scan queue (v25) instead of not starting at all
         r, _ = self.add(run_scan_return=None, value="45.33.32.5")
-        self.assertEqual((r.json()["scan"], r.json()["scan_started"]), ("busy", False))
+        self.assertEqual((r.json()["scan"], r.json()["scan_started"]), ("queued", True))
+        self.assertGreaterEqual(r.json()["queue_position"], 1)
         r, _ = self.add(run_scan_return=-12, value="45.33.32.6")   # a job queued on a remote scanner
         self.assertEqual((r.json()["scan"], r.json()["scan_started"]), ("queued", True))
-        r, _ = self.add(run_scan_return={"queued": True, "position": 3}, value="45.33.32.7")
-        self.assertEqual((r.json()["scan"], r.json()["scan_started"]), ("queued", True))
+
 
     def test_the_real_first_scan_records_profile_source_seed(self):
         with mock.patch.object(scanner.threading, "Thread"):
@@ -188,7 +189,8 @@ class SeedAddTests(unittest.TestCase):
         return r, calls
 
     def test_asn_stores_profile_and_schedule_and_batches_the_ticked_subnets(self):
-        db.set_settings({"scan_batch_ips": "4096"})
+        # one scan slot: the ticked subnets are one batch (with more free slots they are spread, test_scan_queue)
+        db.set_settings({"scan_batch_ips": "4096", "max_concurrent_scans": "1"})
         r, calls = self.asn({"cidrs": ["192.0.2.0/24", "198.18.0.0/24", "198.19.0.0/24"],
                              "scan": ["192.0.2.0/24", "198.18.0.0/24"], "scan_profile": "mine", "schedule_minutes": 2880})
         self.assertEqual(r.status_code, 200, r.text)
@@ -216,10 +218,10 @@ class SeedAddTests(unittest.TestCase):
         self.assertEqual(r.json()["scans_started"], 2)
         r, calls = self.asn({"cidrs": ["198.19.0.0/24"], "scan": ["198.19.0.0/24"]}, run_scan=False)
         d = r.json()
-        self.assertEqual((d["scans_started"], d["seeds_not_started"], d["scan_started"]), (0, 1, False))
-        # not started: still never scanned, so the scheduler picks it up as before
-        self.assertIn(db.one("SELECT id FROM targets WHERE value='198.19.0.0/24'")["id"],
-                      [t["id"] for t in scanner.due_targets()])
+        # every slot busy: queued (v25), so it is covered and starts when a slot frees
+        self.assertEqual((d["scans_started"], d["seeds_not_started"], d["scan_started"]), (1, 0, True))
+        from easm import scanqueue
+        self.assertIn(db.one("SELECT id FROM targets WHERE value='198.19.0.0/24'")["id"], scanqueue.queued_target_ids())
 
     def test_asn_unknown_profile_is_refused_before_choosing(self):
         r, calls = self.asn({"scan_profile": "turbo"})

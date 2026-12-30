@@ -239,6 +239,7 @@ class SchedulerTests(Base):
         self.assertTrue(all(len(i) == 1 for i in scanner.plan_batches(scanner.due_targets(), db.get_settings())))
 
     def test_tick_starts_one_batch_scan_and_skips_busy_seeds(self):
+        db.set_settings({"max_concurrent_scans": "2"})   # one free slot: one batch (more free slots split it, test_scan_queue)
         ids = [self.add(f"45.33.32.{i}", schedule=60) for i in range(1, 6)]
         calls = []
 
@@ -428,10 +429,14 @@ class DiscoverySlotTests(unittest.TestCase):
             for t in ts:
                 t.join()
         self.assertEqual(peak[0], 2)
-        self.assertEqual(set(rates), {"1500"})
+        # each sweep's share is taken over the sweeps running or waiting when it starts: half the rate when another
+        # one sweeps, the whole rate when it was alone (the packet budget keeps the wire under the ceiling either way)
+        self.assertTrue(set(rates) <= {"1500", "3000"}, rates)
+        self.assertIn("1500", rates)
 
     def test_the_rate_ceiling_caps_fast_rate(self):
-        """fast_rate above scan_rate_pps is cut to the ceiling before it is split over the slots."""
+        """fast_rate above scan_rate_pps is cut to the ceiling; a sweep alone gets all of it (v25: the share is taken
+        over the sweeps running at the time, not over every slot)."""
         rates = []
 
         def run(value, profile, s, *a, **k):
@@ -440,7 +445,7 @@ class DiscoverySlotTests(unittest.TestCase):
         s = {"discovery_parallel": "2", "fast_rate": "3000"}   # scan_rate_pps: its default, 1,000
         with mock.patch.object(scanner, "_fast_discover_run", side_effect=run):
             scanner._fast_discover("10.0.0.1", "standard", s, lambda m: None)
-        self.assertEqual(rates, ["500"])
+        self.assertEqual(rates, ["1000"])
 
     def test_waiting_for_a_slot_is_cancellable(self):
         s = {"discovery_parallel": "1"}

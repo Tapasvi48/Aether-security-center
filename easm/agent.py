@@ -125,9 +125,12 @@ def slot_share(settings, slots):
     pps = max(ratebudget.MIN_PPS, ratebudget.total(s) // n)
     fast = max(ratebudget.MIN_PPS, min(pps, ratebudget.discovery_rate(s) // n))
     try:
-        procs = int(s.get("max_tool_procs") or 12)
+        procs = int(s.get("max_tool_procs") or 0)
     except (TypeError, ValueError):
-        procs = 12
+        procs = 0
+    if procs <= 0:   # 0 = auto (sized from this machine's CPUs)
+        from . import scanqueue
+        procs = scanqueue.auto_tool_procs()
     s.update(scan_rate_pps=str(pps), fast_rate=str(fast), max_tool_procs=str(max(1, procs // n)))
     return s
 

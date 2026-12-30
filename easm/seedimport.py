@@ -330,7 +330,8 @@ def budget(hours=24, now=None, s=None):
             secs += (b - a).total_seconds()
             ips += r["ips_total"]
     per_ip = (secs / ips) if ips else None
-    par = max(1, int(s.get("max_concurrent_scans") or 3))
+    from . import scanqueue
+    par = scanqueue.max_scans(s)
     est = round(due_window["addresses"] * per_ip / par / 3600, 2) if per_ip else None
     seeds.sort(key=lambda x: x["next_due"])
     return {"generated": db.iso(now), "hours": hours, "scheduler_on": sched_on, "weekly_scan": weekly,

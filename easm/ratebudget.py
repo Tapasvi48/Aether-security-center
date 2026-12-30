@@ -37,21 +37,26 @@ def total(s):
 
 
 _RAISED = {}   # run key -> the ceiling a running scan's own masscan rate asks for
+_RAISED_LOCK = threading.Lock()   # many scans start and end at once now; the dict is read while others change it
 
 
 def raise_ceiling(key, s):
     """A scan whose profile names a masscan rate above Settings -> scan_rate_pps lifts the shared ceiling to it while it
     runs (without this the budget, which reads Settings, would quietly cut the rate back)."""
-    _RAISED[key] = total(s)
+    with _RAISED_LOCK:
+        _RAISED[key] = total(s)
 
 
 def drop_ceiling(key):
-    _RAISED.pop(key, None)
+    with _RAISED_LOCK:
+        _RAISED.pop(key, None)
 
 
 def ceiling(s):
     """The packets/s every scanner running now shares: Settings, or more while a scan that asked for more runs."""
-    return max([total(s), *list(_RAISED.values())])
+    with _RAISED_LOCK:
+        raised = list(_RAISED.values())
+    return max([total(s), *raised])
 
 
 def discovery_rate(s):

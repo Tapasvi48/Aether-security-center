@@ -30,7 +30,7 @@ from . import attribution, auth, confidence, db, evidence, firstscan, integratio
 # findings counted as confirmed: measured by an active engine. Passive-only claims stay visible but out of counts/scores.
 CONF = evidence.counted_sql("source", with_likely=True)
 from .cache import cached_call
-from . import basepath, gzipbody, mirror, nettrust, sync, ui_certweb
+from . import basepath, gzipbody, mirror, nettrust, scanqueue, sync, ui_certweb
 
 # the VM mirror (EASM_ROLE=mirror) shows the laptop's pushed state and nothing reaches out from it (easm/mirror.py)
 if mirror.is_mirror():
@@ -547,11 +547,17 @@ def _scan_queue():
                            WHERE (s.target_id=t.id OR s.id=t.last_scan_id OR s.id=t.last_attempt_scan_id) AND {_ENDED_SCAN}
                            ORDER BY COALESCE(s.finished_at, s.started_at) DESC, s.id DESC LIMIT 1)
                       ORDER BY t.id DESC""")
+    waiting = {}   # seed id -> (queue id, place in line) for scans waiting in the local scan queue
+    for i, q in enumerate(scanqueue.queued_rows()):
+        for tid_ in ([q["target_id"]] if q["target_id"] else json.loads(q["target_ids"] or "[]")):
+            waiting.setdefault(int(tid_), (q["id"], i + 1))
     out = []
     for t in rows:
         job = running.get(t["id"])
         if job:
             st, phase = "running", (job.get("phase") or "scanning")
+        elif t["id"] in waiting:
+            st, phase = "queued", f"queued · #{waiting[t['id']][1]} in line"
         elif not t["last_scan_at"] and t["last_attempt_at"] and not t["last_attempt_scan_id"] and not t["last_scan_id"]:
             # added with "wait for the schedule" / "don't scan yet": not pending — nothing is meant to scan it now
             st, phase = (("scheduled", "first scan on its schedule") if t["schedule_minutes"] and t["enabled"]
@@ -571,12 +577,14 @@ def _scan_queue():
         if job:
             row.update({"overall": job.get("overall"), "eta": job.get("eta"),
                         "mode": job.get("mode"), "started_at": job.get("started_at"), "job_id": job.get("job_id")})
+        elif t["id"] in waiting:
+            row.update({"queue_id": waiting[t["id"]][0], "queue_position": waiting[t["id"]][1]})
         out.append(row)
     policy.seed_schedule(out)
     for r in out:
         r.pop("last_attempt_at", None)
     _last_scan_profile(out)
-    counts = {"running": 0, "pending": 0, "scheduled": 0, "idle": 0, "blocked": 0}
+    counts = {"running": 0, "queued": 0, "pending": 0, "scheduled": 0, "idle": 0, "blocked": 0}
     for r in out:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
     return {"targets": out, "counts": counts}
@@ -1055,6 +1063,10 @@ def _first_scan_choice(data):
 def _scan_outcome(job):
     """What a seed-added run_scan answer means: started | queued | busy (every scan slot taken, nothing started).
     A negative id is a job queued on a remote scanner; a non-integer answer that says "queued" is a queued scan."""
+    if isinstance(job, tuple):   # scanqueue.submit: ("started", job id) / ("queued", queue id) / ("refused", why)
+        if job[0] == "started":
+            return _scan_outcome(job[1])   # a negative id: queued on a remote scanner
+        return "queued" if job[0] == "queued" else "busy"
     if job is None or job is False:
         return "busy"
     if isinstance(job, int) and not isinstance(job, bool):
@@ -1072,13 +1084,14 @@ def _first_scans(ids, key, s):
     rows = [t for t in _rows_by_ids("SELECT * FROM targets", sorted(set(ids)))]
     jobs, covered, missed = 0, [], []
     src = "seed" if key else None
-    for item in scanner.plan_batches(rows, s):
+    free = max(1, scanqueue.max_scans(s) - sum(1 for j in scanner.jobs_snapshot() if j.get("running")))
+    for item in scanner.spread_batches(scanner.plan_batches(rows, s), free):
         item_ids = [t["id"] for t in item]
         if len(item_ids) == 1:
-            job = scanner.run_scan(item_ids[0], None, trigger="seed-added", mode="full", policy="ondemand",
+            job = scanqueue.submit(item_ids[0], None, trigger="seed-added", mode="full", policy="ondemand",
                                    scan_profile=key, profile_source=src)
         else:
-            job = scanner.run_scan(None, None, trigger="seed-added", mode="full", policy="ondemand",
+            job = scanqueue.submit(None, None, trigger="seed-added", mode="full", policy="ondemand",
                                    target_ids=item_ids, scan_profile=key, profile_source=src)
         if _scan_outcome(job) == "busy":
             missed += item_ids
@@ -1224,16 +1237,22 @@ def add_target(request: Request, data: dict = Body(...)):
     # On-demand policy.
     key = v.get("scan_profile") or None
     if first == "now":
-        job_id = scanner.run_scan(tid, None, trigger="seed-added", mode="full", policy="ondemand",
-                                  scan_profile=key, profile_source="seed" if key else None)
-        outcome = _scan_outcome(job_id)
+        # a slot free: it starts now; every slot busy: it waits in the scan queue and starts when one frees
+        res = scanqueue.submit(tid, None, trigger="seed-added", mode="full", policy="ondemand",
+                               scan_profile=key, profile_source="seed" if key else None,
+                               created_by=auth.actor_name(request))
+        outcome = _scan_outcome(res)
+        job_id = res[1] if outcome == "started" else None
+        queue_id = res[1] if outcome == "queued" else None
     else:
-        job_id, outcome = None, first
+        job_id, outcome, queue_id = None, first, None
         if first in ("schedule", "manual"):
             _defer_first_scan([tid])
     t = db.one("SELECT * FROM targets WHERE id=?", (tid,)) or {}
     nxt = policy.next_run(t, s) if outcome in ("busy", "schedule", "manual", "next_pass") else None
-    msg = {"started": "First scan started", "queued": "First scan queued",
+    pos = scanqueue.position(queue_id) if queue_id else None
+    msg = {"started": "First scan started",
+           "queued": "First scan queued" + (f" — #{pos} in line, it starts when a scan slot frees" if pos else ""),
            "busy": "Every scan slot is busy — the first scan was not started" + (
                "; the scheduler scans it when a slot frees" if nxt else "; run it from Scan Console"),
            "schedule": ("No scan now — first scan when its repeat interval has passed" if nxt else
@@ -1241,7 +1260,7 @@ def add_target(request: Request, data: dict = Body(...)):
            "manual": "Not scanned yet — run it from Scan Console when you are ready",
            "next_pass": "No scan now — the scheduler picks it up on its next pass" if nxt else "No scan now"}[outcome]
     return {"ok": True, "id": tid, "scan_started": outcome in ("started", "queued"), "scan": outcome,
-            "first_scan": first, "job_id": job_id if outcome in ("started", "queued") else None,
+            "first_scan": first, "job_id": job_id, "queue_id": queue_id, "queue_position": pos,
             "scan_profile": key or "", "schedule_minutes": v["schedule_minutes"], "next_scan_at": nxt, "message": msg}
 
 
@@ -1255,6 +1274,8 @@ def edit_target(tid: int, data: dict = Body(...)):
         return {"ok": True, "seed": target_one(tid)}
     sets = ", ".join(f"{k}=?" for k in fields)
     db.get_conn().execute(f"UPDATE targets SET {sets} WHERE id=?", list(fields.values()) + [tid])
+    if "enabled" in fields and not fields["enabled"]:
+        scanqueue.cancel_for_target(tid)   # a disabled seed does not keep its place in the scan queue
     if "criticality" in fields or "surface" in fields:   # both weight the priority of the seed's findings
         priority.refresh([r["ip"] for r in db.rows("SELECT ip FROM hosts WHERE target_id=?", (tid,))], commit=False)
     db.get_conn().commit()
@@ -1298,6 +1319,7 @@ def del_target(tid: int):
     address keeps its data. target-keyed tables (subdomains, DNS, takeovers, scans, identities, BBOT events) are
     removed outright, as is the attribution queue, which keys its rows on the seed."""
     stopped = _stop_seed_scans(tid)
+    scanqueue.cancel_for_target(tid)   # a scan of it still waiting in the queue goes too
     c = db.get_conn()
     ips = [r["ip"] for r in c.execute("SELECT ip FROM hosts WHERE target_id=?", (tid,)).fetchall()]
     for t in ("subdomains", "dns_records", "takeovers", "scans", "scan_engine_failures", "identities", "bbot_events", "bbot_runs"):
@@ -1813,29 +1835,41 @@ def start_scan(request: Request, data: dict = Body(default={})):
         if blocked:
             label = scanner.DEEP_ENGINES[mode]
             raise HTTPException(400, f"{label} {list(blocked.values())[0]} — fix it on the Connectors page first")
-    if groups:   # several seeds: one scan each, as many as the concurrency cap allows
-        jobs, refused = [], []
+    if groups:   # several seeds: one scan each; beyond the free scan slots they wait in the scan queue
+        jobs, queued, refused = [], [], []
         for g_tid, g_ips in sorted(groups.items()):
             t = db.one("SELECT label, enabled FROM targets WHERE id=?", (g_tid,))
             if not t or not t["enabled"]:
                 refused.append(f"{(t or {}).get('label') or g_tid}: seed is disabled")
                 continue
-            jid = scanner.run_scan(g_tid, None, trigger="manual", mode=mode, asset_ips=sorted(g_ips) if g_ips else None, deep=deep,
-                                   policy="ondemand", scan_profile=chosen, seed_profiles=seed_profiles,
-                                   **_names_of(asset_names, g_ips))
-            if jid is None:
-                refused.append(f"{t['label']}: {scanner.refusal_reason(g_tid)}")
-            else:
+            how, jid = scanqueue.submit(g_tid, None, trigger="manual", mode=mode,
+                                        asset_ips=sorted(g_ips) if g_ips else None, deep=deep, policy="ondemand",
+                                        scan_profile=chosen, seed_profiles=seed_profiles,
+                                        created_by=auth.actor_name(request), **_names_of(asset_names, g_ips))
+            if how == "started":
                 jobs.append(jid)
+            elif how == "queued":
+                queued.append(jid)
+            else:
+                refused.append(f"{t['label']}: {jid}")
         refused += [not_scanned] if not_scanned else []
-        return {"ok": bool(jobs), "mode": mode, "profile": chosen, **plan, "job_id": jobs[0] if jobs else None,
-                "jobs": jobs, "started": len(jobs),
-                "refused": refused, "message": "; ".join(refused) if refused else ""}
-    job_id = scanner.run_scan(tid, None, trigger="manual", mode=mode, asset_ips=asset_ips or None, deep=deep, policy="ondemand",
-                              scan_profile=scan_profile, profile_source=profile_source, seed_profiles=seed_profiles,
-                              **_names_of(asset_names, asset_ips))
-    if job_id is None:
-        return {"ok": False, "message": scanner.refusal_reason(tid), **plan}
+        msg = "; ".join(([f"{len(queued)} queued — each starts when a scan slot frees"] if queued else []) + refused)
+        return {"ok": bool(jobs or queued), "mode": mode, "profile": chosen, **plan, "job_id": jobs[0] if jobs else None,
+                "jobs": jobs, "started": len(jobs), "queued": len(queued), "queue_ids": queued,
+                "refused": refused, "message": msg}
+    how, job_id = scanqueue.submit(tid, None, trigger="manual", mode=mode, asset_ips=asset_ips or None, deep=deep,
+                                   policy="ondemand", scan_profile=scan_profile, profile_source=profile_source,
+                                   seed_profiles=seed_profiles, created_by=auth.actor_name(request),
+                                   **_names_of(asset_names, asset_ips))
+    if how == "refused":
+        return {"ok": False, "message": job_id, **plan}
+    if how == "queued":
+        pos = scanqueue.position(job_id)
+        busy = (scanner.refusal_reason(tid) or "").startswith("This target")
+        why = "this seed is being scanned now" if busy else "every scan slot is busy"
+        return {"ok": True, "queued": True, "queue_id": job_id, "queue_position": pos, "job_id": None, "mode": mode,
+                "profile": scan_profile, **plan,
+                "message": f"Queued{f' (#{pos} in line)' if pos else ''} — {why}; it starts as soon as it can"}
     if job_id < 0:   # remote-only console: queued on a scanner
         node = db.one("SELECT n.name FROM remote_jobs j JOIN scanner_nodes n ON n.id=j.node_id WHERE j.id=?", (-job_id,)) or {}
         return {"ok": True, "mode": mode, "profile": scan_profile, **plan, "job_id": job_id, "remote_job_id": -job_id,
@@ -1864,7 +1898,10 @@ def scan_profiles():
     (what a run without a profile does). Each scan row's scan_profile says which one a past run used."""
     key = policy.cadence_profile_key("ondemand")
     policy.ensure_default_profile()
-    return {"profiles": [p for p in policy.profiles_brief() if not p.get("builtin")], "ondemand_profile": key,
+    brief = policy.profiles_brief()
+    return {"profiles": [p for p in brief if not p.get("builtin")], "ondemand_profile": key,
+            # a seed's own profile (Add seeds, Scan Console Profile column) can be any profile, built-in ones included
+            "seed_profiles": brief,
             "ondemand_profile_name": policy.profile_name(key) or "On-demand policy (custom steps)",
             # what POST /api/easm/scan's `profile` takes besides a profile key
             "choices": [{"key": "seed", "label": "Seed's own profile", "default": True,
@@ -2106,8 +2143,35 @@ def scan_status():
     running = [v for v in views if v.get("running")]
     return {"running": bool(running), "running_count": len(running), "jobs": views,
             "remote_jobs": remote_jobs,
-            "max_concurrent": int(db.get_settings().get("max_concurrent_scans") or 3),
+            "max_concurrent": scanqueue.max_scans(), "queued": _queue_views(),
             "runs": _with_profile_label(db.rows("SELECT * FROM scans ORDER BY id DESC LIMIT 20"))}
+
+
+def _queue_views():
+    """Scans waiting for a free slot, oldest first (easm/scanqueue.py)."""
+    out = []
+    for i, r in enumerate(scanqueue.queued_rows()):
+        ids = json.loads(r.get("target_ids") or "[]")
+        out.append({"queue_id": r["id"], "position": i + 1, "target_id": r["target_id"], "target_ids": ids,
+                    "target": r.get("target_label") or (f"batch of {len(ids)} seeds" if ids else "all enabled seeds"),
+                    "mode": r["mode"], "trigger": r["trigger"], "scan_profile": r["scan_profile"],
+                    "queued_at": r["created_at"], "created_by": r.get("created_by") or ""})
+    return out
+
+
+@app.get("/api/easm/scan/queue")
+def scan_queue_list():
+    """The scan queue: scans waiting for a free slot, and the pool size."""
+    running = sum(1 for j in scanner.jobs_snapshot() if j.get("running"))
+    return {"rows": _queue_views(), "max_concurrent": scanqueue.max_scans(), "running": running}
+
+
+@app.delete("/api/easm/scan/queue/{qid}")
+def scan_queue_remove(qid: int, request: Request):
+    auth.set_audit(request, target=f"scan queue {qid}")
+    if not scanqueue.cancel(qid):
+        raise HTTPException(409, "That scan is no longer waiting in the queue")
+    return {"ok": True, "message": "Removed from the scan queue"}
 
 
 def _with_profile_label(rows):
@@ -4419,8 +4483,8 @@ _NUM_SETTINGS = {
     "testssl_timeout": (20, 1800), "katana_timeout": (15, 1800), "udp_host_timeout": (15, 3600),
     "nuclei_crawled_urls": (0, 1), "nuclei_system_resolvers": (0, 1),
     "passive_max_ips": (0, 1048576), "passive_name_ips_max": (0, 65536), "max_scope": (1, 16777216), "screenshot_cap": (0, 10000),
-    "page_shots_per_host": (0, 100), "max_concurrent_scans": (1, 16), "nvd_max_lookups": (0, 1000),
-    "port_close_misses": (1, 10), "max_tool_procs": (1, 64), "mirror_pages_per_host": (0, 2000),
+    "page_shots_per_host": (0, 100), "max_concurrent_scans": (0, 64), "nvd_max_lookups": (0, 1000),
+    "port_close_misses": (1, 10), "max_tool_procs": (0, 64), "mirror_pages_per_host": (0, 2000),
     "siem_push_minutes": (0, 1440), "export_hours": (1, 720), "export_keep": (1, 365), "report_hours": (1, 720),
     "bbot_timeout": (10, 3600),             # read with int() per seed: an unvalidated value crashed every BBOT scan
     "findomain_timeout": (5, 1800), "gospider_timeout": (5, 1800), "xnlinkfinder_timeout": (5, 1800),
@@ -4434,7 +4498,7 @@ _NUM_SETTINGS = {
     # scale settings (batch scans, streamed discovery, resume). scan_batch_seeds stays within 4,096: the laptop sync
     # gives each seed of a batch the push id BATCH_BASE + scan id * 4,096 + its index (easm/sync.py)
     "scan_batch_ips": (0, 65536), "scan_batch_seeds": (1, 4096), "daily_spread": (0, 1),
-    "discovery_batch_ips": (0, 65536), "discovery_stream_ips": (0, 16777216), "discovery_parallel": (1, 16),
+    "discovery_batch_ips": (0, 65536), "discovery_stream_ips": (0, 16777216), "discovery_parallel": (0, 16),
     "discovery_stream_hosts": (0, 4096), "udp_batch_hosts": (1, 1024), "udp_workers": (1, 16),
     "silent_verify_batch": (1, 4096), "post_workers": (1, 32), "resume_interrupted_minutes": (0, 10080),
     "resume_window_hours": (0, 720), "full_sweep_batch_one_stage": (0, 1),

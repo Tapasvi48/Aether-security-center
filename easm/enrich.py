@@ -1840,10 +1840,22 @@ def zap_probe(ip, port, scheme, timeout=None, include_info=None):
             fh.write(zap_plan(url, work, os.path.basename(final_path), include_info=include_info,
                               partial_file=os.path.basename(partial_path)))
         cmd, cwd, env = zap_command(exe, plan, os.path.join(work, "home"))
-        with _zap_semaphore():
+        zsem = _zap_semaphore()
+        # the wait for a ZAP slot stays cancellable: a cancelled scan used to sit behind other scans' ZAP runs (up to
+        # zap_timeout each) before it could stop
+        ev = jobctx.current_cancel()
+        while not zsem.acquire(timeout=0.5):
+            if ev is not None and ev.is_set():
+                sink = _engine_sink.get()
+                if sink is not None:
+                    sink.add("zap")   # did not answer: last scan's ZAP findings are not closed by this silence
+                return []
+        try:
             started = time.time()
             # partial=True: a run ended by its limit still hands back what it printed (the spider's lines)
             out = _run(cmd, timeout=timeout, engine="zap", cwd=cwd, env=env, partial=True)
+        finally:
+            zsem.release()
         report, complete = None, False
         for path, whole in ((final_path, True), (partial_path, False)):
             try:

@@ -62,6 +62,14 @@ def iso(d=None):
 
 def get_conn():
     c = getattr(_local, "conn", None)
+    if c is not None and getattr(_local, "path", DB_PATH) != DB_PATH:
+        # DB_PATH moved (tests give each case its own file; a long-lived worker thread, such as a web worker, kept
+        # its connection to the old file and read and wrote the wrong database)
+        try:
+            c.close()
+        except sqlite3.Error:
+            pass
+        c = _local.conn = None
     if c is None:
         os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
         # isolation_level=None -> autocommit: every statement commits immediately, so a write holds SQLite's single
@@ -71,6 +79,7 @@ def get_conn():
         # write hit "database is locked" past the busy timeout. The explicit .commit() calls elsewhere are harmless
         # no-ops in this mode. No code uses `with conn:` or rollback(), so there is nothing relying on deferred txns.
         c = _local.conn = sqlite3.connect(DB_PATH, timeout=30, isolation_level=None)
+        _local.path = DB_PATH
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA busy_timeout=30000")  # wait up to 30s for the lock instead of erroring immediately
         c.execute("PRAGMA journal_mode=WAL")
@@ -258,6 +267,14 @@ CREATE TABLE IF NOT EXISTS sync_pushes (
   scan_id INTEGER, remote_job_id INTEGER, created_at TEXT, PRIMARY KEY (node_id, source_scan_id));
 CREATE INDEX IF NOT EXISTS ix_remote_jobs_status ON remote_jobs(status, id);
 CREATE INDEX IF NOT EXISTS ix_remote_jobs_target ON remote_jobs(target_id, status);
+-- scans waiting for a free slot (easm/scanqueue.py): started oldest first as soon as a scan slot frees
+CREATE TABLE IF NOT EXISTS scan_queue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, target_id INTEGER, target_ids TEXT, mode TEXT, policy TEXT, profile TEXT,
+  scan_profile TEXT, profile_source TEXT, seed_profiles INTEGER DEFAULT 1, trigger TEXT, deep INTEGER DEFAULT 0,
+  asset_ips TEXT, asset_names TEXT, status TEXT DEFAULT 'queued', job_id INTEGER, message TEXT,
+  created_at TEXT, started_at TEXT, created_by TEXT);
+CREATE INDEX IF NOT EXISTS ix_scan_queue_status ON scan_queue(status, id);
+CREATE INDEX IF NOT EXISTS ix_scan_queue_target ON scan_queue(target_id, status);
 """
 
 DEFAULT_SETTINGS = {
@@ -488,7 +505,8 @@ DEFAULT_SETTINGS = {
     "artifact_max_rows": "2000",            # most command rows one scan may persist (live view keeps the latest 200)
     "artifact_max_mb": "16",                # most output bytes one scan may persist, across all of its commands
     "artifact_retention_days": "30",       # prune stored command artifacts older than this; live scan view is unaffected
-    "max_tool_procs": "12",                # process-wide cap on concurrent heavy scan tools (nmap/masscan/naabu/nuclei) across all scans
+    "max_tool_procs": "0",                 # process-wide cap on concurrent heavy scan tools (nmap/masscan/naabu/nuclei) across all
+                                           # scans; 0 = auto: 3 per CPU, 12-48 (easm/scanqueue.py auto_tool_procs)
     "scan_exclusions": "",                 # never send packets here: comma/space list of IPs, CIDRs or a-b ranges (overrides any seed)
     "cdn_skip_full_sweep": "1",            # CDN-check IPs before the sweep; CDN / shared-edge IPs get the top-port sweep only
     # ---- scale (large ranges) ----
@@ -498,7 +516,9 @@ DEFAULT_SETTINGS = {
     "screenshot_cap": "60",                # most web screenshots to capture per scan (keeps big scans bounded)
     "page_shots_per_host": "8",            # extra screenshots of crawled pages per web host (0 = service landing page only)
     "mirror_pages_per_host": "100",        # pages the site mirror keeps per web host (the mirror stores each page's HTML)
-    "max_concurrent_scans": "3",           # how many scans may run at the same time
+    "max_concurrent_scans": "0",           # how many scans run at the same time (the worker pool); more wait in the
+                                           # scan queue and start as slots free. 0 = auto: 2 per CPU, at most one per
+                                           # 0.6 GB of memory, 2-24 (easm/scanqueue.py auto_scans). Was 3, no queue.
     # ---- daily capacity (1,000-2,000 addresses a day from one scanner; easm/scanner.py scheduler + pipeline) ----
     "scan_batch_ips": "512",               # the scheduler packs due seeds of up to this many addresses each into one
                                            # batch scan of at most this many addresses (one masscan, one shared
@@ -512,7 +532,7 @@ DEFAULT_SETTINGS = {
     "discovery_stream_ips": "4096",        # a large range is swept in blocks of this many addresses, one after another,
                                            # and each block's live hosts go on to nmap while the next block is swept
                                            # (0 = sweep the whole range before nmap starts)
-    "discovery_parallel": "1",             # discovery sweeps (masscan / naabu runs) at once across ALL scans; each
+    "discovery_parallel": "4",             # discovery sweeps (masscan / naabu runs) at once across ALL scans; each
                                            # sends fast_rate / this, so the wire rate is fast_rate whatever runs
     "discovery_stream_hosts": "16",        # a 65,535-port sweep of many hosts runs in groups of this many, and each
                                            # group's hosts go on to nmap as soon as it is done (0 = one run)
@@ -606,6 +626,20 @@ def _raise_testssl_limit(c):
         return
     c.execute("UPDATE settings SET value=? WHERE key='testssl_timeout' AND value='90'", (DEFAULT_SETTINGS["testssl_timeout"],))
     c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, '1')", (_TESTSSL_LIMIT_MARK,))
+
+
+_SCAN_POOL_MARK = "migration_scan_pool_auto"
+
+
+def _scan_pool_auto(c):
+    """v25 scan pool: an install that still holds the old fixed defaults (3 scans at once, 12 heavy tools, 1 discovery
+    sweep at a time) moves to the new ones once: auto-sized pool and tool cap, 4 sweeps. A value chosen by hand (any
+    other value, or the old one set again after this has run) stays."""
+    if c.execute("SELECT 1 FROM settings WHERE key=?", (_SCAN_POOL_MARK,)).fetchone():
+        return
+    for key, old in (("max_concurrent_scans", "3"), ("max_tool_procs", "12"), ("discovery_parallel", "1")):
+        c.execute("UPDATE settings SET value=? WHERE key=? AND value=?", (DEFAULT_SETTINGS[key], key, old))
+    c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, '1')", (_SCAN_POOL_MARK,))
 
 
 _PORT_SCANNED_MARK = "migration_port_scanned_at"
@@ -892,6 +926,7 @@ def init_db(recover=True):
         c.execute("DELETE FROM subdomains WHERE host=?", (h,))
     _raise_bbot_limit(c)
     _raise_testssl_limit(c)
+    _scan_pool_auto(c)
     _backfill_port_scanned(c)
     for k, v in DEFAULT_SETTINGS.items():
         c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?,?)", (k, v))

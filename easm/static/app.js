@@ -674,7 +674,7 @@ const SEED_REPEAT = [[0, "Manual"], [360, "Every 6 h"], [720, "Every 12 h"], [14
    now, Weekly for repeat scans), then the profiles a run can pick. A key the list lacks (deleted) stays shown. */
 function seedProfileOptions(cur, curName) {
   const pol = state.ondemandProfile && state.ondemandProfile !== "custom" ? ` (${profileLabel(state.ondemandProfile)})` : "";
-  const list = state.scanProfiles || [];
+  const list = state.seedProfiles || state.scanProfiles || [];   // built-in profiles (Fast … Complete) and your own
   const extra = cur && !list.some((p) => p.key === cur) ? `<option value="${esc(cur)}" selected>${esc(curName || cur)}</option>` : "";
   return `<option value=""${cur ? "" : " selected"}>Default — policy${esc(pol)}</option>` + list.map((p) => `<option value="${esc(p.key)}" title="${esc(p.note || "")}"${p.key === cur ? " selected" : ""}>${esc(p.label)}</option>`).join("") + extra;
 }
@@ -682,7 +682,7 @@ function seedProfileOptions(cur, curName) {
 const PROFILE_FALLBACK = [["fast", "Fast"], ["basic", "Basic"], ["medium", "Medium"], ["standard", "Standard"], ["complete", "Complete"]];
 function profileLabel(k) { const p = (state.scanProfiles || []).find((x) => x.key === k); return p ? p.label : ((PROFILE_FALLBACK.find(([x]) => x === k) || [])[1] || k); }
 async function loadScanProfiles() {   // fetched on each Scan Console visit: the On-demand policy's profile can change
-  try { const d = await api("/scan/profiles"); state.scanProfiles = d.profiles || []; state.ondemandProfile = d.ondemand_profile || ""; }
+  try { const d = await api("/scan/profiles"); state.scanProfiles = d.profiles || []; state.seedProfiles = d.seed_profiles || null; state.ondemandProfile = d.ondemand_profile || ""; }
   catch (_e) { if (!state.scanProfiles) state.scanProfiles = PROFILE_FALLBACK.map(([key, label]) => ({ key, label, note: "" })); }
   return state.scanProfiles;
 }
@@ -2755,19 +2755,20 @@ const VIEWS = {
 
   async dashboard(v) {
     /* Scan Console (Dashboard 2) — Rapid7 Tasks layout: status tabs over a live task list, one task per seed. */
-    const TABS = [["all", "All"], ["active", "Active"], ["processing", "Processing"], ["scheduled", "Scheduled"], ["recurring", "Recurring"], ["failed", "Failed"], ["completed", "Completed"]];
+    const TABS = [["all", "All"], ["active", "Active"], ["queued", "Queued"], ["processing", "Processing"], ["scheduled", "Scheduled"], ["recurring", "Recurring"], ["failed", "Failed"], ["completed", "Completed"]];
     if (!TABS.some(([k]) => k === state.scTab)) state.scTab = "all";
     let SQ = { targets: [] }, s = { jobs: [], runs: [] };
     const build = () => { const live = {}; (s.jobs || []).filter((j) => j.running).forEach((j) => { if (j.target_id) live[j.target_id] = j; });
       return (SQ.targets || []).map((t) => ({ ...t, job: live[t.id] || null, live: live[t.id] ? "running" : t.status, lastSt: t.last_scan_status ? (LST[t.last_scan_status] ? t.last_scan_status : "other") : (t.last_scan_at ? "ok" : "never"), lastAt: t.last_run_at || t.last_scan_at, recurring: !!t.schedule_minutes })); };
     const inTab = (rows, tab) => tab === "all" ? rows
       : tab === "active" ? rows.filter((r) => r.live === "running")
-      : tab === "processing" ? rows.filter((r) => r.live === "pending")
+      : tab === "queued" ? rows.filter((r) => r.live === "queued")
+      : tab === "processing" ? rows.filter((r) => r.live === "pending" || r.live === "queued")
       : tab === "scheduled" ? rows.filter((r) => r.live === "scheduled")
       : tab === "recurring" ? rows.filter((r) => r.recurring)
       : tab === "failed" ? rows.filter((r) => r.lastSt === "error" || r.lastSt === "cancelled")
       : rows.filter((r) => r.lastSt === "ok" && r.live !== "running");
-    const STP = { running: ["Running", "#2f6bed", "#e7ecfe"], pending: ["Pending", "#c77700", "#fdf1e7"], scheduled: ["Scheduled", "#2b4bf2", "#eef3fb"], idle: ["Idle", "#6b7280", "#eef0f3"] };
+    const STP = { running: ["Running", "#2f6bed", "#e7ecfe"], queued: ["Queued", "#c77700", "#fdf1e7"], pending: ["Pending", "#c77700", "#fdf1e7"], scheduled: ["Scheduled", "#2b4bf2", "#eef3fb"], idle: ["Idle", "#6b7280", "#eef0f3"] };
     const LST = { ok: ["Completed", "#1e7f4f", "#dcefe4", "check-circle"], error: ["Failed", "#b3261e", "#fbe9e1", "warning-octagon"], cancelled: ["Cancelled", "#6b7280", "#eef0f3", "prohibit"], never: ["Never run", "#6b7280", "#eef0f3", "question"], other: ["Ended", "#6b7280", "#eef0f3", "clock"] };
     const pill = (m) => `<span class="inline-flex items-center gap-1.5 rounded-[5px] px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap" style="color:${m[1]};background:${m[2]}">${m[3] ? ph(m[3], "text-[11px]") : ""}${m[0]}</span>`;
     const ring = (pct) => { const R = 15, C = 2 * Math.PI * R, off = C * (1 - Math.min(100, Math.max(0, pct || 0)) / 100);
@@ -2783,7 +2784,7 @@ const VIEWS = {
       const cadSel = `<select data-sc-cad="${r.id}" class="h-8 rounded-lg border border-border bg-white px-2 text-[12px] text-fg2 outline-none focus:border-borderStrong cursor-pointer">${CAD.map(([mv, ml]) => `<option value="${mv}" ${mv === (r.schedule_minutes || 0) ? "selected" : ""}>${ml}</option>`).join("")}${known || !r.schedule_minutes ? "" : `<option value="${r.schedule_minutes}" selected>Every ${Math.round(r.schedule_minutes / 60)} hours</option>`}</select>`;
       return `<tr class="border-b border-border/50 last:border-0 hover:bg-surface2/40 align-middle">
         <td class="pl-5 pr-2 py-3"><a href="#assets?target=${r.id}" class="block text-[12.5px] font-medium text-fg hover:text-accent truncate max-w-[240px]" title="${esc(r.label || r.value)}">${esc(r.label || r.value)}</a><span class="block font-mono text-[11px] text-muted truncate max-w-[240px]">${esc(r.value)}</span></td>
-        <td class="px-2 py-3"><div class="flex items-center gap-2.5">${r.live === "running" ? ring(pct) : `<span class="size-9 shrink-0 grid place-items-center text-muted">${ph(r.live === "scheduled" ? "calendar-dots" : r.live === "pending" ? "hourglass-medium" : "pause-circle", "text-[17px]")}</span>`}<span class="min-w-0">${pill(st)}<span class="block text-[11px] text-muted mt-1 truncate max-w-[170px]">${phase}</span></span></div></td>
+        <td class="px-2 py-3"><div class="flex items-center gap-2.5">${r.live === "running" ? ring(pct) : `<span class="size-9 shrink-0 grid place-items-center text-muted">${ph(r.live === "scheduled" ? "calendar-dots" : (r.live === "pending" || r.live === "queued") ? "hourglass-medium" : "pause-circle", "text-[17px]")}</span>`}<span class="min-w-0">${pill(st)}<span class="block text-[11px] text-muted mt-1 truncate max-w-[170px]">${phase}</span></span></div></td>
         <td class="px-2 py-3 text-fg2 whitespace-nowrap text-[12px] capitalize">${esc((r.job && r.job.mode) || r.kind || "full")}</td>
         <td class="px-2 py-3 whitespace-nowrap">${pill(LST[r.lastSt] || LST.never)}<span class="block text-[11px] text-muted mt-1" title="${r.lastAt ? esc(tsDate(r.lastAt).toLocaleString()) : ""}">${r.lastAt ? rel(r.lastAt) : "—"}${r.lastSt !== "ok" && r.last_ok_at ? ` · last OK ${rel(r.last_ok_at)}` : ""}</span></td>
         <td class="px-2 py-3">${profSel(r)}</td>
@@ -2791,6 +2792,7 @@ const VIEWS = {
         <td class="px-2 py-3">${nodeSel(r)}</td>
         <td class="pl-2 pr-5 py-3 text-right whitespace-nowrap">
           <button data-sc-run="${r.id}" class="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-accent text-white text-[12px] font-medium hover:bg-accent/90 transition-colors">${ph("play", "text-[12px]")}Run now</button>
+          ${r.live === "queued" && r.queue_id ? `<button data-sc-unq="${r.queue_id}" class="ml-1.5 inline-flex items-center h-8 px-2.5 rounded-lg border border-border text-fg2 text-[12px] font-medium hover:border-borderStrong transition-colors" title="Take this scan out of the queue">Remove from queue</button>` : ""}
           ${r.job ? `<button data-sc-cancel="${r.job.job_id}" class="ml-1.5 inline-flex items-center h-8 px-2.5 rounded-lg border border-crit/30 text-crit text-[12px] font-medium hover:bg-crit/10 transition-colors">Cancel</button>` : ""}
           ${isAdmin_ ? `<button data-sc-del="${r.id}" class="ml-1.5 inline-grid place-items-center size-8 align-middle rounded-lg border border-border text-muted hover:text-crit hover:border-crit/40 transition-colors" title="Delete this seed and its scan configuration">${ph("trash", "text-[14px]")}</button>` : ""}
           ${r.job ? `<a href="#artifacts?job=${r.job.job_id}" class="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-border text-[12px] text-fg2 hover:border-borderStrong transition-colors ml-1.5" title="Commands this scan ran">${ph("scroll", "text-[12px]")}Artifacts</a>` : ""}</td></tr>`;
@@ -2809,6 +2811,7 @@ const VIEWS = {
       <div class="card overflow-hidden">
         <div class="px-4 pt-3.5 flex flex-wrap items-center gap-2 border-b border-border">
           <div class="flex items-center gap-1 flex-wrap pb-3" id="sc-tabs"></div>
+          <span id="sc-pool" class="pb-3 text-[12px] text-muted tnum" title="Scans that run at the same time (Settings: max_concurrent_scans, 0 = sized from this machine). More wait in the queue and start as slots free."></span>
           <div class="ml-auto flex items-center gap-2 pb-3">
             <label class="inline-flex items-center gap-2 h-8 px-2.5 rounded-lg border border-border bg-white text-[12.5px] text-fg2 cursor-pointer select-none" title="The full scan always runs. Turn this on to also run the deep vulnerability scan (Nessus / OpenVAS) with it.">
               <input id="sc-deep" type="checkbox" class="size-4 accent-[#2b4bf2]" ${state.deepScan ? "checked" : ""}/>Include deep scan</label>
@@ -2828,6 +2831,8 @@ const VIEWS = {
         + kpi(rows, n("scheduled"), "Scheduled", "", "calendar-dots", "scheduled")
         + kpi(rows, n("failed"), "Failed", n("failed") ? "text-crit" : "text-good", "warning-octagon", "failed")
         + kpi(rows, n("completed"), "Completed", "", "seal-check", "completed");
+      { const busyN = (s.jobs || []).filter((j) => j.running && !j.remote).length, qn = (s.queued || []).length;
+        const pool = $("#sc-pool", v); if (pool) pool.textContent = s.max_concurrent ? `${busyN} of ${s.max_concurrent} scan slots busy${qn ? ` · ${qn} queued` : ""}` : ""; }
       $("#sc-tabs", v).innerHTML = TABS.map(([k, l]) => `<button data-sc-tab="${k}" class="h-8 px-3 rounded-lg text-[12.5px] font-medium transition-colors ${state.scTab === k ? "bg-accent/10 text-accent" : "text-fg2 hover:bg-surface2"}">${l}<span class="ml-1.5 tnum ${state.scTab === k ? "text-accent/70" : "text-muted"}">${n(k)}</span></button>`).join("");
       const list = inTab(rows, state.scTab);
       $("#sc-rows", v).innerHTML = list.length ? list.map(rowHtml).join("") : emptyRow(8, state.scTab === "all" ? "No seeds yet — add one from External Attack Surface → Seeds." : `Nothing in ${state.scTab}.`, state.scTab === "all" ? ["Add seeds", "#attacksurface?tab=seeds"] : null);
@@ -2852,6 +2857,7 @@ const VIEWS = {
       if (typeof window.scanliveDash === "function") window.scanliveDash(v, s);   // live stage timing (scanlive.js)
       v.querySelectorAll("[data-sc-tab]").forEach((b) => b.onclick = () => { state.scTab = b.dataset.scTab; paint(); });
       v.querySelectorAll("[data-sc-run]").forEach((b) => b.onclick = () => startScan(+b.dataset.scRun));
+      v.querySelectorAll("[data-sc-unq]").forEach((b) => b.onclick = async () => { b.disabled = true; try { const r = await api(`/scan/queue/${b.dataset.scUnq}`, { method: "DELETE" }); toast(r.message || "Removed from the scan queue"); load(); } catch (e) { toast(e.message, true); b.disabled = false; } });
       v.querySelectorAll("[data-sc-cancel]").forEach((b) => b.onclick = async () => { b.disabled = true; try { const r = await api(`/scan/${b.dataset.scCancel}/cancel`, { method: "POST" }); toast(r.message || "Cancellation requested"); load(); } catch (e) { toast(e.message, true); b.disabled = false; } });
       v.querySelectorAll("[data-sc-node]").forEach((sel) => sel.onchange = async () => {
         try { await api(`/targets/${sel.dataset.scNode}`, { method: "PUT", body: { scanner_id: sel.value ? +sel.value : null } }); toast(sel.value ? `Scans of this seed now run on ${sel.options[sel.selectedIndex].text}` : "This seed uses the default scanner again"); load(); }

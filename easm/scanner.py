@@ -389,6 +389,19 @@ _TOOL_SEM = {"sem": None}
 _TOOL_SEM_LOCK = threading.Lock()
 
 
+def tool_cap(s=None):
+    """The heavy-tool cap in force: max_tool_procs, 0 = auto (scanqueue.auto_tool_procs). Read as a bare int, the
+    auto value 0 made every scan's verify pool one nmap wide."""
+    try:
+        n = int((s if s is not None else db.get_settings()).get("max_tool_procs") or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n <= 0:
+        from . import scanqueue
+        n = scanqueue.auto_tool_procs()
+    return max(1, min(64, n))
+
+
 def _tool_semaphore():
     """Process-wide cap on concurrently running packet-heavy tools. Each scan already bounds its own pools, but three
     concurrent scans × 2 seed workers × 8 nmap verifiers could launch ~50 raw-socket scanners at once — that saturates
@@ -396,14 +409,7 @@ def _tool_semaphore():
     `max_tool_procs`."""
     with _TOOL_SEM_LOCK:
         if _TOOL_SEM["sem"] is None:
-            try:
-                n = int(db.get_settings().get("max_tool_procs") or 0)
-            except (TypeError, ValueError):
-                n = 0
-            if n <= 0:   # 0 = auto: sized from this machine's CPUs (scanqueue.auto_tool_procs)
-                from . import scanqueue
-                n = scanqueue.auto_tool_procs()
-            _TOOL_SEM["sem"] = threading.BoundedSemaphore(max(1, min(64, n)))
+            _TOOL_SEM["sem"] = threading.BoundedSemaphore(tool_cap())
         return _TOOL_SEM["sem"]
 
 
@@ -1252,6 +1258,25 @@ def skipped_port_set(targets):
     return out
 
 
+def _given_ports(targets):
+    """The ports of the targets a nuclei run was given (a URL without a port: 80 for http, 443 for https)."""
+    out = set()
+    for t in targets:
+        t = str(t).strip()
+        if not t:
+            continue
+        u = urlparse(t if "//" in t else "tcp://" + t)
+        try:
+            port = u.port
+        except ValueError:
+            port = None
+        if port is None and u.scheme in ("http", "https"):
+            port = 443 if u.scheme == "https" else 80
+        if port:
+            out.add(port)
+    return out
+
+
 def _run_nuclei(ip, ports, phase, cancel_event=None, extra_urls=None, status=None, s=None, names=()):
     """Non-intrusive nuclei templates, in two passes per host. Returns vuln dicts.
 
@@ -1340,7 +1365,12 @@ def _nuclei_pass_inner(targets, kind, cancel_event, st, s):
             # silence about everything else must never close older nuclei findings (the clamp used to read rc=1
             # with an output file as success).
             st["status"] = "ok" if proc.returncode == 0 else "error"
-            skipped = nuclei_skipped_targets(proc.stderr)
+            # Only the targets this run was given count. Templates for one product probe its own port (Spark UI
+            # :4040, …); on a host where that port is closed nuclei logs "Skipped ip:4040 … unresponsive", and that
+            # was read as nuclei giving up on the host's real services: every scan of an ordinary web server was
+            # "partial" (bench: 20 of 20 scans).
+            given = _given_ports(targets)
+            skipped = [t for t in nuclei_skipped_targets(proc.stderr) if not given or skipped_port_set([t]) <= given]
             if skipped:
                 # nuclei dropped targets it judged unresponsive and still exited 0: an incomplete run, never "clean"
                 st["skipped"] = skipped
@@ -1890,9 +1920,10 @@ def _discovery_slots(s):
     (discovery_parallel). Each sweep sends fast_rate / slots, so the rate on the wire is fast_rate however many scans
     and seeds sweep at the same time — before, every scan and every seed worker sent the whole fast_rate."""
     try:
-        n = max(1, min(16, int(s.get("discovery_parallel") or 1)))
+        n = int(s.get("discovery_parallel") or 0)
     except (TypeError, ValueError):
-        n = 1
+        n = 0
+    n = max(1, min(16, n if n > 0 else 4))   # 0 = auto: 4
     with _DISC_SEM_LOCK:
         if _DISC_SEM["sem"] is None or _DISC_SEM["n"] != n:
             _DISC_SEM["sem"], _DISC_SEM["n"] = threading.BoundedSemaphore(n), n
@@ -1903,28 +1934,46 @@ def _fast_discover(value, profile, s, phase, cancel_event=None, ports=None, erro
                    notes=None):
     """One discovery sweep, run when a process-wide discovery slot is free (`_discovery_slots`)."""
     sem, slots = _discovery_slots(s)
-    while not sem.acquire(timeout=0.5):
-        if cancel_event is not None and cancel_event.is_set():
-            raise ScanCancelled("Cancelled by user while waiting for a discovery slot")
+    with _DISC_SEM_LOCK:
+        _DISC_ACTIVE["n"] += 1
     try:
-        if slots > 1:
-            s = dict(s, fast_rate=str(max(1, ratebudget.discovery_rate(s) // slots)))
-        if notes is None:   # the scan's own list (the job's), so the worker's notes say why a lane fell back
-            job = _job_for_event(cancel_event)
-            notes = job.setdefault("disc_notes", []) if job is not None else None
-        v4, v6 = split_family(value)
-        if dial_capped(s):
-            got = _capped_discover(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)
-            if got is not None:
-                return got, "nmap"
-        if not v6:
-            return _fast_discover_run(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)
-        found, src = _fast_discover_run(v4, profile, s, phase, cancel_event, ports, errors, exclude, status,
-                                        notes) if v4 else ({}, "nmap")
-        found = {**found, **_discover_v6(v6, s, phase, cancel_event, ports, errors, exclude)}
-        return found, src
+        while not sem.acquire(timeout=0.5):
+            if cancel_event is not None and cancel_event.is_set():
+                raise ScanCancelled("Cancelled by user while waiting for a discovery slot")
+        try:
+            return _fast_discover_slot(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes,
+                                       slots)
+        finally:
+            sem.release()
     finally:
-        sem.release()
+        with _DISC_SEM_LOCK:
+            _DISC_ACTIVE["n"] -= 1
+
+
+_DISC_ACTIVE = {"n": 0}   # sweeps running or waiting for a slot right now, across every scan of this process
+
+
+def _fast_discover_slot(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes, slots):
+    # Each sweep sends its share of fast_rate, so the wire rate stays fast_rate however many sweep at once. The
+    # share is taken over the sweeps running or waiting NOW (at most `slots`): a sweep alone gets the whole rate.
+    # A fixed fast_rate / discovery_parallel made a lone sweep crawl once discovery_parallel was raised.
+    with _DISC_SEM_LOCK:
+        sharers = max(1, min(slots, _DISC_ACTIVE["n"]))
+    s = dict(s, fast_rate=str(max(1, ratebudget.discovery_rate(s) // sharers)))   # never above scan_rate_pps
+    if notes is None:   # the scan's own list (the job's), so the worker's notes say why a lane fell back
+        job = _job_for_event(cancel_event)
+        notes = job.setdefault("disc_notes", []) if job is not None else None
+    v4, v6 = split_family(value)
+    if dial_capped(s):
+        got = _capped_discover(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)
+        if got is not None:
+            return got, "nmap"
+    if not v6:
+        return _fast_discover_run(value, profile, s, phase, cancel_event, ports, errors, exclude, status, notes)
+    found, src = _fast_discover_run(v4, profile, s, phase, cancel_event, ports, errors, exclude, status,
+                                    notes) if v4 else ({}, "nmap")
+    found = {**found, **_discover_v6(v6, s, phase, cancel_event, ports, errors, exclude)}
+    return found, src
 
 
 def keep_silent_host(c, rows, scan_id=None, at=None):
@@ -6265,7 +6314,7 @@ def _worker_body(job, target_id, profile, trigger, mode="full", asset_ips=None, 
             dx_pool = ThreadPoolExecutor(max_workers=min(tgt_workers, max(1, len(units) + len(chained))),
                                          thread_name_prefix=f"easm-disc-{sid}") if disc_on and units else None
             vworkers = max(1, _int("verify_workers", 16))
-            vcap = max(1, min(vworkers, _int("max_tool_procs", 12)))
+            vcap = max(1, min(vworkers, tool_cap(s)))
             budget = max(vcap, deep_workers)
             vx = dx = ux = px = None
             post_workers = max(1, _int("post_workers", 4))
@@ -7048,6 +7097,21 @@ def plan_batches(due, s):
     return items
 
 
+def spread_batches(items, slots):
+    """Split batches so the work list fills `slots` free scan slots: a batch is ONE scan (one slot, one sweep), so
+    packing 20 small due seeds into one batch while other slots sat idle made them run one after another (20
+    one-address seeds: 37 minutes, 2 of 3 slots idle). The biggest batch is halved until there are as many items as
+    free slots, or nothing is left to split. Order is kept."""
+    items = [list(i) for i in items]
+    while len(items) < slots:
+        k = max(range(len(items)), key=lambda x: len(items[x]), default=None)
+        if k is None or len(items[k]) < 2:
+            break
+        half = len(items[k]) // 2
+        items[k:k + 1] = [items[k][:half], items[k][half:]]
+    return items
+
+
 def _spread_quota(due_addrs, s, now):
     """daily_spread: how many addresses this tick may start, so the seeds due today are spread over the minutes left
     in the day (at least one item always starts when a slot is free). None = no limit."""
@@ -7076,12 +7140,14 @@ def scheduler_tick(now=None):
     if not on:
         return []
     now = now or db.now()
-    cap = int(s.get("max_concurrent_scans") or 3)
+    from . import scanqueue
+    cap = scanqueue.max_scans(s)
     started = []
     from . import policy   # lazy: policy imports scanner for the full-sweep freshness rule
     busy, everything = busy_target_ids()
     if everything:
         return []   # an all-seeds job covers every seed
+    busy |= scanqueue.queued_target_ids()   # already waiting in the scan queue
     due = [t for t in due_targets(now) if t["id"] not in busy]
     # a seed on its own profile is batched only with seeds on the same profile (one job runs one set of steps)
     by_prof, known = {}, (policy.profile_keys() if any(t.get("scan_profile") for t in due) else set())
@@ -7092,26 +7158,44 @@ def scheduler_tick(now=None):
         for it in plan_batches(group, s):
             items.append(it)
             item_prof.append(key or None)
+    free = max(0, cap - sum(1 for j in jobs_snapshot() if j.get("running")))
+    if len(items) < free and any(len(i) > 1 and not i[0].get("scanner_id") for i in items):
+        spread, spread_prof = [], []
+        for it, prof in zip(items, item_prof):   # spread each profile's batches over its share of the free slots
+            parts = spread_batches([it], max(1, free * len(it) // max(1, len(due))))
+            spread += parts
+            spread_prof += [prof] * len(parts)
+        items, item_prof = spread, spread_prof
     quota = _spread_quota(sum(_seed_size(t) for t in due), s, now)
-    sent = 0
+    sent, pool_full = 0, False
     for item, prof in zip(items, item_prof):
         if quota is not None and sent >= quota:
             break
         # every recurring run gets the weekly policy, or the seed's own profile
         pol = policy.cadence_for(item[0], s, now)
         src = "seed" if prof else "cadence"   # already grouped by profile: run_scan need not look the seeds up again
+        kw = dict(trigger="scheduled", policy=pol, scan_profile=prof, profile_source=src, seed_profiles=False)
         if len(item) == 1:
-            jid = run_scan(item[0]["id"], trigger="scheduled", policy=pol, scan_profile=prof, profile_source=src,
-                           seed_profiles=False)
+            args = (item[0]["id"],)
         else:
-            jid = run_scan(None, trigger="scheduled", policy=pol, target_ids=[t["id"] for t in item], scan_profile=prof,
-                           profile_source=src, seed_profiles=False)
+            args = (None,)
+            kw["target_ids"] = [t["id"] for t in item]
+        if pool_full:
+            jid = None
+        else:
+            jid = run_scan(*args, **kw)
         if jid is not None:
             started.append(jid)
             sent += sum(_seed_size(t) for t in item)
             continue
+        if remote_only() or any(t.get("scanner_id") for t in item):
+            continue   # remote work is queued on its scanner by run_scan; nothing to keep here
         if sum(1 for j in jobs_snapshot() if j.get("running")) >= cap:
-            break   # queue full — the rest stay due and go on a later tick
+            # every slot busy: the rest wait in the scan queue and start the moment a slot frees, instead of
+            # waiting for a later tick (which then packed them all into one batch)
+            pool_full = True
+            scanqueue.enqueue(*args, **kw)
+            sent += sum(_seed_size(t) for t in item)
     return started
 
 
@@ -7149,6 +7233,8 @@ def start_scheduler():
             logging.getLogger("easm.scheduler").exception("nuclei template refresh failed")
 
     def loop():
+        from . import scanqueue
+        scanqueue.start_dispatcher()   # scans queued before a restart start again as slots free
         last_backup = 0.0
         last_templates = time.time() - 6.9 * 86400   # first refresh ~2 hours after start-up, not on every restart
         while True:

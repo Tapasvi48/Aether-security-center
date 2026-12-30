@@ -225,7 +225,8 @@ class SeedProfileTests(DBCase):
 
     def test_scheduler_batches_seeds_by_profile(self):
         self.make("Mine", **{"from": "fast"})
-        db.set_settings({"auto_scan_minutes": "60", "scan_batch_ips": "256"})
+        # one scan slot: the batches are not split over free slots (test_scan_queue covers that)
+        db.set_settings({"auto_scan_minutes": "60", "scan_batch_ips": "256", "max_concurrent_scans": "1"})
         ids = [self.add_target(f"45.33.32.{i}", schedule=60, profile="mine" if i % 2 else "") for i in range(1, 5)]
         calls = []
 

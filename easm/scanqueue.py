@@ -143,8 +143,7 @@ def enqueue(target_id=None, profile=None, trigger="manual", mode="full", asset_i
              _dumps(list(asset_ips or [])), _dumps({str(k): list(v) for k, v in (asset_names or {}).items()}),
              db.iso(), str(created_by or "")[:120]))
         qid = cur.lastrowid
-    start_dispatcher()
-    wake()
+    wake()   # the dispatcher thread (started with the scheduler, scanner.start_scheduler) looks at once
     return qid
 
 
@@ -206,8 +205,9 @@ def submit(target_id=None, profile=None, trigger="manual", mode="full", asset_ip
     from . import scanner
     kw = dict(target_ids=target_ids, scan_profile=scan_profile, profile_source=profile_source,
               seed_profiles=seed_profiles, asset_names=asset_names)
-    jid = scanner.run_scan(target_id, profile, trigger, mode, asset_ips, deep, policy, **kw)
-    if jid is not None:
+    jid = scanner.run_scan(target_id, profile, trigger=trigger, mode=mode, asset_ips=asset_ips, deep=deep,
+                           policy=policy, **kw)
+    if jid is not None and jid is not False:
         return "started", jid
     if scanner.remote_only() or (target_id and scanner._bound_node(int(target_id))):
         return "refused", scanner.refusal_reason(target_id)
