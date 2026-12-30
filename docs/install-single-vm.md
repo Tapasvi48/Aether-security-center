@@ -34,7 +34,7 @@ port. Moving to one VM per module later is covered at the end ([Moving to three 
   (`internal: true`): they cannot reach anything outside the VM, and nothing outside can reach them except through
   the gateway.
 - Each console on the VM is a **read-only copy** of the laptop's console and keeps its own users and sign-ins.
-  The EDR console can also work on its own instead ([below](#the-edr-console-on-its-own)).
+  Each module can also work on its own instead ([below](#each-module-sync-only-or-normal)).
 - Access is controlled in the portal: per user, each module on or off and a role in each module ([rbac.md](rbac.md)).
 - The laptop's three consoles push through the same port: `http://<vm>:8080/easm`, `http://<vm>:8080/vuln`,
   `http://<vm>:8080/edr`.
@@ -292,14 +292,45 @@ The CA lives in the volume `aether-gateway-data` and survives restarts and upgra
 Later `setup` / `quick` runs with `--scheme https` keep writing the same lines, and lines you add by hand to a `.env`
 (for example `*_MIRROR_CA`) are kept when setup rewrites it.
 
-## The EDR console on its own
+## Each module: sync-only or normal
 
-The EDR console on the VM can work as a normal console instead of a copy of the laptop: in
-`~/aether-sc/vm-single/.env` set `EDR_ROLE=` (empty; the line must stay, an absent line means `mirror`), then
-`cd ~/aether-sc/vm-single && docker compose up -d`. Optionally remove `EDR_MIRROR_URL` / `EDR_MIRROR_TOKEN` from the
-laptop's `deploy/laptop/.env` (and `python3 scripts/sc.py up laptop`) so the laptop stops pushing. Uploads, settings
-and users then work on the VM, and portal sign-in keeps working. The VM's internal network has no route out, so
-CrowdStrike / Splunk / Tenable syncs still have to run on the laptop.
+Each of the three consoles on the VM runs in one of two modes, chosen per module:
+
+| Mode | What it does | Laptop pushes |
+|---|---|---|
+| `sync` (default) | a read-only copy of the laptop's console; the VM keeps its own users | accepted |
+| `normal` | a full console with its own data on the VM: uploads, edits, settings work there | refused |
+
+**On the VM** (in the install folder; `sc.py` is copied there by `sc.py up`):
+
+```bash
+cd ~/aether-sc/vm-single
+python3 sc.py mode                      # show the mode of each module
+python3 sc.py mode edr normal           # the EDR console (Aether Security Center) works on its own
+python3 sc.py mode vuln normal          # vulnerability management works on its own
+python3 sc.py mode easm normal          # EASM works on its own
+python3 sc.py mode all sync             # all three back to read-only copies of the laptop
+```
+
+The command restarts only the module that changed. Switching to `normal` keeps the data the module has at that
+moment. Switching back to `sync` means the laptop's next push **replaces** that module's data on the VM (the VM's own
+users stay, and the earlier data is kept as a backup). Push right away from the laptop with `sync push`.
+
+Notes for `normal` mode on the VM: vulnerability management stays in offline mode (no outside calls; prioritization
+uses the intel already stored). EASM keeps `EASM_OFFLINE=1` unless you set `EASM_VM_OFFLINE=0` in `.env`; it can then
+scan what the VM itself can reach. The EDR console can reach CrowdStrike, Splunk and the rest only if the VM can.
+
+**On the laptop:**
+
+```bash
+python3 scripts/sc.py sync check            # can each console reach its VM copy?
+python3 scripts/sc.py sync push             # push all three now (or: sync push easm | vuln | edr)
+python3 scripts/sc.py sync status           # the last push of each
+python3 scripts/sc.py sync off edr          # stop pushing one module (e.g. while it is in normal mode on the VM)
+python3 scripts/sc.py sync on edr           # push it again
+```
+
+Without these commands each laptop console pushes to its VM copy every 5 minutes when its data changed.
 
 ## Troubleshooting (short list)
 

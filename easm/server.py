@@ -128,6 +128,10 @@ def _startup():
               flush=True)
         return
     db.init_db()
+    # working on its own now (not EASM_ROLE=mirror): its data may change here, so a VM that switches back to being a
+    # copy must take the laptop's next push even when the laptop's data did not change (hello fingerprints)
+    if mirror.vm_state().get("db_fingerprint") or mirror.vm_state().get("cache_fingerprint"):
+        mirror._save_vm_state({"db_fingerprint": "", "cache_fingerprint": ""})
     threading.Thread(target=identities_mod.backfill, daemon=True, name="identity-backfill").start()
     threading.Thread(target=ui_domains.keep_silent, daemon=True, name="silent-assets").start()
     policy.ensure_default_profile()   # first run: the one saved profile ("Custom") the profile builder starts from

@@ -68,7 +68,7 @@ TARGETS = {
     "vm-vuln": {"compose": "vuln/docker-compose.offline.yml", "modules": ["vuln"], "extra_images": ["postgres:16-alpine"],
                 "health": [("Vulnerability management", "CONSOLE_PORT", 8080, "/api/health")]},
     "vm-edr": {"compose": "deploy/vm-edr/docker-compose.yml", "modules": ["edr"],
-               "health": [("EDR asset console", "EDR_HOST_PORT", 8765, "/api/auth/config")]},
+               "health": [("Aether Security Center (EDR)", "EDR_HOST_PORT", 8765, "/api/auth/config")]},
 }
 TARGETS["vm-single"] = {
     "compose": "deploy/vm-single/docker-compose.yml", "modules": ["easm", "vuln", "edr"], "files": ["Caddyfile", "Caddyfile.https", "normal-easm.yml", "normal-vuln.yml", "normal-edr.yml"],
@@ -76,10 +76,10 @@ TARGETS["vm-single"] = {
     "health": [("Sign-in portal", "SC_PORT", 8080, "/api/portal/health"),
                ("EASM", "SC_PORT", 8080, "/easm/api/easm/health"),
                ("Vulnerability management", "SC_PORT", 8080, "/vuln/api/health"),
-               ("EDR asset console", "SC_PORT", 8080, "/edr/api/auth/config")]}
+               ("Aether Security Center (EDR)", "SC_PORT", 8080, "/edr/api/auth/config")]}
 TARGETS["laptop"]["health"] = [("EASM", "EASM_HOST_PORT", 8770, "/api/easm/health"),
                                ("Vulnerability management", "VULN_HOST_PORT", 8080, "/api/health"),
-                               ("EDR asset console", "EDR_HOST_PORT", 8765, "/api/auth/config")]
+                               ("Aether Security Center (EDR)", "EDR_HOST_PORT", 8765, "/api/auth/config")]
 SECRETS_FILE = ROOT / "deploy" / "secrets.env"
 OUT = ROOT / "deploy" / "out"
 

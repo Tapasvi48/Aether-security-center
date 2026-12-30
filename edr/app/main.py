@@ -54,6 +54,10 @@ async def lifespan(app):
         mirror.install_outbound_guard()
         log.info("EDR_ROLE=mirror: read-only copy of the laptop console; schedules and outbound calls are off")
     else:
+        # this console now works on its own: its data may change here, so a VM that switches back to being a copy must
+        # take the laptop's next push even when the laptop's data did not change (app/mirror.py hello fingerprint)
+        if mirror.vm_state().get("db_fingerprint"):
+            mirror._save_vm_state({"db_fingerprint": ""})
         sync.start_scheduler()
         ai_hunt.warmup()  # load the on-prem model now, not on the first question
         splunk_sync.start_scheduler()

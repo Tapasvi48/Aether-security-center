@@ -300,6 +300,14 @@ async def lifespan(application: FastAPI):
         from app import offline as _offline
 
         _offline.load_setting(db)
+        # A console that works on its own now (not VULN_ROLE=mirror) may change its data here: forget the fingerprint
+        # of the last laptop snapshot, so switching back to a copy takes the laptop's next push even if it is unchanged.
+        if os.environ.get("VULN_ROLE", "").strip().lower() != "mirror":
+            from app.models.app_setting import AppSetting as _AS
+            _row = db.get(_AS, "mirror_applied")
+            if _row is not None and isinstance(_row.value, dict) and _row.value.get("fingerprint"):
+                _row.value = {**_row.value, "fingerprint": ""}
+                db.commit()
         _backfill_scan_history(db)
         _clear_ai_state(db)
     background = os.environ.get("DISABLE_BACKGROUND_JOBS", "").lower() not in ("1", "true", "yes")
