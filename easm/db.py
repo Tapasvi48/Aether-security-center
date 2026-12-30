@@ -18,6 +18,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 from datetime import datetime, timezone
 
 from . import evidence, osmap
@@ -82,7 +83,16 @@ def get_conn():
         _local.path = DB_PATH
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA busy_timeout=30000")  # wait up to 30s for the lock instead of erroring immediately
-        c.execute("PRAGMA journal_mode=WAL")
+        for attempt in range(60):
+            # switching to WAL needs a moment alone with the file; another thread opening it at the same moment (a
+            # scan worker, the scan queue, attribution) answered "database is locked" at once, busy timeout or not
+            try:
+                c.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e) or attempt == 59:
+                    raise
+                time.sleep(0.05)
         c.execute("PRAGMA synchronous=NORMAL")
         c.execute("PRAGMA foreign_keys=ON")
         c.execute("PRAGMA cache_size=-32000")   # ~32 MB page cache — keeps big (lakhs-of-rows) dashboards warm
