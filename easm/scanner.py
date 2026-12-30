@@ -312,7 +312,8 @@ def refusal_reason(target_id=None):
     """Human-readable reason run_scan() would refuse right now (for the API message)."""
     if remote_only():
         return _REMOTE_REFUSED.pop(target_id, None) or "Scan could not be queued on a remote scanner."
-    cap = int(db.get_settings().get("max_concurrent_scans") or 3)
+    from . import scanqueue
+    cap = scanqueue.max_scans()
     running = [j for j in jobs_snapshot() if j.get("running")]
     if len(running) >= cap:
         return f"Scan queue is full — {cap} scans already running."
@@ -396,9 +397,12 @@ def _tool_semaphore():
     with _TOOL_SEM_LOCK:
         if _TOOL_SEM["sem"] is None:
             try:
-                n = int(db.get_settings().get("max_tool_procs") or 12)
+                n = int(db.get_settings().get("max_tool_procs") or 0)
             except (TypeError, ValueError):
-                n = 12
+                n = 0
+            if n <= 0:   # 0 = auto: sized from this machine's CPUs (scanqueue.auto_tool_procs)
+                from . import scanqueue
+                n = scanqueue.auto_tool_procs()
             _TOOL_SEM["sem"] = threading.BoundedSemaphore(max(1, min(64, n)))
         return _TOOL_SEM["sem"]
 
@@ -589,10 +593,7 @@ def _run_cancellable(cmd, timeout, cancel_event=None, **kw):
             _record_artifact(cmd, started, proc.returncode, proc.stdout or "", proc.stderr or "")
             return proc
         sem = _tool_semaphore()
-        while not sem.acquire(timeout=0.5):
-            if cancel_event is not None and cancel_event.is_set():
-                raise ScanCancelled("Cancelled by user while waiting for a scanner slot")
-        granted = 0
+        granted, have_slot = 0, False
         try:
             # the packet-rate ceiling (Settings -> scan_rate_pps) is shared by every scanner running at once: take this
             # run's share and write it into the command (ratebudget.py)
@@ -617,6 +618,13 @@ def _run_cancellable(cmd, timeout, cancel_event=None, **kw):
                     if timeout:
                         timeout = max(int(timeout), new_to + _STRETCH_MARGIN)
                     _note_stretch(old_to, new_to, granted, cancel_event)
+            # the heavy-tool slot is taken AFTER the packet budget: taken first, nmaps waiting for budget held every
+            # slot (12 tool slots, ~4 nmaps' worth of rate at 1,000 pps) and nuclei, which sends no rated packets,
+            # could not start in any scan. Every path takes budget before slot, so the order cannot deadlock.
+            while not sem.acquire(timeout=0.5):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ScanCancelled("Cancelled by user while waiting for a scanner slot")
+            have_slot = True
             try:
                 proc = _run_cancellable_inner(cmd, timeout, cancel_event, **kw)
             except subprocess.TimeoutExpired as e:
@@ -633,7 +641,8 @@ def _run_cancellable(cmd, timeout, cancel_event=None, **kw):
         finally:
             if granted:
                 ratebudget.BUDGET.release(granted)
-            sem.release()
+            if have_slot:
+                sem.release()
     finally:
         jobctx.set_cancel(prev)
 
@@ -4494,7 +4503,8 @@ def run_scan(target_id=None, profile=None, trigger="manual", mode="full", asset_
                                     scan_profile=key or None, profile_source="seed" if key else profile_source,
                                     seed_profiles=False) for key, ids in groups.items()]
                 return next((j for j in started if j is not None), None)
-    cap = int(db.get_settings().get("max_concurrent_scans") or 3)
+    from . import scanqueue
+    cap = scanqueue.max_scans()
     target_id = int(target_id) if target_id else None
     scope = db.one("SELECT label FROM targets WHERE id=?", (target_id,)) if target_id else None
     # The capacity check, the per-seed conflict check and the registration happen under ONE lock acquisition.
@@ -4548,6 +4558,8 @@ def _worker_guarded(job, *args):
     finally:
         if job.get("running"):
             job.update(running=False, phase="done")
+        from . import scanqueue
+        scanqueue.wake()   # a slot is free: the next queued scan starts now, not on the next pass
 
 
 def retry_passive_source(failure_id):
