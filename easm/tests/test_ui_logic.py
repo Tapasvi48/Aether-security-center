@@ -356,8 +356,8 @@ class DemoSeedTests(unittest.TestCase):
     def test_demo_rows_carry_engine_sources_and_true_run_totals(self):
         """Demo ports had no source, so every evidence split read 0 measured services; scan #2 said 4,500 ports."""
         _fresh_db()
-        from easm.scripts import seed_demo
-        seed_demo.main(["--hosts", "60", "--no-running"])
+        from easm.tests import sample_data
+        sample_data.main(["--hosts", "60", "--no-running"])
         from easm import evidence
         n_open = db.one("SELECT COUNT(*) n FROM ports WHERE state='open'")["n"]
         act_sql, act_prm = evidence.clause("source", "active")

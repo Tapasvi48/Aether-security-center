@@ -10,9 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 _TMP = tempfile.mkdtemp(prefix="edr-a360x-test-")
-os.environ.setdefault("DEMO", "1")
 os.environ.setdefault("DB_PATH", str(Path(_TMP) / "unused.db"))
-os.environ.setdefault("DEMO_DB_PATH", str(Path(_TMP) / "demo.db"))
 sys.path.insert(0, str(ROOT))
 
 a3 = am = config = db = fabric = None

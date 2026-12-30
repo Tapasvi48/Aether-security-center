@@ -1,5 +1,5 @@
 /**
- * Tiny in-browser store for the demo console.
+ * Tiny in-browser store for the console.
  *
  * Each domain creates its own slice with `createSlice(key, seed)`. A slice is seeded once,
  * persisted to localStorage (when the browser allows it), and read in components with the
@@ -8,19 +8,19 @@
 import { useSyncExternalStore } from "react";
 
 const PREFIX = "tsuvm.v2.";
-/** Live mode keeps its browser-only data apart from the demo's. */
+/** Browser-only data of the console (kept under its own prefix). */
 const LIVE_PREFIX = "tsuvm.v2.live.";
 const registry: Slice<unknown>[] = [];
 
 /**
- * Live mode (a backend is connected). Every slice says what it holds in live mode (`opts.live`):
+ * The console always runs on its backend (live/sync.ts switches this on before anything renders).
+ * Every slice says what it holds (`opts.live`):
  * - backend slices (listed in the `seeds` given to setLiveMode by live/sync.ts) start from an empty
  *   "live seed", are filled from the API and are never written to localStorage;
- * - "live local" slices (`live: () => seed`) are browser-only records and settings that must not
- *   show demo records: they start from their live seed (empty, or neutral defaults with no people
- *   or organizations) and persist under their own prefix, so demo and live data never mix and what
- *   the user creates in live mode survives a reload;
- * - "shared" slices (connection settings, UI preferences) are the same in both modes.
+ * - "live local" slices (`live: () => seed`) are browser-only records and settings: they start from
+ *   their seed (empty, or neutral defaults with no people or organizations) and persist under their
+ *   own prefix, so what the user creates survives a reload;
+ * - "shared" slices (connection settings, UI preferences) keep the older storage prefix.
  */
 const liveSeeds = new Map<string, () => unknown>();
 let liveMode = false;
@@ -63,11 +63,10 @@ export interface Slice<T> {
 }
 
 /**
- * What a slice holds in live mode: "shared" = the same value as in demo mode (connection settings,
- * UI preferences); "seed" = starts from the demo seed (generic configuration with no demo people,
- * organizations or records) but is saved apart from the demo's; a function = its live seed (empty
- * records, or neutral defaults), saved apart from the demo's. Backend slices also give a live seed;
- * live/sync.ts then supplies theirs.
+ * What a slice holds: "shared" = the seed, under the older storage prefix (connection settings, UI
+ * preferences); "seed" = starts from the seed (generic configuration with no people, organizations
+ * or records); a function = its own seed (empty records, or neutral defaults). Backend slices also
+ * give one; live/sync.ts then supplies theirs.
  */
 export type LiveSpec<T> = "shared" | "seed" | (() => T);
 export interface SliceOpts<T> {
@@ -122,10 +121,6 @@ export function createSlice<T>(key: string, seed: () => T, opts: SliceOpts<T>): 
   return slice;
 }
 
-/** Restore every slice to its seed (Avatar menu → Reset demo data). */
-export function resetAll() {
-  registry.forEach((s) => s.reset());
-}
 
 /** Small helpers for array-of-records slices. */
 export function upsert<T extends { id: string }>(slice: Slice<T[]>, item: T) {

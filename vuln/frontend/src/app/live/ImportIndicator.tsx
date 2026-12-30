@@ -10,8 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Popover, Progress, cx } from "../ui/kit";
 import { Icon } from "../ui/icons";
-import { lobsSlice } from "../data/core";
-import { liveDataSlice, isLive } from "./sync";
+import { liveDataSlice } from "./sync";
 import {
   importJobsSlice, isRunning, overallPct, hasPercent, stageLabel, elapsedSec, fmtElapsed, clearFinished, uploadLine, type ImportJob,
 } from "./imports";
@@ -48,10 +47,8 @@ const linkOf = (j: ImportJob) => !j.lobId ? "/vulnerabilities/imports"
 export function ImportIndicator() {
   const jobs = importJobsSlice.use();
   const nav = useNavigate();
-  const live = isLive();
   const apiLobs = liveDataSlice.useSelect((d) => d.apiLobs);
-  const demoLobs = lobsSlice.use();
-  const lobName = (j: ImportJob) => (live ? apiLobs : demoLobs)?.find((l) => l.id === j.lobId)?.name ?? j.lobName ?? "";
+  const lobName = (j: ImportJob) => (apiLobs)?.find((l) => l.id === j.lobId)?.name ?? j.lobName ?? "";
   const running = jobs.filter(isRunning);
   const [open, setOpen] = useState(false);
   const [ended, setEnded] = useState<"ok" | "fail" | null>(null);

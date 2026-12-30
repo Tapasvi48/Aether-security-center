@@ -10,7 +10,7 @@ import { useNavigate } from "react-router-dom";
 import { ResponsiveContainer, AreaChart, Area, ComposedChart, Bar, Line, CartesianGrid, XAxis, YAxis, Tooltip, Legend } from "recharts";
 import type { ScanMetrics } from "./api";
 import { Icon } from "../ui/icons";
-import { liveDataSlice, liveStatusSlice, isLive } from "./sync";
+import { liveDataSlice, liveStatusSlice } from "./sync";
 import { PageLoading } from "../ui/kit";
 import { LiveBadge } from "./ui";
 
@@ -54,7 +54,6 @@ export function LiveDashboard() {
   const counts = liveDataSlice.useSelect((d) => d.counts);
   const sm = liveDataSlice.useSelect((d) => d.scanMetrics);
   const st = liveStatusSlice.useSelect((s) => s.dashboard?.state);
-  if (!isLive()) return null;
   // Until the first numbers arrive: a loading panel (a failed load shows in the route banner above).
   if (!m || !c) {
     return st === "error" ? null : (

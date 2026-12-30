@@ -6,7 +6,6 @@
  */
 import { useEffect, useState } from "react";
 import { backendFetch } from "../data/platform";
-import { isLive } from "./sync";
 
 interface MirrorStatus {
   role: "mirror" | "console";
@@ -32,7 +31,6 @@ export function isMirrorRefusal(err: unknown): boolean {
 export function MirrorBanner() {
   const [st, setSt] = useState<MirrorStatus | null>(null);
   useEffect(() => {
-    if (!isLive()) return undefined;
     let alive = true;
     const load = () =>
       backendFetch<MirrorStatus>("/api/mirror/status", { background: true }).then((r) => {

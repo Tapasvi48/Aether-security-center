@@ -441,7 +441,7 @@ def _delta_stats(kind="active"):
         "new_ports": db.one("SELECT COUNT(*) n FROM ports WHERE state='open' AND baselined=0")["n"],
         "new_vulns": nv[kind], "new_vulns_active": nv["active"], "new_vulns_all": nv["all"],
         "new_hosts": db.one("SELECT COUNT(*) n FROM hosts WHERE up=1 AND first_seen>=?", (cut7,))["n"],
-        # scanner.py writes closed_port; remote scanners, older consoles and the demo seeder write port_closed
+        # scanner.py writes closed_port; remote scanners, older consoles and the test fixture write port_closed
         "closed_ports": db.one("SELECT COUNT(*) n FROM changes WHERE kind IN ('closed_port','port_closed')")["n"],
         "changes_7d": db.one("SELECT COUNT(*) n FROM changes WHERE at>=?", (cut7,))["n"],
         "by_source": db.rows("SELECT COALESCE(NULLIF(source,''),'unknown') source, COUNT(*) n FROM ports WHERE state='open' GROUP BY source ORDER BY n DESC"),

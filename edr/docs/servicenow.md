@@ -63,9 +63,3 @@ GET {instance}/api/now/table/{table}
 | GET | `/api/servicenow/preview` | first 25 CIs mapped, nothing saved |
 
 `/api/connectors/servicenow` (PUT) and `/api/connectors/servicenow/test` (POST) are kept for the Connectors page.
-
-## Sample data
-
-With `DEMO=1` nothing is called: a simulated CMDB is built from the sample inventories (one CI in three of each LOB, which
-are "already in the inventory"), six CIs per LOB that are in no inventory yet, one duplicate `sys_id` and three CIs with no
-support group (unmapped). Sync now in sample mode changes a few CIs so a new version can be seen.

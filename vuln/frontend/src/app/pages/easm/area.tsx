@@ -3,7 +3,7 @@ import type { Area } from "../../shell/area";
 import { SubnavPanel, type SubnavGroup } from "../../shell/area";
 import { isOpen } from "../../data/easm";
 import "./easm.css";
-import { useColl, useEaMode } from "./store";
+import { useColl } from "./store";
 import { lazy, Suspense, type ComponentType } from "react";
 import { PageLoading } from "../../ui/kit";
 
@@ -39,7 +39,6 @@ const ImportPage = lazyPage(() => import("./Import"), "ImportPage");
 const n = (v: number) => (v > 999 ? `${Math.round(v / 100) / 10}k` : v || undefined);
 
 function EasmSubnav() {
-  const mode = useEaMode();
   const hosts = useColl("hosts").rows;
   const subs = useColl("subdomains").rows;
   const web = useColl("web").rows;
@@ -55,7 +54,6 @@ function EasmSubnav() {
   const live = scans.filter((s) => s.status === "running" || s.status === "queued").length;
   const running = campaigns.filter((c) => c.status === "running").length;
   const pending = cands.filter((c) => c.status === "pending").length;
-  const off = mode === "connect";
   const groups: SubnavGroup[] = [
     { items: [
       { label: "Overview", to: "/easm", icon: "compass" },
@@ -63,25 +61,25 @@ function EasmSubnav() {
       { label: "AI center", to: "/easm/ai", icon: "sparkle" },
     ] },
     { label: "Inventory", items: [
-      { label: "Assets", to: "/easm/assets", icon: "layers", count: off ? undefined : n(hosts.length + subs.length + web.length) },
+      { label: "Assets", to: "/easm/assets", icon: "layers", count: n(hosts.length + subs.length + web.length) },
       { label: "Graph", to: "/easm/graph", icon: "graph" },
       { label: "Screenshots", to: "/easm/screenshots", icon: "eye" },
     ] },
     { label: "Risk", items: [
-      { label: "Exposures", to: "/easm/exposures", icon: "bug", count: off ? undefined : n(findings.filter(isOpen).length) },
-      { label: "Changes", to: "/easm/changes", icon: "activity", count: off ? undefined : n(changes.filter((c) => !c.acknowledged).length) },
+      { label: "Exposures", to: "/easm/exposures", icon: "bug", count: n(findings.filter(isOpen).length) },
+      { label: "Changes", to: "/easm/changes", icon: "activity", count: n(changes.filter((c) => !c.acknowledged).length) },
       { label: "Anomalies", to: "/easm/anomalies", icon: "activity" },
-      { label: "Shadow IT & leaks", to: "/easm/shadow", icon: "eye", count: off ? undefined : n(leaked.filter((l) => (l.status ?? "new") === "new").length) },
+      { label: "Shadow IT & leaks", to: "/easm/shadow", icon: "eye", count: n(leaked.filter((l) => (l.status ?? "new") === "new").length) },
       { label: "Red team", to: "/easm/redteam", icon: "target", count: running ? `${running} running` : undefined },
     ] },
     { label: "Discovery", items: [
-      { label: "Discovery & scope", to: "/easm/discovery", icon: "binoculars", count: off ? undefined : pending ? `${pending} to review` : n(targets.length) },
-      { label: "Scans", to: "/easm/scans", icon: "refresh", count: off ? undefined : live ? `${live} live` : n(scans.length) },
-      { label: "Scanners", to: "/easm/scanners", icon: "server", count: off ? undefined : n(nodes.length) },
+      { label: "Discovery & scope", to: "/easm/discovery", icon: "binoculars", count: pending ? `${pending} to review` : n(targets.length) },
+      { label: "Scans", to: "/easm/scans", icon: "refresh", count: live ? `${live} live` : n(scans.length) },
+      { label: "Scanners", to: "/easm/scanners", icon: "server", count: n(nodes.length) },
     ] },
     { label: "Operate", items: [
       { label: "Query", to: "/easm/query", icon: "terminal" },
-      { label: "Alerts & policies", to: "/easm/alerts", icon: "bell", count: off ? undefined : n(alerts.filter((a) => a.status === "open").length) },
+      { label: "Alerts & policies", to: "/easm/alerts", icon: "bell", count: n(alerts.filter((a) => a.status === "open").length) },
       { label: "Reports", to: "/easm/reports", icon: "file" },
       { label: "Import feeds", to: "/easm/import", icon: "upload" },
       { label: "Integrations", to: "/easm/integrations", icon: "plug" },

@@ -274,7 +274,7 @@ function seedDashboard(t: DashboardTemplate): Dashboard {
 }
 
 /** Live mode: the same dashboard templates (their widgets read the live data), owned by nobody yet. */
-export const dashboardsSlice = createSlice<Dashboard[]>("insights.dashboards", () => DASHBOARD_TEMPLATES.map(seedDashboard),
+export const dashboardsSlice = createSlice<Dashboard[]>("insights.dashboards", () => DASHBOARD_TEMPLATES.map((t) => ({ ...seedDashboard(t), owner: "", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() })),
   { live: () => DASHBOARD_TEMPLATES.map((t) => ({ ...seedDashboard(t), owner: "", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() })) });
 
 /**

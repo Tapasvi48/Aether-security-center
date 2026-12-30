@@ -1,8 +1,8 @@
-"""Fill an EMPTY Aether EASM database with realistic demo data, so the console can be reviewed, demoed and screenshotted
-without scanning anything. Addresses come from 198.18.0.0/15 (reserved for benchmarking, RFC 2544) so nothing real is
-ever named.
+"""Test fixture: fill an EMPTY, throw-away Aether EASM database with realistic sample rows for the UI / explorer tests
+(the console itself never loads sample data). Addresses come from 198.18.0.0/15 (reserved for benchmarking, RFC 2544)
+so nothing real is ever named.
 
-    EASM_DB_PATH=/tmp/demo.db python -m easm.scripts.seed_demo --hosts 1500
+    EASM_DB_PATH=/tmp/fixture.db python -m easm.tests.sample_data --hosts 1500
 
 Refuses to touch a database that already holds hosts unless --force is given. Never run it against a real console.
 """

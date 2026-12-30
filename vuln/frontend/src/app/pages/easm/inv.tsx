@@ -8,9 +8,8 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } fr
 import { createPortal } from "react-dom";
 import { cx, useOverlayLayer, Seg } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { easmFetch, easmFileUrl, isRemote } from "../../live/easm";
-import { linkAssets, type EaHost, type AssetLink } from "../../data/easm";
-import type { Asset } from "../../data/core";
+import { easmFetch, easmFileUrl } from "../../live/easm";
+import { type EaHost } from "../../data/easm";
 import { agoShort, dateTime, fmtN } from "./common";
 import "./css/inventory.css";
 
@@ -23,16 +22,16 @@ export function invalidate(...prefixes: string[]) {
   bump.forEach((f) => f());
 }
 export interface Got<T> { data?: T; loading: boolean; error?: string; reload: () => void }
-/** GET an /api/easm route in remote mode (null path or demo mode: nothing is fetched). Answers are cached for `ttl` ms. */
+/** GET an /api/easm route (null path: nothing is fetched). Answers are cached for `ttl` ms. */
 export function useEaGet<T>(path: string | null, ttl = 60_000): Got<T> {
   const [n, setN] = useState(0);
   const [st, setSt] = useState<{ data?: T; loading: boolean; error?: string; path?: string | null }>(() => {
     const c = path ? cache.get(path) : undefined;
-    return { data: c?.data as T | undefined, loading: !!path && isRemote() && !c, path };
+    return { data: c?.data as T | undefined, loading: !!path && true && !c, path };
   });
   useEffect(() => { const f = () => setN((x) => x + 1); bump.add(f); return () => { bump.delete(f); }; }, []);
   useEffect(() => {
-    if (!path || !isRemote()) { setSt({ loading: false, path }); return; }
+    if (!path || false) { setSt({ loading: false, path }); return; }
     let live = true;
     const c = cache.get(path);
     if (c && Date.now() - c.at < ttl) { setSt({ data: c.data as T, loading: false, path }); return; }
@@ -89,7 +88,6 @@ async function ctxPump() {
 }
 /** Ask the server for the console context of these IPs (only the ones not fetched yet). */
 export function loadHostCtx(ips: string[], force = false) {
-  if (!isRemote()) return;
   const want = ips.filter((ip) => !ctxPending.has(ip) && (force || !ctxMap.has(ip)));
   if (!want.length) return;
   want.forEach((ip) => ctxPending.add(ip));
@@ -106,15 +104,9 @@ export function useHostCtx(ips: string[] | null) {
   return { get: (ip: string) => ctxMap.get(ip) ?? undefined, loading: ctxState.loading, error: ctxState.error, done, total: ips?.length ?? 0, ver: ctxVer };
 }
 
-/** One normalised view of the console context for a host, in either mode. */
+/** One normalised view of the console context for a host. */
 export interface ConsoleCtx { inv: "yes" | "no" | "unknown"; edr: string; name?: string; nodeType?: string; os?: string; owner?: string; lobs?: string; crit: number; high: number; detections?: number; lastScan?: string; oem?: string; criticality?: string }
-export function consoleCtx(h: EaHost, raw: HostCtx | undefined, demo?: { lob?: string; assets: Asset[] }): ConsoleCtx {
-  if (demo) {
-    const link: AssetLink = linkAssets(h, demo.lob, demo.assets);
-    const a = link.matches[0];
-    if (!a) return { inv: "no", edr: "unknown", crit: 0, high: 0 };
-    return { inv: "yes", edr: a.edrInstalled ? "installed" : "missing", name: a.displayName, nodeType: a.nodeType, os: a.os, owner: a.owner, crit: 0, high: 0, oem: a.oem, criticality: a.criticality ? `C${a.criticality}` : undefined };
-  }
+export function consoleCtx(_h: EaHost, raw: HostCtx | undefined): ConsoleCtx {
   if (!raw) return { inv: "unknown", edr: "unknown", crit: 0, high: 0 };
   const a = raw.asset;
   if (!a) return { inv: "no", edr: "unknown", crit: 0, high: 0 };
@@ -238,9 +230,8 @@ export function ShotViewer({ items, index, tab: tab0, onClose, onOpenHost }: { i
           ))}
         </div>
         <div className={cx("ea-lb-body", tab === "shot" && "center")}>
-          {tab === "shot" && (src ? <img src={src} alt={`Screenshot of ${it.url}`} /> : <div className="ea-empty-sm">{isRemote() ? "No screenshot was taken for this page." : "Screenshots are available with the console backend."}</div>)}
-          {tab === "html" && (!isRemote() ? <div className="ea-empty-sm">Saved HTML is available with the console backend.</div>
-            : html.none ? <div className="ea-empty-sm">No HTML was saved for this page.</div>
+          {tab === "shot" && (src ? <img src={src} alt={`Screenshot of ${it.url}`} /> : <div className="ea-empty-sm">{"No screenshot was taken for this page."}</div>)}
+          {tab === "html" && (html.none ? <div className="ea-empty-sm">No HTML was saved for this page.</div>
             : html.loading && !html.html ? <div className="ea-empty-sm">Loading the HTML this page served…</div>
             : html.error ? <div className="ea-empty-sm">{html.error.replace(/^HTTP \d+ from [^:]+: /, "")}</div>
             : html.html !== undefined ? <HtmlView html={html.html} height="calc(100vh - 290px)" /> : null)}

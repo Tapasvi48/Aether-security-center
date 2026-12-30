@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 from .params import int_list
-from . import config, db
+from . import db
 
 router = APIRouter()
 STATUS = {"running": False, "message": "", "done": 0, "total": 0, "started_at": None, "finished_at": None, "error": None}
@@ -167,7 +167,7 @@ def satellite_config():
     with db.get_conn() as c:
         n = db.one(c, "SELECT COUNT(*) hosts, MAX(fetched_at) at FROM satellite_hosts")
     return {"url": cfg["url"], "user": cfg["user"], "token_set": bool(cfg["token"]), "verify_ssl": cfg["verify"],
-            "hosts": n["hosts"], "fetched_at": n["at"], "status": STATUS, "demo": config.DEMO}
+            "hosts": n["hosts"], "fetched_at": n["at"], "status": STATUS}
 
 
 @router.put("/api/satellite/config")
@@ -193,8 +193,6 @@ def satellite_test():
 
 @router.post("/api/satellite/sync")
 def satellite_sync():
-    if config.DEMO:
-        raise HTTPException(400, "Sample data mode: Satellite data is simulated")
     with _lock:
         if STATUS["running"]:
             return STATUS
@@ -228,7 +226,7 @@ def asset_satellite(ips: str = "", names: str = "", errata: str = Query("install
             ORDER BY control, CASE severity WHEN 'High' THEN 0 WHEN 'Medium' THEN 1 ELSE 2 END""", ids) if ids else []
     for h in hosts:
         _pct(h)
-    return {"hosts": hosts, "errata": er, "mbss": mbss, "configured": bool(settings()["url"]) or config.DEMO}
+    return {"hosts": hosts, "errata": er, "mbss": mbss, "configured": bool(settings()["url"])}
 
 
 def _pct(h):
@@ -315,7 +313,7 @@ def satellite_summary():
                              OR os_resolved LIKE '%Alma%'""").fetchone()[0]
     s = {k: v or 0 for k, v in s.items()} | {"fetched_at": s["fetched_at"]}
     s["compliance_pct"] = round(100.0 * s["passed"] / (s["passed"] + s["failed"]), 1) if s["passed"] + s["failed"] else None
-    return {**s, "severity": sev, "rhel_family_nodes": linux, "configured": bool(settings()["url"]) or config.DEMO}
+    return {**s, "severity": sev, "rhel_family_nodes": linux, "configured": bool(settings()["url"])}
 
 
 @router.get("/api/satellite/errata")

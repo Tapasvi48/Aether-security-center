@@ -7,7 +7,7 @@ import {
 import { Icon } from "../../ui/icons";
 import { BrandIcon } from "../../ui/brands";
 import { ago, fmtDate, personName, workflowsSlice, currentUser } from "../../data/core";
-import { isLiveMode, uid } from "../../data/store";
+import { uid } from "../../data/store";
 import {
   alertRulesSlice, alertsSlice, evaluateRule, focusConfigSlice, integrationsSlice, runQuery, currentCtx, useQueryCtx, cachedQuery, RULE_TEMPLATES, ALERT_SEVERITIES,
   type AlertRule, type AlertSeverity, type Schedule, type RuleTemplate,
@@ -228,7 +228,7 @@ function RuleModal({ rule, template, onClose }: { rule?: AlertRule; template?: R
       <Field label="Email recipients" hint="Press Enter or comma to add.">
         <div className="row wrap" style={{ gap: 6 }}>
           {emails.map((e) => <Tag key={e}>{e}<button className="icon-btn sm" style={{ width: 16, height: 16 }} onClick={() => setEmails(emails.filter((x) => x !== e))} aria-label={`Remove ${e}`}><Icon name="x" size={11} /></button></Tag>)}
-          <input className="input sm" style={{ width: 260 }} value={emailDraft} placeholder={isLiveMode() ? "name@company.com" : "name@telecomsec.io"} onChange={(e) => setEmailDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addEmail(); } }} onBlur={() => emailDraft.trim() && addEmail()} />
+          <input className="input sm" style={{ width: 260 }} value={emailDraft} placeholder={"name@company.com"} onChange={(e) => setEmailDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addEmail(); } }} onBlur={() => emailDraft.trim() && addEmail()} />
         </div>
       </Field>
       <div className="grid g2">

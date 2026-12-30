@@ -38,7 +38,7 @@ NAT_COLS = {"publicip", "natip", "externalip", "internetip", "wanip", "vip", "pu
 SOURCES = ("inventory", "edr", "scan", "niam")
 
 
-# IPv4 documentation ranges never appear on real networks; the sample data uses them as public addresses
+# IPv4 documentation ranges never appear on real networks; test data uses them as public addresses
 _DOC_V4 = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]
 
 

@@ -167,7 +167,6 @@ function SnBadge() {
   const { data } = useQuery({ queryKey: ["servicenow-status"], queryFn: () => api<any>("/api/servicenow/status"), staleTime: 30_000 });
   const st = data?.state;
   if (!st) return null;
-  if (data.demo) return <Badge tone="good">sample data</Badge>;
   if (!st.configured) return <Badge tone="neutral">not configured</Badge>;
   return st.connected ? <Badge tone="good" title={st.detail}>connected{st.last_sync_at ? ` · synced ${fmtRel(st.last_sync_at)}` : ""}</Badge>
     : <Badge tone={st.last_ok === false ? "crit" : "warn"} title={st.detail}>{st.last_ok === false ? "error" : "not tested"}</Badge>;

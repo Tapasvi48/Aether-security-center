@@ -7,9 +7,9 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { cx } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
 import { easmFetch } from "../../live/easm";
-import { hostIdFor, isOpen, daysLeft, SEV_RANK, type EaSev } from "../../data/easm";
+import { hostIdFor, type EaSev } from "../../data/easm";
 import { openEntity, agoShort, dateTime, fmtN } from "./common";
-import { useEaMode, type Ea } from "./store";
+import { type Ea } from "./store";
 import "./css/dash.css";
 
 /* ---------------------------------------------------------------- server shapes (backend/app/easm/server.py, ml.py) */
@@ -74,8 +74,7 @@ export interface Got<T> { data?: T; loading: boolean; error?: string; at?: strin
  * A route that answers 200 with an `error` key (the AI routes do that) still sets `error`, with the data kept.
  */
 export function useEaGet<T>(path: string | null, opts: { pollSec?: number } = {}): Got<T> {
-  const mode = useEaMode();
-  const enabled = mode === "remote" && !!path;
+  const enabled = !!path;
   const [st, setSt] = useState<{ data?: T; loading: boolean; error?: string; at?: string; key?: string }>({ loading: enabled });
   const seq = useRef(0);
   const load = useCallback(async (background: boolean) => {
@@ -146,9 +145,6 @@ export function ErrNote({ error, onRetry }: { error?: string; onRetry?: () => vo
     </div>
   );
 }
-export function DemoNote({ children }: { children?: ReactNode }) {
-  return <div className="xs faint ea-demo-note"><Icon name="info" size={12} />{children ?? "Sample data. This view reads the server's analytics when the console backend is connected."}</div>;
-}
 
 /* ---------------------------------------------------------------- small helpers */
 export const n0 = (v: number | null | undefined) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
@@ -183,136 +179,3 @@ export function insightLink(href: string) {
   return MAP[h] ?? "/easm/insights";
 }
 
-/* ---------------------------------------------------------------- demo-mode equivalents of the server analytics */
-const DB_PORTS = [3306, 1433, 5432, 1521, 6379, 27017, 11211, 9200, 3389, 5900, 23];
-function dailySeries(dates: string[], days = 30): Series {
-  const counts = new Map<string, number>();
-  for (const d of dates) { const k = (d || "").slice(0, 10); if (k) counts.set(k, (counts.get(k) ?? 0) + 1); }
-  const labels: string[] = [], values: number[] = [];
-  let run = 0;
-  const base = Date.now() - (days - 1) * 864e5;
-  // like the server's _daily_series: a running total of rows first seen inside the window (starts at 0)
-  for (let i = 0; i < days; i++) {
-    const day = new Date(base + i * 864e5).toISOString().slice(0, 10);
-    run += counts.get(day) ?? 0;
-    labels.push(`${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`);
-    values.push(run);
-  }
-  return { labels, values };
-}
-export function demoDashboards(ea: Ea): SrvDashboards {
-  const open = ea.ports.filter((p) => p.state === "open");
-  const fo = ea.findings.filter(isOpen);
-  const cves = fo.filter((f) => /^CVE-/i.test(f.vulnId));
-  const risky = open.filter((p) => p.risk >= 75);
-  const crit = new Map<string, { name: string; id: string; cvss: number }>();
-  for (const f of fo.filter((x) => x.severity === "critical")) {
-    const k = `${f.ip}-${f.port ?? ""}-${f.vulnId}`;
-    const prev = crit.get(k);
-    if (!prev || prev.cvss < f.cvss) crit.set(k, { name: `${f.ip}${f.port != null ? `-${f.port}` : ""}`, id: f.vulnId, cvss: f.cvss });
-  }
-  const byPort = new Map<number, number>(); risky.forEach((p) => byPort.set(p.port, (byPort.get(p.port) ?? 0) + 1));
-  const servers = new Map<string, { n: number; versions: Map<string, number> }>();
-  for (const w of ea.web) {
-    if (!w.server) continue;
-    const [head, tail = ""] = w.server.split("/");
-    const low = head.toLowerCase();
-    const name = /nginx/.test(low) ? "nginx" : /apache/.test(low) ? "Apache httpd" : /iis/.test(low) ? "Microsoft IIS httpd" : head.trim();
-    const e = servers.get(name) ?? { n: 0, versions: new Map() };
-    e.n++;
-    const ver = tail.split(" ")[0].replace(/^[vV]/, "");
-    if (ver) e.versions.set(ver, (e.versions.get(ver) ?? 0) + 1);
-    servers.set(name, e);
-  }
-  const vs = (name: string) => [...(servers.get(name)?.versions ?? new Map<string, number>()).entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([label, n]) => ({ label, n }));
-  const prov = new Map<string, number>(); ea.hosts.forEach((h) => { const k = h.asnHolder || h.org; if (k) prov.set(k, (prov.get(k) ?? 0) + 1); });
-  return {
-    summary: { external_ips: ea.hosts.filter((h) => h.up).length, network_services: open.length, certs: ea.certs.length, domains: ea.domains.length, subdomains: ea.subdomains.length, trend_network_services: dailySeries(open.map((p) => p.firstSeen)) },
-    vuln: { total_cves: cves.length, kev: fo.filter((f) => f.kev).length, non_std: cves.filter((f) => f.port != null && f.port !== 80 && f.port !== 443).length, critical_services: [...crit.values()].sort((a, b) => b.cvss - a.cvss).slice(0, 10), trend_cves: dailySeries(ea.findings.map((f) => f.firstSeen)) },
-    risky: { total: risky.length, non_ssh: risky.filter((p) => p.port !== 22).length, by_port: [...byPort.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([port, n]) => ({ port, n })), database: open.filter((p) => DB_PORTS.slice(0, 8).includes(p.port) || /mysql|mssql|postgres|oracle|redis|mongo|memcache/i.test(p.service)).length, rdp: open.filter((p) => [3389, 6000, 5900].includes(p.port) || p.service === "rdp").length, trend: dailySeries(open.map((p) => p.firstSeen)) },
-    applications: {
-      versions: [["nginx", "nginx"], ["apache", "Apache httpd"], ["iis", "Microsoft IIS httpd"]].map(([k, n]) => ({ name: k, n: servers.get(n)?.n ?? 0 })),
-      providers: [...prov.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([name, n]) => ({ name, n })),
-      server_types: [...servers.entries()].sort((a, b) => b[1].n - a[1].n).slice(0, 10).map(([name, e]) => ({ name, n: e.n })),
-      version_series: { nginx: vs("nginx"), apache: vs("Apache httpd"), iis: vs("Microsoft IIS httpd") },
-    },
-    generated_at: new Date().toISOString(),
-  };
-}
-const RANK_W: Record<EaSev, number> = { critical: 40, high: 25, medium: 12, low: 5, info: 2 };
-const isPrivate = (ip: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/.test(ip);
-/** The server's explainable asset priority (ml.asset_priority), computed over the demo inventory. */
-export function demoPriorities(ea: Ea, limit = 25): AiPriority[] {
-  const out: AiPriority[] = [];
-  for (const h of ea.hosts.filter((x) => x.up)) {
-    const fs = ea.findings.filter((f) => f.hostId === h.id && isOpen(f));
-    const ps = ea.ports.filter((p) => p.hostId === h.id && p.state === "open");
-    const feat: [number, string][] = [];
-    let sev: EaSev | null = null;
-    if (fs.length) {
-      sev = fs.reduce<EaSev>((m, f) => (SEV_RANK[f.severity] > SEV_RANK[m] ? f.severity : m), "info");
-      feat.push([RANK_W[sev], `${sev[0].toUpperCase()}${sev.slice(1)}-severity finding`]);
-      const cv = Math.max(0, ...fs.map((f) => f.cvss));
-      if (cv > 0) feat.push([(cv / 10) * 15, `CVSS ${cv.toFixed(1)}`]);
-      if (fs.some((f) => f.kev)) feat.push([15, "Known Exploited (KEV)"]);
-      const ep = Math.max(0, ...fs.map((f) => f.epss));
-      if (ep > 0) feat.push([ep * 15, `EPSS ${ep.toFixed(2)}`]);
-    }
-    const maxRisk = Math.max(0, ...ps.map((p) => p.risk));
-    if (maxRisk > 0) feat.push([Math.min(20, maxRisk / 5), `risky exposed service (risk ${maxRisk})`]);
-    if (ps.length) feat.push([Math.min(8, ps.length), `${ps.length} open port${ps.length === 1 ? "" : "s"}`]);
-    if (!isPrivate(h.ip)) feat.push([6, "internet-reachable (public IP)"]);
-    if (!h.hostname.trim()) feat.push([4, "no endpoint identity / reverse DNS"]);
-    const score = Math.max(0, Math.min(100, Math.round(feat.reduce((s, x) => s + x[0], 0))));
-    out.push({ ip: h.ip, hostname: h.hostname, org: h.org, score, drivers: [...feat].sort((a, b) => b[0] - a[0]).slice(0, 3).map(([p, l]) => `${l} (+${Math.round(p * 10) / 10})`), max_severity: sev, kev: fs.some((f) => f.kev), epss: Math.max(0, ...fs.map((f) => f.epss)), open_ports: ps.length, risky_ports: ps.filter((p) => p.risk >= 75).length });
-  }
-  return out.sort((a, b) => b.score - a.score || b.open_ports - a.open_ports || a.ip.localeCompare(b.ip)).slice(0, limit);
-}
-/** ml.insights over the demo inventory: only cards whose number is above zero. */
-export function demoInsights(ea: Ea): AiInsight[] {
-  const cards: AiInsight[] = [];
-  const pub = new Set(ea.hosts.filter((h) => h.up && !isPrivate(h.ip)).map((h) => h.id));
-  const open = ea.ports.filter((p) => p.state === "open");
-  const db = open.filter((p) => DB_PORTS.includes(p.port) && pub.has(p.hostId));
-  if (db.length) cards.push({ title: "Datastores exposed to the internet", body: `${db.length} open endpoint${db.length === 1 ? "" : "s"} on database or remote-access ports (${[...new Set(db.map((p) => p.port))].sort((a, b) => a - b).join(", ")}) sit on public IPs.`, severity: "critical", metric: db.length, href: "#qservices" });
-  const risky = open.filter((p) => p.risk >= 80).length;
-  if (risky) cards.push({ title: "High-risk services facing the internet", body: `${risky} open service${risky === 1 ? "" : "s"} scored 80 or more. Each is a candidate for firewalling or removal.`, severity: "high", metric: risky, href: "#qservices" });
-  const fo = ea.findings.filter(isOpen);
-  const kev = fo.filter((f) => f.kev);
-  if (kev.length) cards.push({ title: "Known-exploited vulnerabilities are open", body: `${kev.length} KEV finding${kev.length === 1 ? "" : "s"} across ${new Set(kev.map((f) => f.ip)).size} host(s). Patch these first.`, severity: "critical", metric: kev.length, href: "#vulns" });
-  const hi = fo.filter((f) => f.severity === "critical" || f.severity === "high").length;
-  if (hi) cards.push({ title: "Critical and high findings unresolved", body: `${hi} critical or high finding${hi === 1 ? "" : "s"} still open on the external attack surface.`, severity: "high", metric: hi, href: "#vulns" });
-  const noName = ea.hosts.filter((h) => h.up && !h.hostname).length;
-  if (noName) cards.push({ title: "Hosts with no endpoint identity", body: `${noName} live host${noName === 1 ? "" : "s"} have no reverse DNS name, so drift on them goes unnoticed.`, severity: "medium", metric: noName, href: "#hosts" });
-  const tel = fo.filter((f) => f.telco);
-  if (tel.length) cards.push({ title: "Telecom and signalling exposure", body: `${tel.length} telecom-protocol finding${tel.length === 1 ? "" : "s"} on ${new Set(tel.map((f) => f.ip)).size} host(s). These services must not face the internet.`, severity: "critical", metric: tel.length, href: "#telecom" });
-  const top = demoPriorities(ea, 1)[0];
-  if (top) cards.push({ title: "Most exploitable asset", body: `${top.ip} scores ${top.score}/100, driven by ${top.drivers[0] ?? "combined exposure"}. Start the remediation queue here.`, severity: top.score >= 60 ? "high" : "medium", metric: top.score, href: "#assetgraph" });
-  const wk = Date.now() - 7 * 864e5;
-  const newp = ea.changes.filter((c) => c.kind === "new_port" && new Date(c.at).getTime() >= wk).length;
-  if (newp) cards.push({ title: "Surface drift: new ports", body: `${newp} new port${newp === 1 ? "" : "s"} opened in the last 7 days. Confirm which are expected, then baseline or close them.`, severity: "medium", metric: newp, href: "#changes" });
-  const exp = ea.certs.filter((c) => daysLeft(c.notAfter) <= 30).length;
-  if (exp) cards.push({ title: "Certificates expiring soon", body: `${exp} TLS certificate${exp === 1 ? "" : "s"} expire within 30 days or have expired.`, severity: exp >= 3 ? "high" : "medium", metric: exp, href: "#web" });
-  const order: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
-  return cards.sort((a, b) => (order[b.severity] ?? 0) - (order[a.severity] ?? 0) || b.metric - a.metric).slice(0, 10);
-}
-/** ml.anomaly over the demo change stream (14 days; IP flagged above mean + 1.5 sd, burst day above mean + 2 sd). */
-export function demoAnomaly(ea: Ea): AiAnomaly {
-  const window = 14, cut = Date.now() - window * 864e5;
-  const rows = ea.changes.filter((c) => new Date(c.at).getTime() >= cut);
-  const perIp = new Map<string, number>(), perDay = new Map<string, number>(), sevMix: Record<string, number> = {}, kinds = new Map<string, Map<string, number>>();
-  for (const r of rows) {
-    perIp.set(r.ip, (perIp.get(r.ip) ?? 0) + 1);
-    const d = r.at.slice(0, 10); perDay.set(d, (perDay.get(d) ?? 0) + 1);
-    sevMix[r.severity] = (sevMix[r.severity] ?? 0) + 1;
-    const k = kinds.get(r.ip) ?? new Map<string, number>(); k.set(r.kind, (k.get(r.kind) ?? 0) + 1); kinds.set(r.ip, k);
-  }
-  const ms = (v: number[]) => { if (!v.length) return [0, 0]; const m = v.reduce((s, x) => s + x, 0) / v.length; return [m, Math.sqrt(v.reduce((s, x) => s + (x - m) ** 2, 0) / v.length)]; };
-  const [mean, sd] = ms([...perIp.values()]);
-  const thr = mean + 1.5 * sd;
-  const anomalies = [...perIp.entries()].filter(([, c]) => sd > 0 && c > thr).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([ip, c]) => ({ ip, count: c, z: Math.round(((c - mean) / sd) * 100) / 100, sample_kinds: [...(kinds.get(ip) ?? new Map()).entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => k) }));
-  const [dm, dsd] = ms([...perDay.values()]);
-  const burst = [...perDay.entries()].filter(([, c]) => dsd > 0 && c > dm + 2 * dsd).sort((a, b) => a[0].localeCompare(b[0])).map(([day, count]) => ({ day, count }));
-  return { window_days: window, total_changes: rows.length, unique_ips: perIp.size, mean: Math.round(mean * 100) / 100, stdev: Math.round(sd * 100) / 100, threshold: Math.round(thr * 100) / 100, z_threshold: 1.5, anomalies, burst_days: burst, severity_mix: sevMix };
-}

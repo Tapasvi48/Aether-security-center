@@ -8,7 +8,7 @@ import { Link, useLocation } from "react-router-dom";
 import { Icon } from "../ui/icons";
 import { Spinner, useToast, cx } from "../ui/kit";
 import { riskPct, type ScoredVuln } from "../data/core";
-import { liveDataSlice, liveStatusSlice, isLive, loadAll, type Resource, type LoadState } from "./sync";
+import { liveDataSlice, liveStatusSlice, loadAll, type Resource, type LoadState } from "./sync";
 import { LIVE_ERROR_EVENT, LIVE_INFO_EVENT } from "./writes";
 import type { LiveSession } from "./LiveGate";
 import "./live.css";
@@ -16,7 +16,7 @@ import "./live.css";
 export const LiveSessionCtx = createContext<LiveSession | null>(null);
 export const useLiveSession = () => useContext(LiveSessionCtx);
 /** True when the console runs on the backend (also true before sign-in finished). */
-export function useIsLive() { return isLive(); }
+export function useIsLive() { return true; }
 
 /** Shows write errors / notices from live mode as toasts. Mount once inside the ToastProvider. */
 export function LiveToaster() {
@@ -43,7 +43,6 @@ const LABEL: Record<Resource, string> = {
  */
 export function LiveStatus({ resources, empty, retry }: { resources: Resource[]; empty?: { when: boolean; title: string; body?: ReactNode }; retry?: () => void }) {
   const st = liveStatusSlice.use();
-  if (!isLive()) return null;
   const list = resources.map((r) => [r, st[r]] as [Resource, LoadState | undefined]);
   const failed = list.find(([, s]) => s?.state === "error");
   // A reload of data already shown (after a write, an import or a rescore) is not announced again.
@@ -102,7 +101,6 @@ export function coverageOf(path: string): Cover { return COVERAGE.find(([re]) =>
 export function LiveRouteBanner() {
   const { pathname } = useLocation();
   const st = liveStatusSlice.use();
-  if (!isLive()) return null;
   const c = coverageOf(pathname);
   if ("local" in c) return <div className="lv-route-local"><LocalOnly what={c.local} /></div>;
   const e = c.empty;
@@ -112,11 +110,9 @@ export function LiveRouteBanner() {
 
 /** Subtle marker for screens (or parts) that stay on in-browser data in live mode. */
 export function LocalOnly({ what }: { what?: string }) {
-  if (!isLive()) return null;
   return <span className="lv-local" title={`${what ?? "This screen"} has no backend counterpart yet: it runs on data kept in this browser.`}><Icon name="database" size={11} />Local only</span>;
 }
 export function LiveBadge({ title }: { title?: string }) {
-  if (!isLive()) return null;
   return <span className="lv-live" title={title ?? "Read from and saved to the backend"}>Live</span>;
 }
 

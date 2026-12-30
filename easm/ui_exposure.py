@@ -21,7 +21,7 @@ router = APIRouter()
 
 _NOT_TELCO = "vuln_id NOT LIKE 'telco-exposure-%'"
 _SEV_RANK = "CASE severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END"
-# scanner.py writes closed_port / cert_expiring; older consoles, remote scanners and the demo seeder use the other names
+# scanner.py writes closed_port / cert_expiring; older consoles, remote scanners and the test fixture use the other names
 _CHANGE_GROUPS = {
     "new_hosts": ("new_host", "host_back_up"),
     "hosts_down": ("host_down",),

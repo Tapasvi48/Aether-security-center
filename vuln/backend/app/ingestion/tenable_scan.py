@@ -23,7 +23,7 @@ Launch:
     is launched (POST /rest/scan/{id}/launch) - use a scan dedicated to targeted launches.
 
 Off by default (Settings -> Integrations -> Tenable: "Allow targeted scans"). While
-PUBLIC_INTEL_OFFLINE is set (demo, CI) the request is recorded and nothing is sent.
+PUBLIC_INTEL_OFFLINE is set (tests, CI, offline) the request is recorded and nothing is sent.
 Every request is written as a targeted_scan row and as an event on the case / vulnerability.
 """
 

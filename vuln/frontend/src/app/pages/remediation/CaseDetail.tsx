@@ -8,9 +8,8 @@ import {
 import { caseEventsSlice, caseStepsDoneSlice, exceptionsSlice, exceptionStatus, setCaseStatus, updateCase, addCaseEvent, caseRiskReduction, vendorUpdatesSlice, latestVendor, latestVendorForVuln, ticketProgress, EXC_STATUS_LABEL, EXC_TONE } from "../../data/remediation";
 import { SplitTicketsModal } from "./SplitTicketsModal";
 import { TargetedScanModal } from "../../components/TargetedScanModal";
-import { SCAN_SOURCE_LABEL, lastScan, targetedScansSlice } from "../../data/scans";
+import { SCAN_SOURCE_LABEL } from "../../data/scans";
 import { caseScans } from "../../live/cases";
-import { isLive } from "../../live/writes";
 import {
   Avatar, Badge, Card, CvssPill, DataTable, EmptyState, Menu, Modal, PageHeader, SeverityBadge, Tag, copyText, cx, toHref, useToast, type Column,
 } from "../../ui/kit";
@@ -63,7 +62,6 @@ export function CaseDetail() {
   const exceptions = exceptionsSlice.use();
   const vendorUpdates = vendorUpdatesSlice.use();
   const findings = findingsSlice.use();
-  const scans = targetedScansSlice.use();
   const [params] = useSearchParams();
   const scored = useScoredVulns();
   const assetMap = useAssetMap();
@@ -90,7 +88,7 @@ export function CaseDetail() {
     return (
       <div className="page">
         <PageHeader title="Case not found" crumbs={[{ label: "Remediation", to: "/remediation" }]} />
-        <Card pad><EmptyState icon="folder" title={`No case ${caseId}`} body="It may have been removed when the demo data was reset." action={<Link className="btn primary" to="/remediation">Back to cases</Link>} /></Card>
+        <Card pad><EmptyState icon="folder" title={`No case ${caseId}`} body="The backend has no case with this id. It may have been closed and removed." action={<Link className="btn primary" to="/remediation">Back to cases</Link>} /></Card>
       </div>
     );
   }
@@ -106,10 +104,9 @@ export function CaseDetail() {
     const covered = new Set(caseTix.filter((t) => t.status !== "Done").flatMap((t) => t.vulnIds.flatMap((v) => t.assetIds.map((a) => `${v}|${a}`))));
     return vulns.filter((v) => v.status !== "resolved").reduce((n, v) => n + v.assetIds.filter((a) => !covered.has(`${v.id}|${a}`)).length, 0);
   })();
-  const liveScans = isLive() ? caseScans.get(c.id) ?? [] : [];
-  const scan = isLive() ? liveScans[0] : undefined;
-  const demoScan = isLive() ? undefined : lastScan(scans, { caseId: c.id });
-  const scanAt = scan?.requested_at ?? demoScan?.requestedAt;
+  const liveScans = caseScans.get(c.id) ?? [];
+  const scan = liveScans[0];
+  const scanAt = scan?.requested_at;
   const lastSeen = vulns.reduce((m, v) => (v.lastSeen > m ? v.lastSeen : m), "");
   const openRisk = vulns.filter((v) => v.status !== "resolved").reduce((m, v) => Math.max(m, v.score.risk), 0);
   const ou = ous.find((o) => o.id === c.ou);
@@ -191,7 +188,7 @@ export function CaseDetail() {
               <span className="row" style={{ gap: 6 }}><Icon name="package" size={14} /> {c.product}</span>
               <span className="row" style={{ gap: 6 }}><Icon name="layers" size={14} /> {lobOf(c)}</span>
               <span className="row" style={{ gap: 6 }}><Icon name="calendar" size={14} /> Opened {fmtDate(c.createdAt)}</span>
-              <span className="row" style={{ gap: 6 }} title={scan?.message ?? demoScan?.message ?? undefined}><Icon name="refresh" size={14} /> {scanAt ? <>Scan requested {ago(scanAt)}</> : "No targeted scan yet"}{lastSeen ? <> · last scanned {ago(lastSeen)}</> : null}</span>
+              <span className="row" style={{ gap: 6 }} title={scan?.message ?? undefined}><Icon name="refresh" size={14} /> {scanAt ? <>Scan requested {ago(scanAt)}</> : "No targeted scan yet"}{lastSeen ? <> · last scanned {ago(lastSeen)}</> : null}</span>
               <Tag tone={caseOrigin(c) === "advisory" ? "info" : undefined}>{CASE_ORIGIN_LABEL[caseOrigin(c)]}</Tag>
             </div>
             {(() => { const unseen = unseenWatch(c, new Map(scored.map((v) => [v.id, v]))); return unseen.length > 0 ? <div className="small row wrap" style={{ gap: 6, color: "var(--info)" }}><Icon name="eye" size={14} /> Watching {unseen.length} CVE{unseen.length === 1 ? "" : "s"} not yet seen: <span className="mono xs">{unseen.slice(0, 8).join(", ")}{unseen.length > 8 ? ` +${unseen.length - 8}` : ""}</span></div> : null; })()}
@@ -310,12 +307,10 @@ export function CaseDetail() {
           </Section>
 
           <Section title="Targeted scans" actions={<button className="btn sm" onClick={() => setScanOpen(true)}><Icon name="refresh" size={13} /> Run</button>}>
-            {(isLive() ? liveScans.length : scans.filter((x) => x.caseId === c.id).length) === 0 ? <div className="muted small">No targeted Tenable scan requested for this case yet.</div> : (
+            {(liveScans.length) === 0 ? <div className="muted small">No targeted Tenable scan requested for this case yet.</div> : (
               <div className="col" style={{ gap: 6 }}>
-                {isLive() ? liveScans.slice(0, 5).map((x) => (
+                {liveScans.slice(0, 5).map((x) => (
                   <div key={x.id} className="row small" style={{ gap: 6 }} title={x.message ?? undefined}><Badge tone={x.status === "launched" ? "low" : x.status === "failed" ? "crit" : "neutral"}>{x.status === "not_sent" ? "Not sent" : x.status}</Badge><span>{SCAN_SOURCE_LABEL[x.source] ?? x.source} · {x.lob} · {x.target_count} hosts</span><span className="spacer" /><span className="faint xs">{x.requested_at ? ago(x.requested_at) : ""}</span></div>
-                )) : scans.filter((x) => x.caseId === c.id).slice(0, 5).map((x) => (
-                  <div key={x.id} className="row small" style={{ gap: 6 }} title={x.message}><Badge tone={x.status === "launched" ? "low" : "neutral"}>{x.status}</Badge><span>{SCAN_SOURCE_LABEL[x.source]} · {x.lob} · {x.targets.length} hosts</span><span className="spacer" /><span className="faint xs">{ago(x.requestedAt)}</span></div>
                 ))}
               </div>
             )}

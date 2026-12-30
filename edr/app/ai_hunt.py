@@ -688,7 +688,7 @@ def ask(question=None, edited=None, summarize_it=None, use_model=True):
         except Exception as e:  # noqa: BLE001
             data, err = [], str(e)[:300]
         res = {"ok": err is None, "error": err, "id": None, "seconds": round(time.time() - t0, 2), "data": {"results": data}}
-    elif p["tool"] == "falcon_search_ngsiem":  # event hunts: direct API (or MCP / sample data) through the CQL runner
+    elif p["tool"] == "falcon_search_ngsiem":  # event hunts: direct API (or MCP) through the CQL runner
         from . import cql
         r = cql.run(p["args"]["query_string"], p["days"], p["question"])
         res = {"ok": r["ok"], "error": r["error"], "id": None, "seconds": r["seconds"], "data": {"results": r["rows"]}}

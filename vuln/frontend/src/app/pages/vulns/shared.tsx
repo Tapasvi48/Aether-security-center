@@ -16,7 +16,6 @@ import { Avatar, ConfirmDialog, Field, Menu, Modal, Seg, Select, copyText, cx, n
 import { CreateTicketModal } from "../../components/CreateTicketModal";
 import { CreateExceptionModal } from "../../components/CreateExceptionModal";
 import { TargetedScanModal } from "../../components/TargetedScanModal";
-import { isLive as liveMode } from "../../live/writes";
 import { LiveScoreBreakdown } from "../../live/ui";
 
 /* ------------------------------------------------------------------ small cells */
@@ -348,8 +347,8 @@ export function VulnActions({ v, size, primaryTicket = true, onNavigate, emailIn
         onCreated={(t) => { linkTicket(t.id, ids); completeStep("ticket"); toast(`Ticket ${t.id} created`, "ticket"); }} />
       <SendEmailModal open={emailOpen} onClose={() => setEmailOpen(false)} context={{ kind: "vuln", id: v.id }} defaultTo={v.assignee ? [v.assignee] : undefined} />
       <CreateExceptionModal open={excOpen} onClose={() => setExcOpen(false)} vulnIds={ids} onCreated={() => toast("Exception requested", "shieldCheck")} />
-      <TargetedScanModal open={scanOpen} onClose={() => setScanOpen(false)} target={scanOpen ? { label: v.cve, cves: v.cve.startsWith("CVE-") ? [v.cve] : [], vulnIds: ids, vulnLiveId: liveMode() ? v.id : undefined, product: v.product, vendor: v.vendor, caseId: v.caseId,
-        lobs: liveMode() && v.lob ? [{ lob: v.lob, hosts: v.assetIds.length, basis: "affected" }] : undefined } : null} />
+      <TargetedScanModal open={scanOpen} onClose={() => setScanOpen(false)} target={scanOpen ? { label: v.cve, cves: v.cve.startsWith("CVE-") ? [v.cve] : [], vulnIds: ids, vulnLiveId: v.id, product: v.product, vendor: v.vendor, caseId: v.caseId,
+        lobs: v.lob ? [{ lob: v.lob, hosts: v.assetIds.length, basis: "affected" }] : undefined } : null} />
       <ConfirmDialog open={fpOpen} onClose={() => setFpOpen(false)} title="Mark as false positive?" confirmLabel="Mark false positive"
         body={<>{v.cve} will be resolved as a false positive on all {v.assetIds.length} affected assets and drop out of the prioritized list. You can reopen it later.</>}
         onConfirm={() => { setVulnStatus(ids, "resolved", "false_positive"); toast(`${v.cve} marked as false positive`); }} />

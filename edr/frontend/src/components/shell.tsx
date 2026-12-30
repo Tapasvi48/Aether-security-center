@@ -247,9 +247,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           })}
         </nav>
         <div className="border-t border-side-border p-3 text-[11.5px]">
-          {status?.demo ? (
-            <div className="rounded-lg bg-side-hover px-2 py-1.5 text-center text-side-fg">Sample data · syncing off</div>
-          ) : status && !status.configured ? (
+          {status && !status.configured ? (
             <Link href="/settings/" className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] py-1.5 font-medium text-white hover:brightness-110">
               <PlugZap className="size-3.5" /> Connect CrowdStrike
             </Link>
@@ -284,8 +282,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           {status?.running && <Link href="/settings/"><Badge tone="info"><RefreshCw className="size-3 animate-spin" /> {status.stage}</Badge></Link>}
           {status?.refresh?.running && <Badge tone="info" title="Inventory, exposure and risk are being re-matched in the background; pages update when it finishes">
             <span className="mr-1 inline-block size-2 animate-pulse rounded-full bg-accent" />{status.refresh.label || "Updating matches"}…</Badge>}
-          {status?.demo && <Badge tone="violet" title="Started with --demo: sample data in data/demo.db, syncing off. Your real database is not used.">Sample data</Badge>}
-          {status && !status.configured && !status.demo && <Link href="/settings/"><Badge tone="warn">Not connected</Badge></Link>}
+          {status && !status.configured && <Link href="/settings/"><Badge tone="warn">Not connected</Badge></Link>}
           <React.Suspense fallback={null}><SavedViewsButton /></React.Suspense>
           <UserMenu />
           <ThemeToggle />

@@ -112,8 +112,8 @@ def public_verify() -> bool:
 
 
 def offline() -> bool:
-    """PUBLIC_INTEL_OFFLINE=1: never call the public intel feeds (demo, CI, air-gapped
-    installs). Scoring then runs on what is cached - the demo seed fills those caches.
+    """PUBLIC_INTEL_OFFLINE=1: never call the public intel feeds (tests, CI, air-gapped
+    installs). Scoring then runs on what is cached - the test fixture fills those caches.
     Full offline mode (OFFLINE_MODE, see offline_mode()) implies it."""
     import os
 

@@ -3,19 +3,15 @@
  * case in which it holds a ticket, and that ticket's status, due date and progress. Vendors work
  * only on their own tickets; a case holds one ticket per responsible party.
  *
- * Live mode reads GET /api/cases/by-vendor; demo mode groups the seeded case tickets.
+ * Reads GET /api/cases/by-vendor.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
-  casesSlice, findingsSlice, ticketsSlice, vulnsSlice, partyLabel, INTERNAL_PARTY, CASE_STATUS_LABEL,
-  type CaseStatus, type TicketStatus,
+  partyLabel, INTERNAL_PARTY, type TicketStatus,
 } from "../../data/core";
-import { daysLeft, ticketProgress } from "../../data/remediation";
-import { usePartnerOrgs } from "../../data/partners";
 import { Callout, Card, DataTable, EmptyState, Kpi, PageHeader, PageLoading, SearchInput, Seg, Tag, cx, type Column } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { isLive } from "../../live/writes";
 import { consoleOrg, TICKET_FROM_API } from "../../live/map";
 import * as api from "../../live/api";
 import { Due, Priority, ProgressMini, TicketStatusBadge } from "./shared";
@@ -42,13 +38,7 @@ function fromApi(b: api.ApiVendorBucket): Bucket {
 }
 
 export function VendorsPage() {
-  const partners = usePartnerOrgs();
-  const live = isLive();
   const [params, setParams] = useSearchParams();
-  const cases = casesSlice.use();
-  const tickets = ticketsSlice.use();
-  const findings = findingsSlice.use();
-  const vulns = vulnsSlice.use();
   const [scope, setScope] = useState<"vendors" | "all">("vendors");
   const [closed, setClosed] = useState(false);
   const [q, setQ] = useState("");
@@ -59,47 +49,19 @@ export function VendorsPage() {
   useEffect(() => { if (focus) setOpen((s) => new Set([...s, focus])); }, [focus]);
 
   useEffect(() => {
-    if (!live) return;
     let alive = true;
     setLiveRows(null);
     api.cases.byVendor({ include_internal: scope === "all", include_closed: closed })
       .then((r) => { if (alive) { setLiveRows(r.items.map(fromApi)); setErr(null); } })
       .catch((e) => { if (alive) setErr(e instanceof Error ? e.message : String(e)); });
     return () => { alive = false; };
-  }, [live, scope, closed]);
+  }, [scope, closed]);
 
-  const demoRows = useMemo<Bucket[]>(() => {
-    if (live) return [];
-    const caseById = new Map(cases.map((c) => [c.id, c]));
-    const vulnStatus = new Map(vulns.map((v) => [v.id, v.status]));
-    const m = new Map<string, Bucket>();
-    for (const t of tickets) {
-      if (!t.caseId) continue;
-      const c = caseById.get(t.caseId);
-      if (!c || (!closed && c.status === "resolved")) continue;
-      const org = t.party ?? (t.organization || INTERNAL_PARTY);
-      if (org === INTERNAL_PARTY && scope !== "all") continue;
-      let b = m.get(org);
-      if (!b) { b = { org, kind: org === INTERNAL_PARTY ? "internal" : "vendor", cases: 0, openTickets: 0, overdue: 0, vulnsOpen: 0, hosts: 0, items: [] }; m.set(org, b); }
-      const p = ticketProgress(t, findings);
-      const isOpen = t.status !== "Done";
-      const overdue = isOpen && !!t.dueDate && daysLeft(t.dueDate) < 0;
-      const vo = isOpen ? t.vulnIds.filter((id) => vulnStatus.get(id) !== "resolved").length : 0;
-      b.items.push({ caseId: c.id, caseTitle: c.title, caseStatus: CASE_STATUS_LABEL[c.status as CaseStatus], priority: c.priority, product: c.product,
-        ticketId: t.id, status: t.status, lob: t.lob, due: t.dueDate, overdue, fixed: p.fixed, total: p.total, vulnsOpen: vo });
-      if (isOpen) { b.openTickets++; b.vulnsOpen += vo; b.hosts += t.assetIds.length; }
-      if (overdue) b.overdue++;
-    }
-    for (const b of m.values()) b.cases = new Set(b.items.map((x) => x.caseId)).size;
-    // partners with no ticket yet still get an (empty) bucket
-    for (const org of partners) if (!m.has(org)) m.set(org, { org, kind: "vendor", cases: 0, openTickets: 0, overdue: 0, vulnsOpen: 0, hosts: 0, items: [] });
-    return [...m.values()];
-  }, [live, cases, tickets, findings, vulns, scope, closed, partners]);
 
-  const rows = (live ? liveRows ?? [] : demoRows)
+  const rows = (liveRows ?? [])
     .filter((b) => !q.trim() || partyLabel(b.org).toLowerCase().includes(q.trim().toLowerCase()) || b.items.some((x) => `${x.caseId} ${x.caseTitle} ${x.product ?? ""}`.toLowerCase().includes(q.trim().toLowerCase())))
     .sort((a, b) => Number(a.kind === "internal") - Number(b.kind === "internal") || b.overdue - a.overdue || b.openTickets - a.openTickets || a.org.localeCompare(b.org));
-  const all = live ? liveRows ?? [] : demoRows;
+  const all = liveRows ?? [];
   const tot = all.reduce((t, b) => ({ open: t.open + b.openTickets, overdue: t.overdue + b.overdue, vulnsOpen: t.vulnsOpen + b.vulnsOpen }), { open: 0, overdue: 0, vulnsOpen: 0 });
   const toggle = (org: string) => setOpen((s) => { const n = new Set(s); if (n.has(org)) n.delete(org); else n.add(org); return n; });
 
@@ -132,8 +94,8 @@ export function VendorsPage() {
         <span className="spacer" />
         <span className="faint xs">A case holds one ticket per vendor; each vendor works only on its own.</span>
       </div>
-      {live && liveRows === null && !err && <PageLoading label="Loading vendor buckets…" />}
-      {(!live || liveRows !== null) && rows.length === 0 && <Card pad><EmptyState icon="building" title="No vendor holds a ticket yet" body="Split a case into vendor tickets and each OEM or MSP gets its bucket here." action={<Link className="btn" to="/remediation/cases">Open cases</Link>} /></Card>}
+      {liveRows === null && !err && <PageLoading label="Loading vendor buckets…" />}
+      {(liveRows !== null) && rows.length === 0 && <Card pad><EmptyState icon="building" title="No vendor holds a ticket yet" body="Split a case into vendor tickets and each OEM or MSP gets its bucket here." action={<Link className="btn" to="/remediation/cases">Open cases</Link>} /></Card>}
       <div className="col" style={{ gap: 10 }}>
         {rows.map((b) => {
           const isOpen = open.has(b.org);

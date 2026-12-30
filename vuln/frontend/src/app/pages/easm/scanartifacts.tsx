@@ -1,14 +1,13 @@
 /**
  * Scans → Artifacts: the exact commands each run executed, with exit codes, durations and the raw output tails.
  * Remote: runs from GET /scan/artifacts/runs, commands from GET /scan/artifacts?scan_id|job_id, deletes (admin) via
- * DELETE /scan/artifacts?scan_id= and DELETE /scan/artifacts/{id}. Demo: the simulated scans' artifacts.
+ * DELETE /scan/artifacts?scan_id= and DELETE /scan/artifacts/{id}.
  */
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { DataTable, ConfirmDialog, SearchInput, Spinner, useToast, copyText, type Column } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
 import { easmFetch, easmFileUrl } from "../../live/easm";
-import { useColl, useEaMode } from "./store";
 import { ESelect, fmtN, cap } from "./common";
 import { OpsStats, Ago, FilterChips, fmtBytes, useSrv } from "./opsKit";
 import { exitTone, type SrvArtifact } from "./scanconsole";
@@ -152,36 +151,7 @@ function RemoteArtifacts() {
   );
 }
 
-function DemoArtifacts() {
-  const scans = useColl("scans").rows;
-  const [sp] = useSearchParams();
-  const withArts = scans.filter((s) => s.artifacts.length).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-  const [sel, setSel] = useState(sp.get("run") ?? "");
-  const cur = withArts.find((s) => s.id === sel || String(s.num) === sel) ?? withArts[0];
-  const [q, setQ] = useState(""); const [tool, setTool] = useState(""); const [onlyBad, setOnlyBad] = useState(false);
-  const all: Cmd[] = (cur?.artifacts ?? []).map((a) => ({ id: a.id, phase: a.phase, tool: a.tool, command: a.command, exit: a.exitCode, ms: a.durationMs, bytes: a.bytesOut, truncated: a.truncated, timedOut: a.timedOut, output: a.output, ip: a.ip, at: cur?.startedAt }));
-  const tools = [...new Set(all.map((c) => c.tool))].sort();
-  return (
-    <div className="ea-split">
-      <div className="card" style={{ minWidth: 0 }}>
-        <div className="card-head"><h3>Runs with commands</h3></div>
-        <div className="ea-runlist">
-          {withArts.map((s) => <button key={s.id} className={cur?.id === s.id ? "on" : ""} onClick={() => setSel(s.id)}><span className="row" style={{ gap: 6 }}><b>#{s.num}</b><span className="ellipsis grow">{s.scope}</span></span><span className="small muted">{s.artifacts.length} commands · {cap(s.status)} · <Ago at={s.startedAt} /></span></button>)}
-          {!withArts.length && <div className="ea-empty-sm">No scan has recorded commands yet.</div>}
-        </div>
-      </div>
-      <div className="col" style={{ gap: 12, minWidth: 0 }}>
-        <div className="ea-filters">
-          <SearchInput value={q} onChange={setQ} placeholder="Search commands, hosts and output" />
-          <ESelect size="sm" value={tool} onChange={setTool} options={[{ value: "", label: "All tools" }, ...tools.map((t) => ({ value: t, label: t }))]} />
-          <button className={`btn sm ${onlyBad ? "primary" : ""}`} onClick={() => setOnlyBad(!onlyBad)}>Non-zero exits</button>
-        </div>
-        {cur ? <CmdTable rows={filterCmds(all, q, tool, onlyBad)} label={`scan-${cur.num}`} /> : <div className="ea-empty-sm">Pick a run on the left.</div>}
-      </div>
-    </div>
-  );
-}
 
 export function ScanArtifacts() {
-  return useEaMode() === "remote" ? <RemoteArtifacts /> : <DemoArtifacts />;
+  return <RemoteArtifacts />;
 }

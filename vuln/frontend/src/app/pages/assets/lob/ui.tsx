@@ -1,8 +1,7 @@
 /** Shared pieces of the line-of-business screens: sparkline, mix bar, risk pill, comparison views, owner dialog. */
 import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { lobsSlice, logActivity, personName, type Lob, type Severity } from "../../../data/core";
-import { isLiveMode } from "../../../data/store";
+import { lobsSlice, personName, type Lob, type Severity } from "../../../data/core";
 import * as liveApi from "../../../live/api";
 import { loadLobs } from "../../../live/sync";
 import { Icon } from "../../../ui/icons";
@@ -182,22 +181,16 @@ export function AssignOwnerModal({ lob, onClose }: { lob: Lob; onClose: () => vo
   const options = useOwnerOptions(lob.owner);
   const save = async () => {
     if (owner === lob.owner) { onClose(); return; }
-    if (isLiveMode()) {
-      setBusy(true);
-      try {
-        await liveApi.lobs.update(lob.id, { owner_email: owner || null });
-        lobsSlice.set((l) => l.map((x) => (x.id === lob.id ? { ...x, owner } : x)));
-        void loadLobs();
-        toast(`${personName(owner)} now owns ${lob.name}`, "user");
-        onClose();
-      } catch (e) { toast(`Owner not saved: ${e instanceof Error ? e.message : String(e)}`, "alert"); }
-      finally { setBusy(false); }
-      return;
-    }
-    lobsSlice.set((l) => l.map((x) => (x.id === lob.id ? { ...x, owner } : x)));
-    logActivity(`made ${personName(owner)} the owner of ${lob.name}`, undefined, `/lobs/${lob.id}`);
-    toast(`${personName(owner)} now owns ${lob.name}`, "user");
-    onClose();
+    setBusy(true);
+    try {
+      await liveApi.lobs.update(lob.id, { owner_email: owner || null });
+      lobsSlice.set((l) => l.map((x) => (x.id === lob.id ? { ...x, owner } : x)));
+      void loadLobs();
+      toast(`${personName(owner)} now owns ${lob.name}`, "user");
+      onClose();
+    } catch (e) { toast(`Owner not saved: ${e instanceof Error ? e.message : String(e)}`, "alert"); }
+    finally { setBusy(false); }
+    return;
   };
   return (
     <Modal open onClose={onClose} size="small" title={`Owner of ${lob.name}`}

@@ -3,7 +3,7 @@ import { useToast, Seg } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
 import { assetsSlice } from "../../data/core";
 import { telcoClassify, isOpen, linkAssets, lobName, SEV_RANK, type EaHost } from "../../data/easm";
-import { isRemote, easmFetch } from "../../live/easm";
+import { easmFetch } from "../../live/easm";
 import { useColl } from "./store";
 import { RiskMeter, fmtN, openHost, hostLob, Sev } from "./common";
 
@@ -53,9 +53,9 @@ export function AiTab() {
         <div className="col grow minw0" style={{ gap: 6 }}>
           <b>Summary</b>
           <div className="small" style={{ color: "var(--ink-2)" }}>{remoteSummary ?? summary}</div>
-          <div className="xs faint">Explainable scoring: every point comes from a listed factor below. {isRemote() ? "Load the server's model summary to compare." : "Computed in the browser from the current inventory."}</div>
+          <div className="xs faint">Explainable scoring: every point comes from a listed factor below. {"Load the server's model summary to compare."}</div>
         </div>
-        {isRemote() && <button className="btn sm" onClick={async () => { const r = await easmFetch<{ headline?: string; summary?: string; error?: string }>("/ai/summary"); const err = r.ok ? r.data?.error : r.error; if (err || !r.ok) return toast(err ?? "Could not load the server summary", "alert"); setRemoteSummary(r.data?.headline ?? r.data?.summary ?? "The server returned no summary."); }}><Icon name="refresh" size={13} />Server summary</button>}
+        <button className="btn sm" onClick={async () => { const r = await easmFetch<{ headline?: string; summary?: string; error?: string }>("/ai/summary"); const err = r.ok ? r.data?.error : r.error; if (err || !r.ok) return toast(err ?? "Could not load the server summary", "alert"); setRemoteSummary(r.data?.headline ?? r.data?.summary ?? "The server returned no summary."); }}><Icon name="refresh" size={13} />Server summary</button>
       </div></div>
       <div className="ea-filters"><Seg size="sm" value={view} onChange={setView} options={[{ value: "priorities", label: "Risk priorities" }, { value: "anomaly", label: `Anomalies · ${anomalies.length}` }]} /></div>
       {view === "priorities" ? (

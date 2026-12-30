@@ -1,12 +1,11 @@
 """EDR feasibility per combination (app/feasibility.py): suggestion rules a-f, node precedence, decided / pending, mark /
 accept / reset with dry run, filters, and the one-off migration of the retired marks. Runs on a throw-away copy of the
-sample database (data/demo.db, or a freshly seeded one) - the real database is never opened. Run:
+freshly seeded sample database (tests/sample_data.py) - the real database is never opened. Run:
     .venv/bin/python -m unittest discover -s tests -t .
 """
 import json
 import os
 import shutil
-import sqlite3
 import sys
 import tempfile
 import unittest
@@ -15,9 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 _TMP = tempfile.mkdtemp(prefix="edr-feas-test-")
 # before app.config is imported: point every database path at the temporary copy
-os.environ["DEMO"] = "1"
 os.environ["DB_PATH"] = str(Path(_TMP) / "unused.db")
-os.environ["DEMO_DB_PATH"] = str(Path(_TMP) / "demo.db")
 sys.path.insert(0, str(ROOT))
 
 from app import config, db, feasibility as F  # noqa: E402
@@ -50,19 +47,14 @@ class SuggestTest(unittest.TestCase):
         self.assertEqual(F.suggest(combo(os_status=None, os_key="x", os="X"), ldn)[0], "Yes")
 
 
-# ------------------------------------------------------------------ on a temporary demo database
+# ------------------------------------------------------------------ on a temporary sample database
 def setUpModule():
-    src = ROOT / "data" / "demo.db"
-    if src.exists():  # copy through the SQLite backup API (consistent even while the demo server writes)
-        s, t = sqlite3.connect(f"file:{src}?mode=ro", uri=True), sqlite3.connect(config.DB_PATH)
-        s.backup(t)
-        s.close()
-        t.close()
     db.init_db()
     with db.get_conn() as c:
         if not c.execute("SELECT 1 FROM inventory_current LIMIT 1").fetchone():
-            from app import demo, inventory
-            demo.seed(c)
+            from app import inventory
+            from tests import sample_data
+            sample_data.seed(c)
             inventory.refresh_matches(c)
 
 

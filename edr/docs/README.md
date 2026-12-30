@@ -34,13 +34,10 @@ Open http://<host>:8765 → **Sync & settings** → enter the CrowdStrike API cl
 
 ```bash
 ./run.sh            # creates .venv, builds the UI once, starts http://127.0.0.1:8765
-./run.sh --demo     # same, with sample data in data/demo.db (real database untouched, syncing off)
 ```
 
-**Sample data:** `--demo` (or `-e DEMO=1` with Docker) fills its own database file with three LOBs, MSPs, two inventory
-versions each, ~450 agents (online / offline / removed > 90 days / deleted / hidden / duplicates / reinstalls), an old EDR
-import, two Nessus scans per LOB and a NIAM dump, so every page has something to show. Restart without the flag to go
-back to your own data.
+The console shows only real data: what CrowdStrike, your uploads and the connected integrations provide. Until a source is
+connected or a file is uploaded, its pages say so and link to where to set it up.
 
 ### Connect to Falcon
 
@@ -102,8 +99,7 @@ in between fetch records only for agents that are new, came back, or changed / c
     ransomware precursors, Linux / macOS…) and your team's saved queries.
   - A CQL parser and linter: unknown functions / fields (with "did you mean"), broken regexes, unbalanced brackets; an auto-fixer
     rewrites SQL / SPL / KQL habits (`WHERE`, `==`, `| stats count by`, `| limit`, `| sort by`); a plain-English explanation of any query.
-  - Queries run in NG-SIEM through the CrowdStrike API directly (FalconPy, the sync's credentials), else Falcon MCP; in sample-data
-    mode against synthetic endpoint telemetry with planted attacks.
+  - Queries run in NG-SIEM through the CrowdStrike API directly (FalconPy, the sync's credentials), else Falcon MCP.
 - **Built for small on-prem models (4B–8B):**
   - The model never writes CQL text: it fills a JSON query plan (event, filters, output) whose event / field / operator values are
     enums; code compiles it to CQL, so syntax is always valid and fields exist on the event.
@@ -158,7 +154,7 @@ Synced from Splunk on a schedule (default hourly; Sync & settings in the section
   stored hour; per-source detail, indexes, forwarders and license once a day; Full refresh re-reads all. Steps that need
   `_internal` or ES access are skipped (not failed) when the token may not read them.
 - Splunk notables appear in Unified alerts, Asset 360 and the data-fabric graph; the AI SOC answers "which assets are not
-  sending logs to Splunk?". Sample-data mode simulates Splunk.
+  sending logs to Splunk?".
 
 ## Large data (lakhs of IPs, crores of findings)
 - **Scan imports stream**: the file (CSV of any size, or Excel) is read row by row into a staging table, never held in memory.
@@ -170,8 +166,8 @@ Synced from Splunk on a schedule (default hourly; Sync & settings in the section
   rewrites every row. Large connections use a big page cache; reads use memory-mapped I/O.
 - **Pages read small summary tables** (per-IP counts, per-plugin stats) instead of scanning every finding, and the findings
   list is served in index order (no sort of crores of rows).
-- `scripts/scale_bench.py` fills a copy of the sample database with lakhs of hosts / nodes / findings and times the pipeline
-  and the main pages (never touches your data).
+- `scripts/scale_bench.py` seeds a throw-away database with the test fixture, fills it with lakhs of hosts / nodes / findings
+  and times the pipeline and the main pages (never touches your data).
 
 ## CrowdStrike sync: what is read when
 Hosts: every sync (changes since the last one; a full read once a day). Detections: only alerts new or updated since the last
@@ -205,8 +201,6 @@ requirements) is built into the console.
   - an NG-SIEM CQL editor with examples;
   - History: every call, with its arguments, timing and result;
   - the server's FQL / CQL guides.
-- **Sample-data mode:** the real falcon-mcp server runs with its Falcon API client answering from the sample database.
-  Operations that would change a tenant are refused.
 
 ### Ask Falcon (plain-English hunting, built for 8B local models)
 Type a question on the Falcon MCP page ("which hosts ran psexec this week", "is 45.83.64.1 malicious", "who has CVE-2021-44228").

@@ -24,18 +24,20 @@ export DATABASE_URL="postgresql+psycopg://vuln:vuln@127.0.0.1:5432/vuln_platform
 alembic upgrade head                      # head is 0045
 export PUBLIC_INTEL_OFFLINE=1             # no NVD/EPSS/KEV/CIRCL calls - cached intel only
 # export OFFLINE_MODE=1                   # air-gapped: no outbound call at all (docs/offline-vm.md)
-DEMO_ADMIN_PASSWORD='choose-one' python scripts/seed_demo.py
-uvicorn app.main:app --port 8000
+uvicorn app.main:app --port 8000          # first visit: create the admin account (setup page)
 ```
+
+The console has no demo or sample-data mode: it always shows the database's real data, and empty pages say what to
+upload or connect.
 
 Tests (`backend/`): `DATABASE_URL=... python -m pytest -q` - 438 passing on 2026-12-13. They run on
 their own `vuln_platform_test` database (or `TEST_DATABASE_URL`), never on the one above. The
 seed -> score -> prioritized list -> exception -> ticket -> dashboard path is
-`tests/test_console_backend.py::test_demo_seed_to_dashboard_end_to_end`.
-
-`scripts/seed_demo.py` is idempotent (first run ~70 s on an empty database, second run ~20 s,
-changes nothing but intel freshness and scores). Without `DEMO_ADMIN_PASSWORD` it generates a password and prints it **once**.
-Other demo accounts use `DEMO_USER_PASSWORD` (falls back to the admin password):
+`tests/test_console_backend.py::test_sample_estate_to_dashboard_end_to_end`, over the test fixture
+`tests/sample_estate/seed.py` (a sample operator estate used by that test and by the frontend's live adapter check,
+`frontend/src/app/live/__tests__/live.check.mjs`; run it only against a throw-away database). It is idempotent (first
+run ~70 s on an empty database, second run ~20 s). Without `DEMO_ADMIN_PASSWORD` it generates a password and prints it
+**once**. Its other accounts use `DEMO_USER_PASSWORD` (falls back to the admin password):
 
 | Account | Role | Notes |
 |---|---|---|
@@ -44,12 +46,12 @@ Other demo accounts use `DEMO_USER_PASSWORD` (falls back to the admin password):
 | viewer@telecomsec.local | viewer | |
 | partner@ericsson.example | oem | organization "Ericsson" (portal) |
 
-### What the seed creates
+### What the test fixture creates
 
 - 5 LOBs: Core Network, Radio Access, Enterprise IT, Cloud Platform, Billing & BSS (the four
   empty placeholder LOBs from migration 0011 are deactivated, not deleted).
-- 144 hosts from `scripts/fixtures/inventory_*.csv` (regenerate with
-  `scripts/build_demo_fixtures.py`), with node type, owner, criticality, internet-facing,
+- 144 hosts from `tests/sample_estate/fixtures/inventory_*.csv` (regenerate with
+  `tests/sample_estate/build_fixtures.py`), with node type, owner, criticality, internet-facing,
   EDR agent, host type, hypervisor, environment, site.
   - Same IPs in two LOBs (Core/RAN `10.10.1.11-13`, IT/BSS `172.16.20.11-13`) stay separate
     assets - assets are matched by LOB + device identity, never by IP alone.
@@ -58,7 +60,7 @@ Other demo accounts use `DEMO_USER_PASSWORD` (falls back to the admin password):
 - Findings through the real ingestion path: a baseline scan 95 days ago and a current scan 3
   days ago per LOB (`.nessus`; Billing & BSS current is a Tenable CSV). Fixed findings
   auto-close (49 resolved), the rest age past their SLA.
-- Offline threat intel for 44 CVEs (`fixtures/demo_intel.csv`): EPSS, CISA KEV, exploit refs,
+- Offline threat intel for 44 CVEs (`tests/sample_estate/fixtures/sample_intel.csv`): EPSS, CISA KEV, exploit refs,
   CrowdStrike ExPRT.
 - SOP rule (Unencrypted Telnet -> High), 2 compensating controls, 2 risk exceptions
   (SOD-2026-0142, SOD-2026-0157), contacts, 4 tickets (TKT-0001..0004; TKT-0002 is shared with
@@ -150,7 +152,7 @@ several LOBs (`lob` null) are hidden from scoped users. (`app/db/lob_scope.py`)
 - EPSS: with an expired cache and the feed unreachable, the EPSS signal silently dropped to zero;
   now the stale cached score is used.
 - `PUBLIC_INTEL_OFFLINE=1` stops every public-feed call (EPSS/KEV/NVD/CIRCL/exploit refresh
-  and background enrichment) - the demo never reaches out.
+  and background enrichment) - tests and offline installs never reach out.
 - 500 on negative `limit` / `offset`.
 - Slow: CSV export 3.2 s -> 0.1 s (loaded every JSONB blob), compensating-controls list 0.55 s ->
   0.03 s (node-type catalog match now memoised), contact tickets 1.0 s -> 0.07 s (N+1 after
@@ -218,7 +220,7 @@ blocked by the proxy, so `vuln_platform` currently shows each feed's last pull a
 (`/configure/intel-feeds`, `frontend/src/app/pages/settings/IntelFeedsPage.tsx`, adapters
 `api.intel.*` in `frontend/src/app/live/api.ts`): per-feed status, age, items, changes, errors,
 "Refresh now" with step progress (polls every 2 s while running, 30 s otherwise), and the
-interval. Demo mode shows sample status and simulates a refresh.
+interval.
 
 **Tests:** `backend/tests/test_intel_feeds.py` (26) - real-shaped KEV / EPSS (paged, batched) /
 NVD 2.0 (v3.1, v3.0, v2, missing metrics) / CIRCL payloads through `httpx.MockTransport`;
@@ -350,8 +352,7 @@ expect instead.
 
 Checked against a fresh API on port 8001 (restarted after migration 0044) with
 `frontend/src/app/live/__tests__/live.check.mjs`: 48 checks, all passing, including a
-server-side render of 90 console routes in live mode, a LOB-scoped analyst account and the
-demo mode with no backend. The console keeps a fallback for each item below, so it also works
+server-side render of 90 console routes, and a LOB-scoped analyst account. The console keeps a fallback for each item below, so it also works
 against a backend without it.
 
 - Item 1 (host ids): **used.** The console lists with `breakdown=full`, so the queue, every score
@@ -444,7 +445,7 @@ passes on the live tree, 495 tests. With another `TEST_DATABASE_URL` only the kn
 
 ### Cases split into vendor tickets, daily intel inbox, targeted Tenable scans (0050)
 
-* No case is generated per product any more (console demo data included); cases are manual.
+* No case is generated per product any more; cases are manual.
 * `GET/PUT /api/cases/ownership-rules`, `GET/POST /api/cases/{id}/split-tickets`,
   `GET /api/cases/by-vendor`; case detail `ticket_items` carry `party`, `organization`, `lob`,
   `due_date`, `overdue`, `fixed` / `total`; case detail also has `scans`.

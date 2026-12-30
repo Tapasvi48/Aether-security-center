@@ -46,7 +46,7 @@ See [easm/docs/deployment.md](easm/docs/deployment.md) for running them.
 **EDR Asset Console**
 
 ```bash
-./run.sh                                      # http://127.0.0.1:8765  (./run.sh --demo for sample data)
+./run.sh                                      # http://127.0.0.1:8765
 docker compose up -d --build                  # or in Docker
 ```
 

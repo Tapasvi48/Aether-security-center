@@ -22,12 +22,10 @@ What a pull does (manual "Sync now" or every tenable_sync_minutes, default 60):
   match     inventory coverage: which inventory assets Tenable scanned, when last, and which it never scanned
 The first pull imports only the latest completed result of each scan (tenable_first_pull); older results stay listed
 as history. Paths and page sizes have defaults that match the vendor docs at the time of writing; check them against
-your version and override in tenable_paths (JSON {"name": "/path"}) when needed. Fields are mapped leniently by alias.
-Sample-data mode (DEMO=1) simulates a Security Center with seven scan results (two finished since the last pull)."""
+your version and override in tenable_paths (JSON {"name": "/path"}) when needed. Fields are mapped leniently by alias."""
 import hashlib
 import io as _io
 import json
-import random
 import re
 import threading
 import time
@@ -60,7 +58,6 @@ SETTINGS = {
     "tenable_stale_days": "30",        # "not scanned in N days"
     "tenable_paths": "{}",             # path overrides, see PATHS
     "tenable_state": "{}",             # last test / pull (internal)
-    "tenable_demo_t0": "",             # sample data: the moment the simulated history ends (internal)
 }
 # the settings table only accepts known keys: register ours (config.py keeps the connection keys)
 for _k, _v in SETTINGS.items():
@@ -169,12 +166,9 @@ def status_brief():
     """For the Connectors page (connectorhub): configured / connected from the last test or pull, never a live call."""
     k = cfg()
     st = k["state"]
-    demo = config.DEMO
     last_ok = st.get("pull_ok") if st.get("pull_at") else st.get("test_ok")
-    connected = demo or bool(configured(k) and last_ok)
-    if demo:
-        detail = "Sample data"
-    elif not configured(k):
+    connected = bool(configured(k) and last_ok)
+    if not configured(k):
         detail = "Not configured"
     elif st.get("pull_at"):
         detail = ("Last pull " if st.get("pull_ok") else "Last pull failed ") + st["pull_at"][:16].replace("T", " ")
@@ -182,11 +176,11 @@ def status_brief():
         detail = "Test passed" if st.get("test_ok") else "Test failed"
     else:
         detail = "Configured, not tested"
-    return {"configured": configured(k) or demo, "connected": connected, "detail": detail, "platform": k["platform"],
+    return {"configured": configured(k), "connected": connected, "detail": detail, "platform": k["platform"],
             "platform_label": PLATFORMS[k["platform"]], "url": k["url"], "verify_ssl": k["verify"],
             "access_key_set": bool(k["access_key"]), "secret_key_set": bool(k["secret_key"]), "last_pull": st.get("pull_at"),
             "last_pull_ok": st.get("pull_ok"), "last_test": st.get("test_at"), "last_test_ok": st.get("test_ok"),
-            "error": st.get("error"), "demo": demo}
+            "error": st.get("error")}
 
 
 # ------------------------------------------------------------------ lenient field helpers
@@ -684,108 +678,8 @@ def parse_nessus(data):
             el.clear()
 
 
-# ------------------------------------------------------------------ sample data (DEMO=1): a simulated Security Center
-DEMO_SCANS = [  # (name, policy, scanner, share of the inventory, credentialed)
-    ("Monthly - Data Centre Servers (credentialed)", "Advanced Scan - Credentialed", "SC-Scanner-MUM-01", 0.45, True),
-    ("Weekly - Core Network", "Basic Network Scan", "SC-Scanner-MUM-02", 0.35, False),
-    ("DMZ - External Web Tier", "Web App Tests", "SC-Scanner-DMZ-01", 0.12, False),
-    ("PCI - Payment Zone (credentialed)", "PCI Quarterly External", "SC-Scanner-MUM-01", 0.10, True),
-]
-# (scan index, hours before t0 it finished, duration h, status)
-DEMO_RESULTS = [(0, 34 * 24, 6, "Completed"), (1, 12 * 24, 3, "Completed"), (2, 9 * 24, 1.5, "Completed"), (1, 5 * 24, 3, "Completed"),
-                (1, 2, 3, "Completed"), (3, 0.7, 1.2, "Completed"), (0, -3, 0, "Running")]
-DEMO_BASELINE = 4       # results 1-4 were seen by the last pull; 5 and 6 finished after it (new); 7 is still running
-DEMO_UNKNOWN = [f"10.250.{i // 20}.{10 + i % 20}" for i in range(18)]
-
-
-class DemoClient:
-    def __init__(self, c, t0=None):
-        self.t0 = datetime.strptime(t0, ISO).replace(tzinfo=timezone.utc) if t0 else now()
-        rows = db.rows(c, """SELECT ip, MAX(node_name) node_name, MAX(os) os FROM inventory_current WHERE COALESCE(ip,'')<>''
-                             GROUP BY ip ORDER BY ip""")
-        self.inv = {r["ip"]: r for r in rows}
-        ips = sorted(self.inv)
-        rng = random.Random(4242)
-        rng.shuffle(ips)
-        self.never = set(ips[: max(3, len(ips) // 8)])  # inventory assets Tenable never scans (coverage gap)
-        pool = ips[len(self.never):]
-        self.scope = []
-        for i, (_, _, _, share, _) in enumerate(DEMO_SCANS):
-            r2 = random.Random(100 + i)
-            n = max(4, int(len(pool) * share))
-            self.scope.append(sorted(r2.sample(pool, min(n, len(pool))) + DEMO_UNKNOWN[i * 4: i * 4 + 6]))
-        from .demo import PLUGINS
-        self.plugins = PLUGINS
-
-    def test(self):
-        return "Connected to Tenable Security Center 6.4.0 as svc-edr-console (sample data)"
-
-    def _res(self, n):
-        si, hrs, dur, status = DEMO_RESULTS[n]
-        name, policy, scanner, _, _ = DEMO_SCANS[si]
-        fin = self.t0 - timedelta(hours=hrs)
-        start = fin - timedelta(hours=dur) if status != "Running" else self.t0 - timedelta(hours=1)
-        return result_rec("sc", scan_id=str(10 + si), result_id=str(5000 + n), name=name, policy=policy, scanner=scanner,
-                          targets=f"{len(self.scope[si])} IPs (asset list {name.split(' - ')[-1]})", status=status,
-                          started_at=iso(start), finished_at=iso(fin) if status != "Running" else "",
-                          host_count=len(self.scope[si]) if status != "Running" else None, owner="va.team",
-                          repository="Internal - Datacentre" if si != 2 else "DMZ")
-
-    def results(self, known=None):
-        return [self._res(n) for n in range(len(DEMO_RESULTS))]
-
-    def findings(self, res):
-        n = int(res["result_id"]) - 5000
-        si = DEMO_RESULTS[n][0]
-        fin = res["finished_at"]
-        for ip in self.scope[si]:
-            r = random.Random(f"{ip}|{si}")
-            plist = r.sample(self.plugins, r.choice([0, 1, 1, 2, 2, 3, 4]))
-            rr = random.Random(f"{ip}|{n}")
-            if rr.random() < 0.25 and plist:       # remediated before this run
-                plist = plist[:-1]
-            if rr.random() < 0.2:                  # new in this run
-                plist = plist + [rr.choice(self.plugins)]
-            inv = self.inv.get(ip) or {}
-            host = (inv.get("node_name") or f"unknown-{ip.replace('.', '-')}").lower()
-            osn = inv.get("os") or "Linux Kernel 5.4 on Ubuntu 20.04"
-            yield finding_rec(ip, "19506", "Nessus Scan Information", "Info", hostname=host, os=osn, last_seen=fin,
-                              plugin_text=f"Scan name : {res['name']}\nCredentialed checks : {'yes' if DEMO_SCANS[si][4] else 'no'}")
-            for p in dict.fromkeys(plist):
-                yield finding_rec(ip, p[0], p[1], p[2], port=p[4], protocol=p[3], hostname=host, os=osn, cve=p[5],
-                                  exploit_ease=p[6], synopsis=f"The remote host is affected by: {p[1]}.",
-                                  solution="Apply the vendor patch or upgrade to a supported version.",
-                                  first_seen=iso(self.t0 - timedelta(days=40 + r.randint(0, 90))), last_seen=fin,
-                                  vpr=round(r.uniform(5.5, 9.9) if p[2] == "Critical" else r.uniform(2, 7.4), 1),
-                                  cvss=9.8 if p[2] == "Critical" else 7.5 if p[2] == "High" else 5.3)
-
-    def assets(self, upto=None):
-        last = {}
-        for n in range(len(DEMO_RESULTS)):
-            si, hrs, _, status = DEMO_RESULTS[n]
-            if status == "Running" or (upto is not None and n >= upto):
-                continue
-            fin = iso(self.t0 - timedelta(hours=hrs))
-            for ip in self.scope[si]:
-                if fin > last.get(ip, ("", 0))[0]:
-                    last[ip] = (fin, si)
-        for ip, (fin, si) in sorted(last.items()):
-            inv = self.inv.get(ip) or {}
-            r = random.Random(ip)
-            host = (inv.get("node_name") or "").lower()
-            yield asset_rec(uuid=str(_uuid.UUID(int=r.getrandbits(128))), ips=[ip], hostname=host or ("" if r.random() < 0.5 else f"host-{ip.split('.')[-1]}.corp.local"),
-                            os=inv.get("os") or r.choice(["Linux Kernel 3.10 on CentOS Linux release 7", "Microsoft Windows Server 2019"]),
-                            last_seen=fin, last_auth_scan=fin if DEMO_SCANS[si][4] else "", last_scan_at=fin,
-                            exposure_score=float(r.randint(120, 900)), acr=float(r.randint(3, 9)), repository="Internal - Datacentre")
-
-
 def client(k=None, c=None, http=None):
     k = k or cfg()
-    if config.DEMO and http is None:
-        if c is None:
-            with db.get_conn() as cc:
-                return DemoClient(cc, k["state"].get("demo_t0") or db.get_settings(cc).get("tenable_demo_t0") or None)
-        return DemoClient(c, db.get_settings(c).get("tenable_demo_t0") or None)
     return {"sc": SCClient, "io": IOClient, "nessus": NessusClient}[k["platform"]](k, http)
 
 
@@ -1193,13 +1087,13 @@ def _step(key, fn, detail=None):
 
 
 def start_scheduler():
-    """Every minute: pull when one is due (configured or sample data, interval passed)."""
+    """Every minute: pull when one is due (configured, interval passed)."""
     def loop():
         while True:
             time.sleep(60)
             try:
                 k = cfg()
-                if (configured(k) or config.DEMO) and k["minutes"] > 0 and not STATUS["running"]:
+                if configured(k) and k["minutes"] > 0 and not STATUS["running"]:
                     last = k["state"].get("pull_at")
                     if not last or last < iso(now() - timedelta(minutes=k["minutes"])):
                         run_sync(trigger="scheduled")
@@ -1208,42 +1102,8 @@ def start_scheduler():
     threading.Thread(target=loop, daemon=True, name="tenable-scheduler").start()
 
 
-# ------------------------------------------------------------------ sample data
-def seed_demo(c):
-    """Sample data: the state of a Security Center pull made three hours ago (results 1-4 seen, their hosts and findings
-    in the Tenable view). Results 5 and 6 finished after it: the next pull finds them and imports them into Vulnerabilities."""
-    ensure(c)
-    if c.execute("SELECT 1 FROM tenable_scans LIMIT 1").fetchone():
-        return False
-    t0 = iso(now())
-    c.executemany("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
-                  [("tenable_demo_t0", t0), ("tenable_platform", "sc"), ("tenable_url", "https://tenable-sc.corp.local"),
-                   ("tenable_state", json.dumps({"pull_at": iso(now() - timedelta(hours=3)), "pull_ok": True, "test_at": iso(now() - timedelta(hours=3)),
-                                                 "test_ok": True, "demo_t0": t0}))])
-    cl = DemoClient(c, t0)
-    res = cl.results()
-    base = [r for r in res[:DEMO_BASELINE]]
-    upsert_results(c, base)
-    for r in base:
-        store_tenable_view(c, r, list(cl.findings(r)))
-        c.execute("UPDATE tenable_scans SET imported=1, imported_at=?, import_note=?, va_jobs='[]', first_seen_at=? WHERE result_key=?",
-                  (r["finished_at"], "Sample data: kept in the Tenable view (VA already holds the uploaded Nessus scans)", r["finished_at"], r["key"]))
-    store_assets(c, cl.assets(upto=DEMO_BASELINE))
-    rematch(c)
-    c.execute("""INSERT INTO tenable_runs(started_at, finished_at, status, trigger, new_results, imported, assets, message, steps, log)
-                 VALUES (?,?,?,?,?,?,?,?,?,?)""", (iso(now() - timedelta(hours=3)), iso(now() - timedelta(hours=3) + timedelta(seconds=42)), "ok",
-                 "scheduled", 1, 1, c.execute("SELECT COUNT(*) FROM tenable_assets").fetchone()[0],
-                 "Tenable pull complete (sample data)", "[]", "[]"))
-    return True
-
-
 def _ready(c):
     ensure(c)
-    if config.DEMO and not c.execute("SELECT 1 FROM tenable_scans LIMIT 1").fetchone():
-        try:
-            seed_demo(c)
-        except Exception:  # noqa: BLE001  sample data must never break a page
-            pass
 
 
 # ------------------------------------------------------------------ API
@@ -1316,9 +1176,8 @@ def tenable_config_put(data: dict = Body(...)):
 
 def test_connection(k=None, http=None):
     k = k or cfg()
-    if not config.DEMO or http is not None:
-        if not configured(k):
-            return {"ok": False, "detail": "Enter the Tenable URL, access key and secret key first"}
+    if not configured(k):
+        return {"ok": False, "detail": "Enter the Tenable URL, access key and secret key first"}
     try:
         detail = client(k, http=http).test()
         _state(test_at=iso(now()), test_ok=True, error=None)
@@ -1335,7 +1194,7 @@ def tenable_test():
 
 @router.post("/api/tenable/sync")
 def tenable_sync_start():
-    if not (configured() or config.DEMO):
+    if not configured():
         raise HTTPException(400, "Configure the Tenable connection first")
     with db.get_conn() as c:
         _ready(c)
@@ -1585,7 +1444,7 @@ def asset_view(c, ips, hosts):
     if not ipl and hns:
         ipl = [r[0] for r in c.execute(f"SELECT DISTINCT ip FROM tenable_scan_hosts WHERE LOWER(hostname) IN ({','.join('?' * len(hns))})", hns)]
     k = cfg()
-    out = {"configured": configured(k) or config.DEMO, "platform": PLATFORMS[k["platform"]], "last_scan": None,
+    out = {"configured": configured(k), "platform": PLATFORMS[k["platform"]], "last_scan": None,
            "counts": {"critical": 0, "high": 0, "medium": 0, "low": 0}, "findings": [], "tenable_asset": asset, "scans": []}
     if not ipl:
         return out

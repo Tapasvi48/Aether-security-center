@@ -9,8 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-os.environ.setdefault("DEMO", "1")
-os.environ.setdefault("DEMO_DB_PATH", str(Path(tempfile.mkdtemp(prefix="edr-telco-test-")) / "demo.db"))
+os.environ.setdefault("DB_PATH", str(Path(tempfile.mkdtemp(prefix="edr-telco-test-")) / "unused.db"))
 sys.path.insert(0, str(ROOT))
 
 from app import edrlookup as el  # noqa: E402

@@ -207,7 +207,7 @@ function AllExposures() {
       <button className={`fchip ${f.kev ? "active" : ""}`} onClick={() => set("kev", f.kev ? null : "1")}>KEV</button>
     </div>
   );
-  const capped = ea.mode === "remote" && ea.findings.length >= 10000;
+  const capped = ea.findings.length >= 10000;
   return (
     <>
       <RkKpis active={kpiActive} onPick={pickKpi} items={[

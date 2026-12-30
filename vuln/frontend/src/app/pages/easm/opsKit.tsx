@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../../ui/icons";
 import { SETTINGS, settingsSlice, logEa, type SettingsMap } from "../../data/easm";
-import { easmFetch, isRemote } from "../../live/easm";
+import { easmFetch } from "../../live/easm";
 import { configSaveFailures } from "../../live/easm-config";
 import { agoShort, dateTime } from "./common";
 import "./css/ops.css";
@@ -56,7 +56,6 @@ export function BackendOnly({ what }: { what: string }) {
 /** Where team-shared definitions (queries, lists, workflows, reports…) live: one line, with a warning when the last save of
  *  one of `keys` to the server failed. */
 export function SharedNote({ keys, what }: { keys: string[]; what: string }) {
-  if (!isRemote()) return <div className="small muted"><Icon name="info" size={12} /> Demo workspace: {what} are kept in this browser only.</div>;
   const bad = configSaveFailures().filter((k) => keys.includes(k));
   return bad.length
     ? <div className="callout warn small"><Icon name="alert" size={14} /> The last change to {what} did not reach the server, so your team does not see it yet. It is retried on your next change.</div>
@@ -137,7 +136,7 @@ export function applyServerSettings(srv: Record<string, unknown>) {
 let loadedOnce = false;
 /** Loads GET /settings once per session in remote mode (call again with force to refresh). */
 export async function loadServerSettings(force = false) {
-  if (!isRemote() || (loadedOnce && !force)) return { ok: true };
+  if ((loadedOnce && !force)) return { ok: true };
   const r = await easmFetch<Record<string, unknown>>("/settings", { background: true });
   if (r.ok && r.data) { applyServerSettings(r.data); loadedOnce = true; }
   return r;
@@ -148,20 +147,15 @@ export function useServerSettings() {
 }
 /** Saves settings. In remote mode the server validates and answers with the stored values, which replace the slice. */
 export async function saveServerSettings(changes: Record<string, string | number | boolean>): Promise<{ ok: boolean; message: string }> {
-  if (isRemote()) {
-    const body: Record<string, string> = {};
-    for (const [k, v] of Object.entries(changes)) {
-      const key = k === "auto_scan" ? "auto_scan_minutes" : k;
-      if (v === "(set)") continue;          // unchanged secret marker
-      body[key] = typeof v === "boolean" ? (v ? "1" : "0") : String(v);
-    }
-    const r = await easmFetch<Record<string, unknown>>("/settings", { method: "PUT", body });
-    if (!r.ok) return { ok: false, message: r.error ?? "Save failed" };
-    if (r.data) applyServerSettings(r.data);
-    logEa("Changed settings", Object.keys(changes).join(", "));
-    return { ok: true, message: "Settings saved" };
+  const body: Record<string, string> = {};
+  for (const [k, v] of Object.entries(changes)) {
+    const key = k === "auto_scan" ? "auto_scan_minutes" : k;
+    if (v === "(set)") continue;          // unchanged secret marker
+    body[key] = typeof v === "boolean" ? (v ? "1" : "0") : String(v);
   }
-  settingsSlice.set((s) => ({ ...s, ...changes }));
+  const r = await easmFetch<Record<string, unknown>>("/settings", { method: "PUT", body });
+  if (!r.ok) return { ok: false, message: r.error ?? "Save failed" };
+  if (r.data) applyServerSettings(r.data);
   logEa("Changed settings", Object.keys(changes).join(", "));
   return { ok: true, message: "Settings saved" };
 }

@@ -13,8 +13,7 @@ import { Icon } from "../../ui/icons";
 import { assetsSlice, personName, currentUser } from "../../data/core";
 import { uid } from "../../data/store";
 import {
-  viewsSlice, telcoClassify, daysLeft, isOpen, lobName, SEV_RANK, hostIdFor, TELCO,
-  type AssetType, type SavedView, type TestingStatus, type EaHost, type EaPort, type EaFinding, type EaWeb, type Attribution, type EaSev,
+  viewsSlice, telcoClassify, daysLeft, isOpen, lobName, SEV_RANK, hostIdFor, type AssetType, type SavedView, type TestingStatus, type EaHost, type EaPort, type EaFinding, type EaWeb, type Attribution, type EaSev,
 } from "../../data/easm";
 import { EaFrame } from "./frame";
 import { MixCell, BulkTagsModal, BulkOwnerModal, bulkHostWrite, bulkMessage, writeWatch, writeAttribution } from "./drawers";
@@ -78,7 +77,7 @@ function useIdx(ea: Ea) {
 type Idx = ReturnType<typeof useIdx>;
 const EMPTY: never[] = [];
 
-interface Extras { ctx: (ip: string) => HostCtx | undefined; demo: boolean; assets: ReturnType<typeof assetsSlice.get>; srvTech?: SrvTech[]; srvNets?: SrvNetblock[]; srvDomains?: SrvDomainRow[]; goIpQuery: (q: string) => void }
+interface Extras { ctx: (ip: string) => HostCtx | undefined; assets: ReturnType<typeof assetsSlice.get>; srvTech?: SrvTech[]; srvNets?: SrvNetblock[]; srvDomains?: SrvDomainRow[]; goIpQuery: (q: string) => void }
 
 function cfgFor(type: AssetType, ea: Ea, ov: Overlay, idx: Idx, x: Extras): Cfg {
   const tOf = (id: string) => ea.targetById.get(id);
@@ -87,7 +86,7 @@ function cfgFor(type: AssetType, ea: Ea, ov: Overlay, idx: Idx, x: Extras): Cfg 
       const asnHolder = new Map(ea.hosts.map((h) => [h.asn, h.asnHolder]));
       const rows = ea.hosts.map((h) => {
         const lob = ea.lobOf(h); const raw = x.ctx(h.ip);
-        const cc = consoleCtx(h, raw, x.demo ? { lob, assets: x.assets } : undefined);
+        const cc = consoleCtx(h, raw);
         const vt: SrvVt | null = raw?.vt ?? (h.intel.vt ? { malicious: h.intel.vt.malicious, suspicious: h.intel.vt.suspicious, harmless: h.intel.vt.harmless, undetected: h.intel.vt.undetected, fetched_at: h.intel.vt.at } : null);
         const attribution = (raw?.attribution as Attribution | undefined) ?? h.attribution;
         return { ...h, attribution, _lob: lob, _owner: ea.ownerOf(h), _f: idx.openF.get(h.id) ?? EMPTY, _ports: idx.ports.get(h.id) ?? EMPTY, _techs: idx.techs.get(h.id) ?? EMPTY, _cc: cc, _vt: vt, _testing: testingOf(ov, h.id, h.testing), _new: within(h.firstSeen, 7) };
@@ -215,7 +214,7 @@ function cfgFor(type: AssetType, ea: Ea, ov: Overlay, idx: Idx, x: Extras): Cfg 
           { key: "testing", header: "Testing", render: (r) => <TestingPill s={r._testing} />, sort: (r) => r._testing },
           { key: "lob", header: "LOB", render: (r) => <LobTag id={r.lob} />, sort: (r) => lobName(r.lob) },
         ],
-        hideCols: x.demo ? ["hosts", "cert"] : ["mail", "sec"],
+        hideCols: ["mail", "sec"],
         csv: (r) => ({ domain: r.domain, registrar: r.registrar, registrant: r.registrant ?? "", expires: r.expires, subdomains: r._subs, addresses: r._hosts ?? "", soonest_cert_days: r._cert ?? "", spf: r.spf ?? "", dmarc: r.dmarc ?? "", dnssec: r.dnssec }), testingId: (r) => r.id };
     }
     case "subdomain": {
@@ -351,16 +350,15 @@ export function AssetsPage() {
   const [modal, setModal] = useState<"tags" | "owner" | null>(null);
   const [busy, setBusy] = useState(false);
   const [hidden, setHidden] = useState<Record<string, string[]>>({});
-  const remote = ea.mode === "remote";
   const extIps = useMemo(() => ea.hosts.filter((h) => h.surface === "external").map((h) => h.ip), [ea.hosts]);
-  const ctx = useHostCtx(remote ? extIps : null);
-  const srvTech = useEaGet<{ rows: SrvTech[]; total: number; hosts: number }>(remote && type === "technology" && !extra ? "/technologies" : null);
-  const srvNets = useEaGet<{ rows: SrvNetblock[] }>(remote && type === "netblock" && !extra ? "/netblocks" : null);
-  const srvDomains = useEaGet<{ rows: SrvDomainRow[] }>(remote && type === "domain" && !extra ? "/domains" : null, 300_000);
+  const ctx = useHostCtx(extIps);
+  const srvTech = useEaGet<{ rows: SrvTech[]; total: number; hosts: number }>(type === "technology" && !extra ? "/technologies" : null);
+  const srvNets = useEaGet<{ rows: SrvNetblock[] }>(type === "netblock" && !extra ? "/netblocks" : null);
+  const srvDomains = useEaGet<{ rows: SrvDomainRow[] }>(type === "domain" && !extra ? "/domains" : null, 300_000);
   const goIpQuery = (qq: string) => { setSp(new URLSearchParams({ type: "ip", q: qq })); setSel([]); };
-  const cfg = useMemo(() => cfgFor(type, ea, ov, idx, { ctx: ctx.get, demo: !remote, assets, srvTech: srvTech.data?.rows, srvNets: srvNets.data?.rows, srvDomains: srvDomains.data?.rows, goIpQuery }),
+  const cfg = useMemo(() => cfgFor(type, ea, ov, idx, { ctx: ctx.get, assets, srvTech: srvTech.data?.rows, srvNets: srvNets.data?.rows, srvDomains: srvDomains.data?.rows, goIpQuery }),
     // useEa() builds a new object every render; depend on the arrays it holds instead
-    [type, ea.hosts, ea.ports, ea.web, ea.certs, ea.findings, ea.domains, ea.subdomains, ea.cloud, ea.techs, ea.netblocks, ea.asns, ea.targets, ov, idx, ctx.ver, remote, assets, srvTech.data, srvNets.data, srvDomains.data]); // eslint-disable-line react-hooks/exhaustive-deps
+    [type, ea.hosts, ea.ports, ea.web, ea.certs, ea.findings, ea.domains, ea.subdomains, ea.cloud, ea.techs, ea.netblocks, ea.asns, ea.targets, ov, idx, ctx.ver, true, assets, srvTech.data, srvNets.data, srvDomains.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const filters: Record<string, string[]> = {};
   for (const f of cfg.facets) { const v = sp.get(f.key); if (v) filters[f.key] = v.split(","); }
   const fkey = JSON.stringify(filters);
@@ -399,15 +397,15 @@ export function AssetsPage() {
   const srvState = type === "technology" ? srvTech : type === "netblock" ? srvNets : undefined;
   const loading = (!!coll?.loading || !!srvState?.loading) && !cfg.rows.length;
   const errText = coll?.error ?? srvState?.error;
-  const empty = type === "cloud" && remote ? "The EASM server has no cloud inventory route. Cloud resources show here when a cloud connector feeds them."
+  const empty = type === "cloud" && true ? "The EASM server has no cloud inventory route. Cloud resources show here when a cloud connector feeds them."
     : cfg.rows.length ? "Nothing matches these filters."
     : errText ? collNote({ error: errText }, "")
-    : remote ? "The server returned no records of this type yet. Run a scan on a seed." : "No records of this type.";
+    : "The server returned no records of this type yet. Run a scan on a seed.";
 
   /* KPI tiles (whole inventory, not the filtered rows) */
   const kpi = useMemo(() => {
     const ext = ea.hosts.filter((h) => h.surface === "external");
-    const ccs = ext.map((h) => consoleCtx(h, ctx.get(h.ip), remote ? undefined : { lob: ea.lobOf(h), assets }));
+    const ccs = ext.map((h) => consoleCtx(h, ctx.get(h.ip)));
     const new7 = ext.filter((h) => within(h.firstSeen, 7)).length;
     const newSvc = ea.ports.filter((p) => p.state === "open" && within(p.firstSeen, 7)).length;
     return {
@@ -418,7 +416,7 @@ export function AssetsPage() {
       noEdr: ccs.filter((c) => c.inv === "yes" && c.edr === "missing").length, inInv: ccs.filter((c) => c.inv === "yes").length,
       certSoon: ea.certs.filter((c) => daysLeft(c.notAfter) <= 30).length, certExpired: ea.certs.filter((c) => daysLeft(c.notAfter) < 0).length,
     };
-  }, [ea.hosts, ea.certs, ea.subdomains, ea.ports, ctx.ver, remote, assets]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ea.hosts, ea.certs, ea.subdomains, ea.ports, ctx.ver, true, assets]); // eslint-disable-line react-hooks/exhaustive-deps
   const isOn = (t: AssetType, k: string, v: string) => !extra && type === t && sp.get(k) === v;
   const telcoCount = useMemo(() => ea.findings.filter((f) => f.telco && isOpen(f)).length, [ea.findings]);
 
@@ -439,7 +437,7 @@ export function AssetsPage() {
   return (
     <EaFrame wide>
       <PageHeader title="Asset inventory" crumbs={[{ label: "External ASM", to: "/easm" }, { label: "Inventory" }]} actions={<>
-        {remote && ctx.loading && <span className="small muted row" style={{ gap: 6 }}><span className="ea-pulse" />Console context {fmtN(ctx.done)} of {fmtN(ctx.total)}</span>}
+        {ctx.loading && <span className="small muted row" style={{ gap: 6 }}><span className="ea-pulse" />Console context {fmtN(ctx.done)} of {fmtN(ctx.total)}</span>}
         {!extra && <CopyMenu what={lowerLabel(type)} rows={() => rows.map(cfg.csv)} />}
         {!extra && <button className="btn" onClick={() => setSaveOpen(true)}><Icon name="bookmark" size={14} />Save view</button>}
         <button className="btn" onClick={() => nav("/easm/screenshots")}><Icon name="eye" size={14} />Screenshots</button>
@@ -448,7 +446,7 @@ export function AssetsPage() {
         <Stat label="External IPs" icon="cpu" value={fmtN(kpi.ips)} sub={<Delta n={kpi.new7} />} onClick={() => go("ip", {})} active={!extra && type === "ip" && !active.length && !q} />
         <Stat label="High risk (60+)" icon="alert" value={fmtN(kpi.risky)} tone={kpi.crit ? "crit" : kpi.risky ? "high" : undefined} sub={`${fmtN(kpi.crit)} at 80 or more`} onClick={() => go("ip", { risk: `${RISK_BANDS[0]},${RISK_BANDS[1]}` })} active={isOn("ip", "risk", `${RISK_BANDS[0]},${RISK_BANDS[1]}`)} />
         <Stat label="New in 7 days" icon="sparkle" value={fmtN(kpi.newAll)} tone={kpi.newAll ? "accent" : undefined} sub={`${fmtN(kpi.new7)} IPs · ${fmtN(kpi.newSvc)} services`} onClick={() => go("ip", { new: "yes" })} active={isOn("ip", "new", "yes")} />
-        <Stat label="Not in console inventory" icon="search" value={fmtN(kpi.notInv)} tone={kpi.notInv ? "high" : undefined} sub={remote && kpi.checked < kpi.ips ? `${fmtN(kpi.checked)} of ${fmtN(kpi.ips)} checked` : "unknown to the CMDB"} onClick={() => go("ip", { inv: "no" })} active={isOn("ip", "inv", "no")} />
+        <Stat label="Not in console inventory" icon="search" value={fmtN(kpi.notInv)} tone={kpi.notInv ? "high" : undefined} sub={kpi.checked < kpi.ips ? `${fmtN(kpi.checked)} of ${fmtN(kpi.ips)} checked` : "unknown to the CMDB"} onClick={() => go("ip", { inv: "no" })} active={isOn("ip", "inv", "no")} />
         <Stat label="No EDR" icon="shield" value={fmtN(kpi.noEdr)} tone={kpi.noEdr ? "crit" : undefined} sub={`of ${fmtN(kpi.inInv)} in inventory`} onClick={() => go("ip", { edr: "missing" })} active={isOn("ip", "edr", "missing")} />
         <Stat label="Certificates ≤ 30 days" icon="lock" value={fmtN(kpi.certSoon)} tone={kpi.certExpired ? "crit" : kpi.certSoon ? "high" : undefined} sub={`${fmtN(kpi.certExpired)} expired`} onClick={() => go("certificate", { expiry: "expired,30" })} active={isOn("certificate", "expiry", "expired,30")} />
       </StatStrip>
@@ -569,14 +567,12 @@ interface TelRow { id: string; ip: string; port?: number; name: string; severity
 const SEVS: EaSev[] = ["critical", "high", "medium", "low", "info"];
 function TelecomTab() {
   const ea = useEa();
-  const remote = ea.mode === "remote";
-  const g = useEaGet<SrvTelecom>(remote ? "/telecom" : null);
+  const g = useEaGet<SrvTelecom>("/telecom");
   const [q, setQ] = useState("");
   const [planes, setPlanes] = useState<string[]>([]);
   const rows: TelRow[] = useMemo(() => {
-    if (remote) return (g.data?.rows ?? []).map((r, i) => ({ id: `${r.ip}-${r.port}-${i}`, ip: r.ip, port: r.port ?? undefined, name: r.name, severity: SEVS.includes(r.severity as EaSev) ? (r.severity as EaSev) : "info", plane: r.plane || "Other", element: r.element, note: r.note, hostname: r.hostname ?? "", firstSeen: r.first_seen, inv: r.asset ? "yes" : "no", edr: (r.asset?.edr_status || "unknown").toLowerCase() }));
-    return ea.findings.filter((f) => f.telco && isOpen(f)).map((f) => { const t = TELCO.find((y) => y.key === f.telco); const h = ea.hostById.get(f.hostId); return { id: f.id, ip: f.ip, port: f.port, name: f.name, severity: f.severity, plane: t?.plane ?? "Other", element: t?.element ?? "", note: t?.risk ?? "", hostname: h?.hostname ?? "", firstSeen: f.firstSeen, inv: "unknown", edr: "unknown", fid: f.id }; });
-  }, [remote, g.data, ea.findings, ea.hostById]);
+    return (g.data?.rows ?? []).map((r, i) => ({ id: `${r.ip}-${r.port}-${i}`, ip: r.ip, port: r.port ?? undefined, name: r.name, severity: SEVS.includes(r.severity as EaSev) ? (r.severity as EaSev) : "info", plane: r.plane || "Other", element: r.element, note: r.note, hostname: r.hostname ?? "", firstSeen: r.first_seen, inv: r.asset ? "yes" : "no", edr: (r.asset?.edr_status || "unknown").toLowerCase() }));
+  }, [true, g.data, ea.findings, ea.hostById]);
   const ql = q.toLowerCase();
   const shown = rows.filter((r) => (!planes.length || planes.includes(r.plane)) && (!q || `${r.ip} ${r.name} ${r.hostname} ${r.element}`.toLowerCase().includes(ql)));
   const byPlane = [...groupBy(rows, (r) => r.plane)].map(([plane, l]) => ({ plane, n: l.length, crit: l.filter((y) => y.severity === "critical").length, hosts: new Set(l.map((y) => y.ip)).size })).sort((a, b) => b.n - a.n);
@@ -586,7 +582,7 @@ function TelecomTab() {
     { key: "ep", header: "Endpoint", render: (r) => <Cell mono sub={r.hostname}>{r.ip}{r.port ? `:${r.port}` : ""}</Cell>, sort: (r) => ipSortKey(r.ip) },
     { key: "n", header: "Interface", render: (r) => <Cell sub={r.element}>{r.name}</Cell>, sort: (r) => r.name },
     { key: "pl", header: "Plane", render: (r) => <span className="ea-pill bad"><Icon name="wifi" size={12} />{r.plane}</span>, sort: (r) => r.plane },
-    { key: "c", header: "Console", render: (r) => <span className="row" style={{ gap: 4 }}><InvPill s={r.inv} />{r.inv === "yes" && <EdrPill s={r.edr} />}</span>, sort: (r) => r.inv, hidden: !remote },
+    { key: "c", header: "Console", render: (r) => <span className="row" style={{ gap: 4 }}><InvPill s={r.inv} />{r.inv === "yes" && <EdrPill s={r.edr} />}</span>, sort: (r) => r.inv, hidden: false },
     { key: "f", header: "First seen", render: (r) => <Ago at={r.firstSeen} />, sort: (r) => r.firstSeen ?? "" },
   ];
   return (

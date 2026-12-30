@@ -6,12 +6,11 @@
  *
  * Live: GET /api/intel/feeds, PUT /api/intel/feeds/{id} {enabled}, POST /api/intel/feeds/{id}/test
  * (admins; refused in offline mode and on the VM's read-only copy, where the section is read-only).
- * Demo: a believable sample whose switches and tests are simulated.
+ *
  */
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "../../ui/icons";
 import { Badge, Callout, PageLoading, Spinner, StatusDot, Toggle, useToast } from "../../ui/kit";
-import { isLive } from "../../live/sync";
 import { call } from "../../live/api";
 import { inBackground } from "../../data/platform";
 import { Section } from "./common";
@@ -61,57 +60,24 @@ function testLine(t: FeedTest): string {
   return parts.filter(Boolean).join(" · ");
 }
 
-/* ------------------------------------------------------------------ demo sample */
-const H = 3_600_000;
-function demoFeeds(now = Date.now()): FeedList {
-  const at = (h: number) => new Date(now - h * H).toISOString();
-  const row = (id: string, name: string, group: string, group_label: string, purpose: string, hosts: string[],
-    extra: Partial<FeedRow> = {}): FeedRow => ({
-    id, name, group, group_label, purpose, hosts, urls: hosts.map((h) => `https://${h}/`), enabled: true, default_enabled: true,
-    effective: true, state: "on", note: null, configured: true, needs_key: false, switch_source: "feed",
-    last_attempt_at: at(5), last_sync_at: at(5), last_status: "ok", last_error: null, item_count: 0, last_items: null,
-    last_test: null, ...extra,
-  });
-  return {
-    offline: false, offline_mode: false, read_only: false,
-    groups: { public_intel: "Public threat intel", exploit: "Public exploit sources", keyed: "Keyed intel services",
-      crowdstrike: "CrowdStrike", advisory: "Vendor advisories", ai: "AI model" },
-    feeds: [
-      row("cisa_kev", "CISA KEV catalog", "public_intel", "Public threat intel", "Known exploited vulnerabilities.", ["www.cisa.gov"], { item_count: 1486 }),
-      row("epss", "FIRST EPSS", "public_intel", "Public threat intel", "Exploit prediction score per CVE.", ["api.first.org", "epss.cyentia.com"], { item_count: 2390 }),
-      row("nvd", "NVD CVE API", "public_intel", "Public threat intel", "CVSS v3, CWE and exploit-tagged references.", ["services.nvd.nist.gov"],
-        { item_count: 2207, last_status: "warning", last_error: "NVD throttled the backfill after 50 request(s)" }),
-      row("exploitdb", "ExploitDB", "exploit", "Public exploit sources", "Weaponized public exploit list.", ["gitlab.com"], { item_count: 812 }),
-      row("github_poc", "PoC-in-GitHub", "exploit", "Public exploit sources", "Public PoC repositories per CVE.", ["raw.githubusercontent.com"],
-        { enabled: false, effective: false, state: "off", note: "Switched off: no outbound call; prioritization uses the data already stored.", item_count: 133 }),
-      row("greynoise", "GreyNoise", "keyed", "Keyed intel services", "Exploitation seen in the wild per CVE (needs an API key).", ["api.greynoise.io"],
-        { state: "not_configured", effective: false, configured: false, needs_key: true, note: "No API key / credentials saved: nothing is called until one is.", last_status: "never", last_sync_at: null, last_attempt_at: null }),
-      row("advisory_csaf", "Vendor CSAF advisories", "advisory", "Vendor advisories", "Cisco, Siemens, Red Hat CSAF providers.", ["www.cisco.com", "cert-portal.siemens.com"],
-        { switch_source: "advisory_sources", item_count: 402 }),
-    ],
-  };
-}
 
 /* ------------------------------------------------------------------ section */
 export function FeedSwitchesSection({ admin, onChanged }: { admin: boolean; onChanged?: () => void }) {
-  const live = isLive();
   const toast = useToast();
-  const [data, setData] = useState<FeedList | null>(() => (live ? null : demoFeeds()));
+  const [data, setData] = useState<FeedList | null>(() => (null));
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<Record<string, "switch" | "test" | undefined>>({});
 
   const load = useCallback(async (background = false) => {
-    if (!live) return;
     try { const d = await inBackground(() => feedsApi.list(), background); setData(d); setErr(null); }
     catch (e) { setErr(msg(e)); }
-  }, [live]);
+  }, []);
 
   useEffect(() => {
-    if (!live) return undefined;
     void load(false);
     const t = window.setInterval(() => void load(true), 60_000);
     return () => window.clearInterval(t);
-  }, [live, load]);
+  }, [load]);
 
   const readOnly = !admin || !!data?.read_only;
   const testsOff = readOnly || !!data?.offline_mode;
@@ -131,12 +97,6 @@ export function FeedSwitchesSection({ admin, onChanged }: { admin: boolean; onCh
   const flip = async (f: FeedRow, on: boolean) => {
     if (f.switch_source === "prioritization_tier"
       && !window.confirm(`${on ? "Switch on" : "Switch off"} the AI model? This is the AI reasoning tier of prioritization: every open vulnerability is rescored.`)) return;
-    if (!live) {
-      patch(f.id, { enabled: on, effective: on && f.configured, state: on ? (f.configured ? "on" : "not_configured") : "off",
-        note: on ? null : "Switched off: no outbound call; prioritization uses the data already stored." });
-      toast(`${f.name} switched ${on ? "on" : "off"}`, "checkCircle");
-      return;
-    }
     setBusy((b) => ({ ...b, [f.id]: "switch" }));
     try {
       const row = await feedsApi.set(f.id, on);
@@ -151,13 +111,6 @@ export function FeedSwitchesSection({ admin, onChanged }: { admin: boolean; onCh
   };
 
   const test = async (f: FeedRow) => {
-    if (!live) {
-      const t: FeedTest = { ok: f.configured, reachable: f.configured, http_status: f.configured ? 200 : null, auth: f.needs_key ? (f.configured ? "ok" : "no_key") : null,
-        duration_ms: f.configured ? 180 + Math.round(Math.random() * 300) : null, detail: f.configured ? "Reachable (HTTP 200)." : (f.note ?? "Not configured"),
-        url: f.urls[0] ?? null, host: f.hosts[0] ?? null, tested_at: new Date().toISOString() };
-      patch(f.id, { last_test: t });
-      return;
-    }
     setBusy((b) => ({ ...b, [f.id]: "test" }));
     try {
       const t = await feedsApi.test(f.id);
@@ -173,7 +126,7 @@ export function FeedSwitchesSection({ admin, onChanged }: { admin: boolean; onCh
   return (
     <Section title="Feeds & external connections" icon="globe"
       sub={<>Every outside source prioritization and enrichment use. A feed that is off makes no outbound call; scores use the data already stored. Test sends one small request (nothing is stored) and works while a feed is off.</>}
-      right={live ? <button className="btn ghost sm" onClick={() => void load(false)} aria-label="Reload feeds"><Icon name="refresh" size={13} /> Reload</button> : undefined}>
+      right={<button className="btn ghost sm" onClick={() => void load(false)} aria-label="Reload feeds"><Icon name="refresh" size={13} /> Reload</button>}>
       {err && <div role="alert" className="small" style={{ color: "var(--crit)" }}><Icon name="alert" size={13} /> Could not load the feeds: {err}</div>}
       {!data && !err && <PageLoading compact label="Loading feeds…" />}
       {data?.read_only && <Callout tone="info" title="Read-only copy">This is the VM's copy of the laptop console: switches are changed and feeds tested on the laptop.</Callout>}

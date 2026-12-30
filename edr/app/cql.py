@@ -15,7 +15,7 @@ Why it works with a small model:
     SQL / SPL / KQL habits (WHERE, ==, | stats count by, | limit, | sort by) are rewritten and unknown functions / fields flagged.
 
 Running: direct CrowdStrike API (FalconPy, NG-SIEM StartSearchV1 / GetSearchStatusV1) when credentials are set, else the Falcon
-MCP server, else (sample-data mode) a local evaluator over synthetic endpoint telemetry. Saved queries feed the retrieval."""
+MCP server. Saved queries feed the retrieval."""
 import difflib
 import json
 import math
@@ -340,38 +340,7 @@ def parse(q, strict=False):
     return out
 
 
-# ------------------------------------------------------------------ evaluator (sample-data mode)
-def _sv(v):
-    return "" if v is None else str(v)
-
-
-def _match_value(ev, field, op, vk, vv):
-    if field.startswith("#") and field not in ev:
-        field = field  # tags are stored with their '#'
-    have = field in ev
-    val = ev.get(field)
-    if vk == "regex":
-        body, flags = vv
-        rx = re.compile(_py_regex(body), re.I if "i" in flags else 0)
-        hit = have and rx.search(_sv(val)) is not None
-        return (not hit) if op == "!=" else hit
-    target = vv
-    if op in ("<", ">", "<=", ">="):
-        try:
-            a, b = float(val), float(target)
-        except (TypeError, ValueError):
-            return False
-        return {"<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b}[op]
-    if target == "*":
-        hit = have and _sv(val) != ""
-    elif "*" in target and vk == "word":
-        rx = re.compile("^" + ".*".join(map(re.escape, target.split("*"))) + "$", re.I)
-        hit = have and rx.match(_sv(val)) is not None
-    else:
-        hit = have and (_sv(val) == target or (field.startswith("#") and _sv(val).lower() == target.lower()))
-    return (not hit) if op == "!=" else hit
-
-
+# ------------------------------------------------------------------ helpers shared by the linter
 def _py_regex(body):
     """A LogScale regex body for Python's re: \\/ -> /, named groups (?<name>…) -> (?P<name>…)."""
     return re.sub(r"\(\?<(?![=!])", "(?P<", body.replace("\\/", "/"))
@@ -396,194 +365,6 @@ def _flist(v):
     if a is None:
         return []
     return [str(x) for x in (a if isinstance(a, list) else [a])]
-
-
-def _eval_filter(ev, ast):
-    t = ast[0]
-    if t == "and":
-        return _eval_filter(ev, ast[1]) and _eval_filter(ev, ast[2])
-    if t == "or":
-        return _eval_filter(ev, ast[1]) or _eval_filter(ev, ast[2])
-    if t == "not":
-        return not _eval_filter(ev, ast[1])
-    if t == "cmp":
-        _, f, op, vk, vv = ast
-        return _match_value(ev, f, op, vk, vv)
-    if t == "text":
-        _, k, v = ast
-        blob = " ".join(_sv(x) for x in ev.values())
-        if k == "regex":
-            return re.search(_py_regex(v[0]), blob, re.I if "i" in v[1] else 0) is not None
-        return v.replace("*", "").lower() in blob.lower()
-    if t == "call":
-        c = ast[1]
-        fn, kw, pos = c["fn"], c["kw"], c["pos"]
-        if fn == "in":
-            f = _arg(kw.get("field")) or (_arg(pos[0]) if pos else None)
-            vals = _flist(kw.get("values")) or (_flist(pos[1]) if len(pos) > 1 else [])
-            ic = str(_arg(kw.get("ignoreCase")) or "false").lower() == "true"
-            v = _sv(ev.get(f))
-            if ic:
-                return v.lower() in [x.lower() for x in vals] if f in ev else False
-            return f in ev and any(v == x or ("*" in x and re.match("^" + ".*".join(map(re.escape, x.split("*"))) + "$", v)) for x in vals)
-        if fn == "regex":
-            rx = _arg(kw.get("regex")) or (_arg(pos[0]) if pos else "")
-            rx = rx[0] if isinstance(rx, tuple) else rx
-            f = _arg(kw.get("field")) or "@rawstring"
-            flags = str(_arg(kw.get("flags")) or "")
-            src = " ".join(_sv(x) for x in ev.values()) if f == "@rawstring" else _sv(ev.get(f))
-            return re.search(_py_regex(rx), src, re.I if "i" in flags else 0) is not None
-        if fn == "wildcard":
-            pat = str(_arg(kw.get("pattern")) or "")
-            f = _arg(kw.get("field")) or "@rawstring"
-            ic = str(_arg(kw.get("ignoreCase")) or "false").lower() == "true"
-            return re.match("^" + ".*".join(map(re.escape, pat.split("*"))) + "$", _sv(ev.get(f)), re.I if ic else 0) is not None
-        if fn == "cidr":
-            import ipaddress
-            f = _arg(kw.get("field")) or (_arg(pos[0]) if pos else "")
-            subs = _flist(kw.get("subnet"))
-            try:
-                ip = ipaddress.ip_address(_sv(ev.get(f)))
-                return any(ip in ipaddress.ip_network(s, strict=False) for s in subs)
-            except ValueError:
-                return False
-        return True
-    return True
-
-
-def _agg(rows, spec):
-    """One aggregate function over rows -> (name, value)."""
-    fn, kw, pos = spec["fn"], spec["kw"], spec["pos"]
-    as_ = _arg(kw.get("as"))
-    field = _arg(kw.get("field")) or (_arg(pos[0]) if pos else None)
-    if fn == "count":
-        if field and str(_arg(kw.get("distinct")) or "").lower() == "true":
-            return as_ or "_count", len({_sv(r.get(field)) for r in rows if field in r})
-        return as_ or "_count", sum(1 for r in rows if not field or field in r)
-    if fn == "collect":
-        fs = _flist(kw.get("fields")) or (_flist(pos[0]) if pos else [])
-        return None, {f: "\n".join(sorted({_sv(r.get(f)) for r in rows if f in r})[:20]) for f in fs}
-    if fn in ("min", "max", "sum", "avg"):
-        nums = []
-        for r in rows:
-            try:
-                nums.append(float(r.get(field)))
-            except (TypeError, ValueError):
-                pass
-        val = (min(nums) if fn == "min" else max(nums) if fn == "max" else sum(nums) if fn == "sum" else sum(nums) / len(nums)) if nums else None
-        return as_ or f"_{fn}", val
-    if fn == "selectLast":
-        fs = _flist(kw.get("fields")) or (_flist(pos[0]) if pos else [])
-        return None, {f: rows[0].get(f) for f in fs} if rows else {}
-    return as_ or f"_{fn}", None
-
-
-def _aggs(rows, fspec):
-    specs = fspec if isinstance(fspec, list) else [fspec]
-    out = {}
-    for s in specs:
-        if isinstance(s, dict) and "fn" in s:
-            k, v = _agg(rows, s)
-            if k is None:
-                out.update(v)
-            else:
-                out[k] = v
-    return out
-
-
-def evaluate(q, events, start=None):
-    """Run a CQL query over a list of event dicts (sample-data mode). Returns (rows, events scanned)."""
-    stages = parse(q)
-    rows = events
-    if start:
-        try:
-            st = datetime.fromtimestamp(int(start) / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-            rows = [e for e in rows if e.get("@timestamp", "") >= st]
-        except (TypeError, ValueError):
-            pass
-    scanned = len(rows)
-    sorted_by_fn = False
-    for s in stages:
-        if s["type"] == "filter":
-            rows = [e for e in rows if _eval_filter(e, s["ast"])]
-            continue
-        if s["type"] in ("assign", "raw"):
-            continue
-        fn, kw, pos = s["fn"], s["kw"], s["pos"]
-        if fn in FILTER_FUNCS:
-            rows = [e for e in rows if _eval_filter(e, ("call", s))]
-        elif fn == "groupBy":
-            fields = _flist(kw.get("field")) or (_flist(pos[0]) if pos else [])
-            groups = {}
-            for r in rows:
-                if all(f in r for f in fields):
-                    groups.setdefault(tuple(_sv(r.get(f)) for f in fields), []).append(r)
-            fspec = _arg(kw.get("function")) or {"fn": "count", "kw": {}, "pos": []}
-            rows = [{**dict(zip(fields, k)), **_aggs(g, fspec)} for k, g in groups.items()]
-            if "_count" in (rows[0] if rows else {}):
-                rows.sort(key=lambda r: -(r.get("_count") or 0))
-            rows = rows[:int(_arg(kw.get("limit")) or 20000) if str(_arg(kw.get("limit")) or "").isdigit() else 20000]
-        elif fn == "top":
-            fields = _flist(kw.get("field")) or (_flist(pos[0]) if pos else [])
-            cnt = Counter(tuple(_sv(r.get(f)) for f in fields) for r in rows if all(f in r for f in fields))
-            rows = [{**dict(zip(fields, k)), "_count": n} for k, n in cnt.most_common(int(_arg(kw.get("limit")) or 10))]
-        elif fn in ("count", "stats", "min", "max", "sum", "avg"):
-            spec = s if fn != "stats" else {"fn": "stats", "kw": {}, "pos": []}
-            if fn == "stats":
-                rows = [_aggs(rows, _arg(kw.get("function")) or [_arg(p) for p in pos])]
-            else:
-                k, v = _agg(rows, spec)
-                rows = [{k: v}]
-        elif fn in ("table", "select"):
-            fields = _flist(kw.get("fields")) or (_flist(pos[0]) if pos else [])
-            if fn == "table" and not sorted_by_fn:
-                key = _arg(kw.get("sortby")) or "@timestamp"
-                rev = str(_arg(kw.get("order")) or "desc").lower() != "asc"
-                rows = sorted(rows, key=lambda r: _sv(r.get(key)), reverse=rev)
-            rows = [{f: r.get(f) for f in fields} for r in rows]
-            if fn == "table":
-                rows = rows[:int(_arg(kw.get("limit")) or 200)]
-        elif fn == "sort":
-            fields = _flist(kw.get("field")) or (_flist(pos[0]) if pos else ["_count"])
-            rev = str(_arg(kw.get("order")) or "desc").lower() != "asc"
-
-            def key(r, fs=fields):
-                out = []
-                for f in fs:
-                    v = r.get(f)
-                    try:
-                        out.append((0, float(v), ""))
-                    except (TypeError, ValueError):
-                        out.append((1, 0, _sv(v)))
-                return out
-            rows = sorted(rows, key=key, reverse=rev)[:int(_arg(kw.get("limit")) or 200)]
-            sorted_by_fn = True
-        elif fn in ("head", "tail"):
-            n = int(_arg(kw.get("limit")) or (_arg(pos[0]) if pos else 200))
-            rows = rows[:n] if fn == "head" else rows[-n:]
-        elif fn in ("timeChart", "bucket"):
-            span = str(_arg(kw.get("span")) or "1h")
-            width = 10 if span.endswith("d") else 13
-            cnt = Counter(_sv(r.get("@timestamp"))[:width] for r in rows)
-            rows = [{"_bucket": k + (":00" if width == 13 else ""), "_count": v} for k, v in sorted(cnt.items())]
-        elif fn == "rename":
-            f = _arg(kw.get("field")) or (_arg(pos[0]) if pos else None)
-            new = _arg(kw.get("as"))
-            if f and new:
-                rows = [{(new if k == f else k): v for k, v in r.items()} for r in rows]
-        elif fn == "drop":
-            fs = set(_flist(kw.get("fields")) or (_flist(pos[0]) if pos else []))
-            rows = [{k: v for k, v in r.items() if k not in fs} for r in rows]
-        elif fn in ("lower", "upper"):
-            f = _arg(kw.get("field")) or (_arg(pos[0]) if pos else None)
-            as_ = _arg(kw.get("as")) or f
-            rows = [{**r, as_: (_sv(r.get(f)).lower() if fn == "lower" else _sv(r.get(f)).upper())} if f in r else r for r in rows]
-        elif fn == "default":
-            f, v = _arg(kw.get("field")), _arg(kw.get("value"))
-            for f1 in ([f] if isinstance(f, str) else f or []):
-                rows = [{**r, f1: r.get(f1, v)} for r in rows]
-        # other functions (join, case, eval, formatTime…) are passed through in sample mode
-    return rows, scanned
 
 
 # ------------------------------------------------------------------ lint, auto-fix, explain
@@ -1478,7 +1259,7 @@ def run(cql_text, days=7, question=None, via=None):
     mode = via or cs_api.mode()
     rows, err, meta = [], None, {}
     try:
-        if mode in ("sample", "direct"):
+        if mode == "direct":
             rows, meta = cs_api.ngsiem(q, int(start.timestamp() * 1000))
         elif mode == "mcp":
             from . import falconmcp

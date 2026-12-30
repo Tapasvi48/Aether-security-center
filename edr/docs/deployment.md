@@ -52,7 +52,6 @@ docker buildx build --builder edr-multi --platform linux/amd64,linux/arm64 -f ed
 ```bash
 cd edr
 ./run.sh            # creates .venv, builds the UI once, starts http://127.0.0.1:8765
-./run.sh --demo     # sample data in data/demo.db — the real database is untouched, syncing off
 ./run.sh --rebuild  # rebuild the UI first
 # or by hand:  pip install -r requirements.txt && (cd frontend && npm ci && npm run build) && uvicorn app.main:app --port 8765
 # tests:       python -m pytest tests -q
@@ -69,7 +68,6 @@ Needs Python 3.11+ and Node 22 (for the UI build). `HOST` / `PORT` come from `ed
 | `FALCON_BASE_URL` | `us-1` | `us-1`, `us-2`, `eu-1`, `us-gov-1` or a full URL |
 | `FALCON_MEMBER_CID` | empty | MSSP / Flight Control child CID |
 | `DB_PATH` | `data/edr_assets.db` (`/data/edr_assets.db` in the image) | SQLite database; `uploads/` sits next to it |
-| `DEMO` | off | `1`: sample data in a separate `demo.db`, syncing off |
 | `HOST` / `PORT` | `127.0.0.1` / `8765` (`0.0.0.0` in the image) | Listen address |
 | `EDR_BASE_PATH` | `/edr` | URL prefix (Security Center one-port gateway: `http://<vm>:8080/edr/`). Build-time for the UI (`--build-arg EDR_BASE_PATH=...`, `./run.sh` passes it) and run-time for the server: keep them the same. `""` = the console at the root. Requests without the prefix still work on the console's own port; `/` redirects to `/edr/` |
 | `TZ` | `UTC` | Time zone for schedules and reports |

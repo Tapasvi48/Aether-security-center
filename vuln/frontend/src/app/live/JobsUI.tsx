@@ -14,7 +14,7 @@ import { Icon } from "../ui/icons";
 import type * as api from "./api";
 import { ProgressRing } from "./ImportIndicator";
 import { cancelJob, isActiveJob, jobPercent, jobTitle, useJobs } from "./jobs";
-import { liveDataSlice, isLive } from "./sync";
+import { liveDataSlice } from "./sync";
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const STATUS_LABEL: Record<string, string> = { queued: "Queued", running: "Running", complete: "Finished", failed: "Failed", cancelled: "Cancelled" };
@@ -96,7 +96,7 @@ export function JobsIndicator() {
     return () => clearTimeout(t);
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!isLive() || (!running.length && !ended && !open)) return null;
+  if ((!running.length && !ended && !open)) return null;
   const pcts = running.map(jobPercent).filter((p): p is number => p != null);
   const pct = pcts.length ? Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length) : 0;
   const label = running.length === 1 ? `${jobTitle(running[0])}${pcts.length ? ` · ${pct}%` : ""}`

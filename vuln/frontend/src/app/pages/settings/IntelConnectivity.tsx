@@ -4,7 +4,7 @@
  *
  * Live: GET /api/system/connectivity (sources, proxy, certificate trust, skipped hosts), POST
  * /api/system/connectivity/test (one source or all: DNS, TCP / proxy CONNECT, TLS chain, HTTP) and
- * /reset; CrowdStrike: /api/crowdstrike/status, /test, /sync. Demo: sample results, simulated tests.
+ * /reset; CrowdStrike: /api/crowdstrike/status, /test, /sync.
  * HTTPS stays on for every feed - the hosts redirect http to https or refuse it.
  */
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
@@ -12,7 +12,7 @@ import { Link } from "react-router-dom";
 import { Icon } from "../../ui/icons";
 import { BrandIcon } from "../../ui/brands";
 import { Badge, Callout, PageLoading, Spinner, useToast } from "../../ui/kit";
-import { isLive, liveDataSlice } from "../../live/sync";
+import { liveDataSlice } from "../../live/sync";
 import * as api from "../../live/api";
 import type { ConnOverview, ConnResult, ConnSource, CsStatus } from "../../live/api";
 import { Section } from "./common";
@@ -23,45 +23,6 @@ const STEP_LABEL: Record<string, string> = {
 };
 const GROUP_LABEL: Record<string, string> = { intel: "Threat intel", exploit: "Public exploit sources", advisory: "Vendor advisories", integration: "Integrations" };
 
-/* ------------------------------------------------------------------ demo sample */
-const DEMO_SOURCES: [string, string, ConnSource["group"], string, string, string | null][] = [
-  ["cisa_kev", "CISA KEV catalog", "intel", "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json", "Known exploited: rated Critical, never below High.", "intel"],
-  ["epss", "FIRST EPSS API", "intel", "https://api.first.org/data/v1/epss", "Exploit probability for the public rating.", "intel"],
-  ["nvd", "NVD CVE API", "intel", "https://services.nvd.nist.gov/rest/json/cves/2.0", "CVSS v3 and CWE when the scanner gives none.", "intel"],
-  ["circl", "CIRCL CVE search", "intel", "https://cve.circl.lu/api/cve", "Reference links (advisories, PoC repositories).", "intel"],
-  ["exploitdb", "ExploitDB", "exploit", "https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv", "Weaponized public exploit.", "intel"],
-  ["metasploit", "Metasploit modules", "exploit", "https://raw.githubusercontent.com/rapid7/metasploit-framework/master/db/modules_metadata_base.json", "Weaponized public exploit (Metasploit module).", "intel"],
-  ["nuclei", "Nuclei templates", "exploit", "https://raw.githubusercontent.com/projectdiscovery/nuclei-templates/main/cves.json", "Working detection / PoC template.", "intel"],
-  ["github_poc", "PoC-in-GitHub", "exploit", "https://raw.githubusercontent.com/nomi-sec/PoC-in-GitHub/master/{year}/{cve}.json", "Public proof-of-concept repositories.", "intel"],
-  ["csaf:Cisco", "Cisco CSAF advisories", "advisory", "https://www.cisco.com/.well-known/csaf/provider-metadata.json", "Vendor advisories: affected products, fixed versions.", "advisory:csaf"],
-  ["msrc", "Microsoft MSRC", "advisory", "https://api.msrc.microsoft.com/cvrf/v3.0", "Microsoft security updates (CVRF).", "advisory:msrc"],
-  ["crowdstrike", "CrowdStrike Falcon API", "integration", "https://api.crowdstrike.com", "ExPRT rating, exploit status, actors.", "crowdstrike"],
-];
-function demoResult(url: string, i: number): ConnResult {
-  const host = new URL(url.replace("{year}", "2021").replace("{cve}", "CVE-2021-44228")).hostname;
-  const ms = (n: number) => n + (i * 7) % 23;
-  return {
-    url, host, port: 443, proxy: null, ok: true, reason: "Reachable (HTTP 200).", failed_step: null, tested_at: new Date().toISOString(), duration_ms: ms(310),
-    certificate: { trusted: true, chain: [{ subject: `CN=${host}`, issuer: "CN=Zscaler Intermediate Root CA, O=Zscaler Inc.", subject_cn: host, issuer_cn: "Zscaler Intermediate Root CA" }, { subject: "CN=Zscaler Intermediate Root CA", issuer: "CN=Zscaler Root CA", subject_cn: "Zscaler Intermediate Root CA", issuer_cn: "Zscaler Root CA" }] },
-    steps: [
-      { step: "dns", ok: true, ms: ms(12), detail: `${host} -> 104.18.${10 + i}.${40 + i}` },
-      { step: "tcp", ok: true, ms: ms(24), detail: `connected to 104.18.${10 + i}.${40 + i}:443` },
-      { step: "tls", ok: true, ms: ms(61), detail: `TLSv1.3, certificate ${host} issued by Zscaler Intermediate Root CA` },
-      { step: "http", ok: true, ms: ms(180), detail: "HTTP 200", status: 200 },
-    ],
-  };
-}
-export function demoConnectivity(): ConnOverview {
-  return {
-    offline: false, verify: true,
-    proxy: { https_proxy: null, http_proxy: null, all_proxy: null, no_proxy: null, note: "Python reads the proxy from HTTPS_PROXY / NO_PROXY only - not from a PAC file. With Zscaler in tunnel mode no proxy is needed; only its root certificate must be trusted." },
-    trust: { os_trust_store: true, extra_certificates: [], skipped_files: [], strict_x509: false },
-    sources: DEMO_SOURCES.map(([id, name, group, url, role, sync], i) => ({
-      id, name, group, url, test_url: url, role, sync, public: group !== "integration", host: new URL(url.replace("{year}", "2021").replace("{cve}", "x")).hostname,
-      proxy: null, guard: null, last_test: demoResult(url, i),
-    })),
-  };
-}
 
 /* ------------------------------------------------------------------ connectivity */
 function StatusBadge({ src, testing }: { src: ConnSource; testing: boolean }) {
@@ -113,9 +74,8 @@ function StepList({ result }: { result: ConnResult }) {
 
 /** Runs a test of `request.id` when `request.n` changes (the feed table's "Test connection"). */
 export function ConnectivitySection({ admin, request }: { admin: boolean; request?: { id: string; n: number } | null }) {
-  const live = isLive();
   const toast = useToast();
-  const [data, setData] = useState<ConnOverview | null>(() => (live ? null : demoConnectivity()));
+  const [data, setData] = useState<ConnOverview | null>(() => (null));
   const [err, setErr] = useState<string | null>(null);
   const [savingTrust, setSavingTrust] = useState(false);
   const [addingCert, setAddingCert] = useState(false);
@@ -126,9 +86,8 @@ export function ConnectivitySection({ admin, request }: { admin: boolean; reques
   const ref = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
-    if (!live) return;
     try { setData(await api.connectivity.overview()); setErr(null); } catch (e) { setErr(msg(e)); }
-  }, [live]);
+  }, []);
   useEffect(() => { void load(); }, [load]);
 
   const addCert = async (file: File) => {
@@ -157,18 +116,13 @@ export function ConnectivitySection({ admin, request }: { admin: boolean; reques
     const ids = id ? [id] : (data?.sources ?? []).map((s) => s.id);
     setTesting(new Set(ids));
     try {
-      if (!live) {
-        await new Promise((r) => window.setTimeout(r, 900));
-        apply((data?.sources ?? []).filter((s) => ids.includes(s.id)).map((s, i) => ({ ...demoResult(s.url, i), id: s.id, name: s.name })));
-      } else {
-        const r = await api.connectivity.test(id);
-        apply(r.results);
-        const failed = r.results.filter((x) => !x.ok);
-        if (id && failed.length) setOpen((o) => new Set(o).add(id));
-        toast(failed.length ? `${failed.length} of ${r.results.length} source${r.results.length === 1 ? "" : "s"} failed - see the reason on each row` : `${r.results.length} source${r.results.length === 1 ? "" : "s"} reachable`, failed.length ? "alert" : "checkCircle");
-      }
+      const r = await api.connectivity.test(id);
+      apply(r.results);
+      const failed = r.results.filter((x) => !x.ok);
+      if (id && failed.length) setOpen((o) => new Set(o).add(id));
+      toast(failed.length ? `${failed.length} of ${r.results.length} source${r.results.length === 1 ? "" : "s"} failed - see the reason on each row` : `${r.results.length} source${r.results.length === 1 ? "" : "s"} reachable`, failed.length ? "alert" : "checkCircle");
     } catch (e) { toast(msg(e), "alert"); } finally { setTesting(new Set()); }
-  }, [data, live, toast]);
+  }, [data, true, toast]);
 
   // "Test connection" from a feed's error line: scroll here and test that source.
   const lastReq = useRef(0);
@@ -181,13 +135,11 @@ export function ConnectivitySection({ admin, request }: { admin: boolean; reques
   }, [request, data, test]);
 
   const reset = async () => {
-    if (!live) { toast("Demo data: nothing is marked unreachable", "info"); return; }
     try { setData(await api.connectivity.reset()); toast("Cleared every unreachable mark; testing again", "refresh"); void test(); } catch (e) { toast(msg(e), "alert"); }
   };
 
   const sync = async (src: ConnSource) => {
     if (!src.sync) return;
-    if (!live) { toast(`Demo data: ${src.name} sync simulated`, "checkCircle"); return; }
     setSyncing(src.id);
     try {
       if (src.sync === "intel") await api.intel.refresh();
@@ -231,13 +183,13 @@ export function ConnectivitySection({ admin, request }: { admin: boolean; reques
                 <span className="small strong"><Icon name="lock" size={13} /> Certificate trust</span>
                 <span className="small">OS certificate store: {t?.os_trust_store ? `used${t.os_certificates ? ` (${t.os_certificates} Windows roots read)` : ""}, so a Zscaler or VPN root that IT installed is trusted` : "not readable here (for example inside Docker): add the root below"}</span>
                 <span className="small">Extra root certificates: {t?.extra_certificates.length ? t.extra_certificates.join(", ") : "none"}</span>
-                {live && admin && <div className="row" style={{ gap: 8, alignItems: "center" }}>
+                {admin && <div className="row" style={{ gap: 8, alignItems: "center" }}>
                   <input ref={certInput} type="file" accept=".cer,.crt,.pem,.der" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void addCert(f); }} />
                   <button className="btn sm" disabled={addingCert || anyTesting} onClick={() => certInput.current?.click()}>{addingCert ? <Spinner size="sm" /> : <Icon name="plus" size={13} />} {addingCert ? "Adding…" : "Add root certificate"}</button>
                   <span className="muted small">On Windows: certmgr.msc, Trusted Root Certification Authorities, right-click the Zscaler or VPN root, All Tasks, Export as .cer. Works at once, no restart.</span>
                 </div>}
                 {!!t?.skipped_files.length && <span className="small" style={{ color: "var(--crit)" }}>Not certificates, skipped: {t.skipped_files.join(", ")}</span>}
-                {live && admin && <label className="small">
+                {admin && <label className="small">
                   <input type="checkbox" checked={!data.verify} disabled={savingTrust || anyTesting}
                     onChange={(e) => void changeTrust(!e.target.checked)} /> Retry anonymous public feeds when the certificate issuer is unknown
                 </label>}
@@ -290,23 +242,15 @@ export function ConnectivitySection({ admin, request }: { admin: boolean; reques
   );
 }
 
-/* ------------------------------------------------------------------ CrowdStrike */
-const DEMO_CS: CsStatus = {
-  configured: true, sync: { status: "complete", finished_at: new Date(Date.now() - 2 * 3_600_000).toISOString(), cves_written: 412 }, total_cves: 1830,
-  by_exprt: { CRITICAL: 96, HIGH: 311, MEDIUM: 802, LOW: 519, UNRATED: 102 }, actively_used: 58, cisa_kev: 141, with_actors: 77, telecom_actor_cves: 19,
-  last_synced_at: new Date(Date.now() - 2 * 3_600_000).toISOString(), scan_cves: 1912, scan_cves_covered: 1611,
-};
 export function CrowdStrikeCard({ admin }: { admin: boolean }) {
-  const live = isLive();
   const toast = useToast();
-  const [st, setSt] = useState<CsStatus | null>(() => (live ? null : DEMO_CS));
+  const [st, setSt] = useState<CsStatus | null>(() => (null));
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<"test" | "sync" | null>(null);
   const [testMsg, setTestMsg] = useState<{ ok: boolean; detail: string } | null>(null);
   const load = useCallback(async () => {
-    if (!live) return;
     try { setSt(await api.crowdstrike.status()); setErr(null); } catch (e) { setErr(msg(e)); }
-  }, [live]);
+  }, []);
   useEffect(() => { void load(); }, [load]);
   const lobs = liveDataSlice.useSelect((d) => d.apiLobs) ?? [];
   const running = st?.sync?.status === "running" || st?.ingest?.status === "running";
@@ -315,20 +259,18 @@ export function CrowdStrikeCard({ admin }: { admin: boolean }) {
     catch (e) { toast(msg(e), "alert"); }
   };
   useEffect(() => {
-    if (!live || !running) return;
+    if (!running) return;
     const t = window.setTimeout(() => void load(), 4000);
     return () => window.clearTimeout(t);
-  }, [live, st, load, running]);
+  }, [st, load, running]);
 
   const rated = st ? st.total_cves - (st.by_exprt.UNRATED ?? 0) : 0;
   const coverage = st && st.scan_cves ? Math.round((st.scan_cves_covered / st.scan_cves) * 100) : null;
   const testConn = async () => {
-    if (!live) { setTestMsg({ ok: true, detail: "Demo data: connected to US-1, Spotlight and Intel scopes present." }); return; }
     setBusy("test");
     try { setTestMsg(await api.crowdstrike.test()); } catch (e) { setTestMsg({ ok: false, detail: msg(e) }); } finally { setBusy(null); }
   };
   const syncNow = async () => {
-    if (!live) { toast("Demo data: CrowdStrike sync simulated", "checkCircle"); return; }
     setBusy("sync");
     try { setSt(await api.crowdstrike.sync()); toast("CrowdStrike sync started", "refresh"); } catch (e) { toast(msg(e), "alert"); } finally { setBusy(null); }
   };
@@ -386,7 +328,7 @@ export function CrowdStrikeCard({ admin }: { admin: boolean }) {
             <span className="small strong">Spotlight findings</span>
             <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
               <span className="small">Import CrowdStrike's own detections as vulnerabilities into</span>
-              <select className="select sm" value={st.ingest_settings?.default_lob_id ?? ""} disabled={!admin || !live || running} onChange={(e) => void saveLob(e.target.value)} aria-label="Line of business for Spotlight findings">
+              <select className="select sm" value={st.ingest_settings?.default_lob_id ?? ""} disabled={!admin || false || running} onChange={(e) => void saveLob(e.target.value)} aria-label="Line of business for Spotlight findings">
                 <option value="">Do not import</option>
                 {lobs.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
               </select>

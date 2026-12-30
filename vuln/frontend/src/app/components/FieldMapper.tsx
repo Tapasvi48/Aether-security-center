@@ -74,7 +74,7 @@ export function sampleOf(columns: string[], rows: string[][], column: string | u
   return "";
 }
 
-/* ---------------------------------------------------------------- guesses (demo; same tables as the backend) */
+/* ---------------------------------------------------------------- guesses */
 const INV_EXACT: Record<string, string[]> = {
   node_name: ["nodename", "nename", "hostname", "host", "devicename", "elementname", "networkelement", "ne", "nodeid", "neid", "node", "servername", "assetname", "systemname", "name", "device", "system"],
   domain_name: ["domainname", "fqdn", "dnsname", "domain", "hostnamefqdn", "fullyqualifieddomainname", "dns"],

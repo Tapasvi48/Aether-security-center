@@ -7,7 +7,7 @@ import {
 } from "../../data/governance";
 import { checkFields, listRecords, mergeValues, recordLabel, sendEmail, suggestedRecipients } from "../../data/notifications";
 import { notifySettingsSlice } from "../../data/settings";
-import { isLiveMode, remove, uid, upsert } from "../../data/store";
+import { remove, uid, upsert } from "../../data/store";
 import { Icon } from "../../ui/icons";
 import { ConfirmDialog, EmptyState, Field, Menu, Popover, SearchInput, Select, Toggle, cx, useToast } from "../../ui/kit";
 import { RecordPicker, SendEmailModal } from "../../components/SendEmailModal";
@@ -219,7 +219,7 @@ function Editor({ t, onDeleted, onDuplicated }: { t: EmailTemplate; onDeleted: (
         </div>
         <div className="st-mail">
           <div className="mh">
-            <span>From</span><span className="ellipsis">{from.fromName}{isLiveMode() ? (from.replyTo ? <> &lt;{from.replyTo}&gt;</> : null) : <> &lt;no-reply@telecomsec.io&gt;</>}</span>
+            <span>From</span><span className="ellipsis">{from.fromName}{(from.replyTo ? <> &lt;{from.replyTo}&gt;</> : null)}</span>
             <span>To</span><span className="ellipsis" title={sug.to.join(", ")}>{sug.to.length ? sug.to.join(", ") : <span className="faint">No owner or contact for this record — add recipients when sending</span>}</span>
             {sug.cc.length > 0 && <><span>CC</span><span className="ellipsis" title={sug.cc.join(", ")}>{sug.cc.join(", ")}</span></>}
             <span>Subject</span><span className="strong" style={{ overflowWrap: "anywhere" }}><Rendered text={d.subject} values={values} /></span>

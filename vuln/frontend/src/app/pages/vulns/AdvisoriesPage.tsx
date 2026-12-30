@@ -5,20 +5,17 @@
  * vendor/product, never by IP. The drawer shows fixed versions, the fix and workaround, and opens
  * a remediation case from the advisory.
  *
- * Live mode reads GET /api/advisories (and /{id} for the drawer); demo mode shows the seeded
- * advisories in data/advisories.ts matched against the demo vulnerabilities.
+ * Reads GET /api/advisories (and /{id} for the drawer).
  */
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { vulnsSlice, type Vulnerability } from "../../data/core";
-import { ADVISORY_SOURCE_LABEL, advisoriesSlice, type Advisory, type AdvisorySeverity, type AdvisorySource } from "../../data/advisories";
+import { ADVISORY_SOURCE_LABEL, type Advisory, type AdvisorySeverity, type AdvisorySource } from "../../data/advisories";
 import { NewCaseModal } from "../../components/NewCaseModal";
 import { TargetedScanModal } from "../../components/TargetedScanModal";
 import {
   Callout, CvssPill, DataTable, Drawer, FilterChip, Kpi, PageHeader, PageLoading, SearchInput, SeverityBadge, Spinner, Tag, useToast, type Column,
 } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { isLive } from "../../live/sync";
 import { useLiveSession } from "../../live/ui";
 import * as api from "../../live/api";
 
@@ -28,18 +25,9 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const fmtDate = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "—");
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const H3 = { fontSize: 14, fontWeight: 600, margin: "0 0 8px" } as const;
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
 
 interface Row extends Advisory { vulns: number; openVulns: number; assets: number; lobs: string[] }
 
-/** Demo matching: by CVE, or by vendor and product name. Never by IP. */
-export function matchDemo(a: Advisory, vulns: Vulnerability[]): Vulnerability[] {
-  const cves = new Set(a.cves);
-  const vendor = norm(a.vendor);
-  const products = a.products.map((p) => norm(p.product)).filter((p) => p.length > 2);
-  return vulns.filter((v) => cves.has(v.cve)
-    || (!!v.product && norm(v.vendor) === vendor && products.some((p) => p === norm(v.product))));
-}
 
 function fromApi(a: api.ApiAdvisory): Row {
   const sev = (a.severity ?? "").toLowerCase();
@@ -54,13 +42,10 @@ function fromApi(a: api.ApiAdvisory): Row {
 }
 
 export function AdvisoriesPage() {
-  const live = isLive();
   const session = useLiveSession();
-  const admin = !live || session?.user?.role === "admin";
+  const admin = session?.user?.role === "admin";
   const nav = useNavigate();
   const toast = useToast();
-  const demo = advisoriesSlice.use();
-  const vulns = vulnsSlice.use();
   const [liveRows, setLiveRows] = useState<Row[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -75,7 +60,6 @@ export function AdvisoriesPage() {
   const [total, setTotal] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!live) return;
     let alive = true;
     // Every advisory, in keyset pages of 500, so the counts and filters cover the whole list.
     void (async () => {
@@ -93,16 +77,9 @@ export function AdvisoriesPage() {
       } catch (e) { if (alive) setLoadError(msg(e)); }
     })();
     return () => { alive = false; };
-  }, [live]);
+  }, []);
 
-  const demoRows = useMemo<Row[]>(() => (live ? [] : demo.map((a) => {
-    const m = matchDemo(a, vulns);
-    return {
-      ...a, vulns: m.length, openVulns: m.filter((v) => v.status !== "resolved").length,
-      assets: new Set(m.flatMap((v) => v.assetIds)).size, lobs: [...new Set(m.map((v) => v.lob))],
-    };
-  })), [live, demo, vulns]);
-  const rows = live ? liveRows ?? [] : demoRows;
+  const rows = liveRows ?? [];
 
   const loadMore = async () => {
     if (!cursor) return;
@@ -114,7 +91,6 @@ export function AdvisoriesPage() {
   };
 
   const syncNow = async () => {
-    if (!live) { toast("Demo data: advisories are seeded, nothing to sync", "info"); return; }
     setSyncing(true);
     try { await api.advisories.sync(); toast("Advisory sync started; new advisories appear here when it finishes", "refresh"); }
     catch (e) { toast(msg(e), "alert"); } finally { setSyncing(false); }
@@ -174,8 +150,8 @@ export function AdvisoriesPage() {
       </div>
       <DataTable rows={filtered} columns={cols} rowKey={(r) => r.id} onRowClick={(r) => setOpenId(r.id)}
         initialSort={{ key: "published", dir: "desc" }}
-        empty={live && liveRows === null && !loadError ? <PageLoading compact label="Loading advisories…" /> : undefined}
-        footerExtra={live && cursor ? <span className="row small muted" style={{ gap: 8 }}><span className="lv-spin" />Loading all advisories: {(liveRows?.length ?? 0).toLocaleString()}{total != null ? ` of ${total.toLocaleString()}` : ""}<button className="btn ghost sm" disabled={loadingMore} onClick={() => void loadMore()}>Next page</button></span> : undefined}
+        empty={liveRows === null && !loadError ? <PageLoading compact label="Loading advisories…" /> : undefined}
+        footerExtra={cursor ? <span className="row small muted" style={{ gap: 8 }}><span className="lv-spin" />Loading all advisories: {(liveRows?.length ?? 0).toLocaleString()}{total != null ? ` of ${total.toLocaleString()}` : ""}<button className="btn ghost sm" disabled={loadingMore} onClick={() => void loadMore()}>Next page</button></span> : undefined}
         toolbar={<>
           <SearchInput value={q} onChange={setQ} placeholder="Search title, CVE, product…" style={{ width: 260 }} />
           <FilterChip label="Vendor" options={vendors} selected={vendor} onChange={setVendor} searchable />
@@ -189,8 +165,6 @@ export function AdvisoriesPage() {
 }
 
 function AdvisoryDrawer({ row, onClose, onCase }: { row: Row | null; onClose: () => void; onCase: (caseId: string) => void }) {
-  const live = isLive();
-  const vulns = vulnsSlice.use();
   const nav = useNavigate();
   const [detail, setDetail] = useState<api.ApiAdvisoryDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -199,29 +173,25 @@ function AdvisoryDrawer({ row, onClose, onCase }: { row: Row | null; onClose: ()
 
   useEffect(() => {
     setDetail(null); setError(null);
-    if (!live || !row) return;
+    if (!row) return;
     let alive = true;
     api.advisories.detail(row.id).then((d) => { if (alive) setDetail(d); }).catch((e) => { if (alive) setError(msg(e)); });
     return () => { alive = false; };
-  }, [live, row?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [row?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!row) return null;
-  const products = live
-    ? (detail?.product_details ?? []).map((p) => ({ product: [p.vendor, p.product].filter(Boolean).join(" "), affected: p.affected ?? [], fixed: p.fixed ?? [] }))
-    : row.products;
-  const fix = live ? detail?.fix : row.fix;
-  const workaround = live ? detail?.workaround : row.workaround;
-  const summary = live ? detail?.summary : row.summary;
-  const matches: { id: string; name: string; lob: string; product: string; how: string; open: boolean }[] = live
-    ? (detail?.vulnerability_items ?? []).map((v) => ({ id: v.id, name: v.vulnerability_name, lob: v.lob ?? "—", product: [v.software_product, v.software_version].filter(Boolean).join(" "), how: v.match_kind === "cve" ? "CVE" : "Product", open: v.solution_status !== "resolved" }))
-    : matchDemo(row, vulns).map((v) => ({ id: v.id, name: v.title, lob: v.lob, product: [v.vendor, v.product].filter(Boolean).join(" "), how: row.cves.includes(v.cve) ? "CVE" : "Product", open: v.status !== "resolved" }));
+  const products = (detail?.product_details ?? []).map((p) => ({ product: [p.vendor, p.product].filter(Boolean).join(" "), affected: p.affected ?? [], fixed: p.fixed ?? [] }));
+  const fix = detail?.fix;
+  const workaround = detail?.workaround;
+  const summary = detail?.summary;
+  const matches: { id: string; name: string; lob: string; product: string; how: string; open: boolean }[] = (detail?.vulnerability_items ?? []).map((v) => ({ id: v.id, name: v.vulnerability_name, lob: v.lob ?? "—", product: [v.software_product, v.software_version].filter(Boolean).join(" "), how: v.match_kind === "cve" ? "CVE" : "Product", open: v.solution_status !== "resolved" }));
   const fixedAll = [...new Set(products.flatMap((p) => p.fixed))];
 
   return (
     <Drawer open onClose={onClose} wide title={row.title}
       sub={<span className="row wrap" style={{ gap: 6 }}><span className="mono">{row.sourceId}</span>· {row.vendor} · {ADVISORY_SOURCE_LABEL[row.source] ?? row.source} · published {fmtDate(row.published)}</span>}
       actions={<>
-        <button className="btn" disabled={!live && !matches.some((m) => m.open)} title="Ask Tenable to rescan the hosts that carry it or run the product" onClick={() => setScanOpen(true)}><Icon name="refresh" size={15} />Run Tenable scan</button>
+        <button className="btn" disabled={false} title="Ask Tenable to rescan the hosts that carry it or run the product" onClick={() => setScanOpen(true)}><Icon name="refresh" size={15} />Run Tenable scan</button>
         <button className="btn primary" onClick={() => setCaseOpen(true)}><Icon name="folderOpen" size={15} />Create case</button>
       </>}>
       <div className="col" style={{ gap: 16 }}>
@@ -248,7 +218,7 @@ function AdvisoryDrawer({ row, onClose, onCase }: { row: Row | null; onClose: ()
                 <tr key={i}><td className="strong">{p.product || "—"}</td><td className="small">{p.affected.join(", ") || "—"}</td><td className="small mono">{p.fixed.join(", ") || "—"}</td></tr>
               ))}</tbody>
             </table>
-          ) : <div className="muted small">{live && !detail ? <span className="inline-loading"><Spinner size="sm" />Loading…</span> : "The advisory lists no fixed versions."}</div>}
+          ) : <div className="muted small">{!detail ? <span className="inline-loading"><Spinner size="sm" />Loading…</span> : "The advisory lists no fixed versions."}</div>}
         </section>
 
         {(fix || workaround) && (
@@ -270,7 +240,7 @@ function AdvisoryDrawer({ row, onClose, onCase }: { row: Row | null; onClose: ()
                 </tr>
               ))}</tbody>
             </table>
-          ) : <div className="muted small">{live && !detail ? <span className="inline-loading"><Spinner size="sm" />Loading…</span> : "Nothing in the estate matches this advisory by CVE or vendor/product. A case can still watch its CVEs."}</div>}
+          ) : <div className="muted small">{!detail ? <span className="inline-loading"><Spinner size="sm" />Loading…</span> : "Nothing in the estate matches this advisory by CVE or vendor/product. A case can still watch its CVEs."}</div>}
           {matches.length > 25 && <div className="muted small" style={{ marginTop: 6 }}>Showing 25 of {matches.length}.</div>}
         </section>
 
@@ -284,12 +254,12 @@ function AdvisoryDrawer({ row, onClose, onCase }: { row: Row | null; onClose: ()
         {!!fixedAll.length && <div className="muted small">Upgrade target{fixedAll.length === 1 ? "" : "s"}: {fixedAll.join(", ")}</div>}
       </div>
       <NewCaseModal open={caseOpen} onClose={() => setCaseOpen(false)}
-        vulnIds={live ? [] : matches.filter((m) => m.open).map((m) => m.id)}
+        vulnIds={[]}
         advisory={{ id: row.id, liveId: row.liveId, sourceId: row.sourceId, title: row.title, vendor: row.vendor, product: row.products[0]?.product, cves: row.cves, severity: row.severity }}
         onCreated={(c) => onCase(c.id)} />
       <TargetedScanModal open={scanOpen} onClose={() => setScanOpen(false)}
-        target={scanOpen ? { label: row.sourceId, cves: row.cves, vulnIds: live ? [] : matches.filter((m) => m.open).map((m) => m.id), advisoryId: row.liveId, product: row.products[0]?.product, vendor: row.vendor, itemKey: row.cves[0] ? `cve:${row.cves[0]}` : `adv:${row.id}`,
-          lobs: live ? [...new Set(matches.filter((m) => m.open).map((m) => m.lob))].filter((l) => l !== "—").map((l) => ({ lob: l, hosts: matches.filter((m) => m.open && m.lob === l).length, basis: "affected" as const })) : undefined } : null} />
+        target={scanOpen ? { label: row.sourceId, cves: row.cves, vulnIds: [], advisoryId: row.liveId, product: row.products[0]?.product, vendor: row.vendor, itemKey: row.cves[0] ? `cve:${row.cves[0]}` : `adv:${row.id}`,
+          lobs: [...new Set(matches.filter((m) => m.open).map((m) => m.lob))].filter((l) => l !== "—").map((l) => ({ lob: l, hosts: matches.filter((m) => m.open && m.lob === l).length, basis: "affected" as const })) } : null} />
     </Drawer>
   );
 }

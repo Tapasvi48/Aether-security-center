@@ -3,7 +3,7 @@
  * Jira resolution mapping), case lifecycle helpers, partner-portal progress and SLA maths.
  */
 import { createSlice, uid } from "./store";
-import { DAY, NOW, daysAgo, daysFromNow } from "./rng";
+import { DAY, NOW, daysFromNow } from "./rng";
 import {
   assetsSlice, casesSlice, lobsSlice, assetParty, partyLabel, INTERNAL_PARTY, ticketsSlice, vulnsSlice, workflowsSlice, notificationsSlice, logActivity, personName,
   type AppNotification, type CaseStatus, type ClosureReason, type RemediationCase, type Severity, type SolutionStatus,
@@ -11,9 +11,8 @@ import {
 } from "./core";
 import { mappingFor } from "./settings";
 import type { SlaPolicy } from "./governance";
-import { completeStep } from "../shell/onboarding";
 import {
-  isLive, liveCreateTicket, liveDecideException, liveExtendException, liveMoveTicket, liveRequestException, liveTicketComment, liveTicketField, reportLiveError,
+  liveCreateTicket, liveDecideException, liveExtendException, liveMoveTicket, liveRequestException, liveTicketComment, liveTicketField, reportLiveError,
 } from "../live/writes";
 import { liveCaseFields, liveCaseStatus } from "../live/cases";
 
@@ -41,7 +40,7 @@ export function patchTicket(id: string, fn: (t: Ticket) => Ticket) {
 }
 export function updateTicketField<K extends keyof Ticket>(id: string, key: K, value: Ticket[K], text: string) {
   patchTicket(id, (t) => addTicketEvent({ ...t, [key]: value }, text));
-  if (isLive()) { const t = ticketsSlice.get().find((x) => x.id === id); if (t) void liveTicketField(t, String(key), value); }
+  const t = ticketsSlice.get().find((x) => x.id === id); if (t) void liveTicketField(t, String(key), value);
 }
 function patchVulns(ids: string[], fn: (v: Vulnerability) => Vulnerability) {
   const set = new Set(ids);
@@ -87,17 +86,7 @@ export function createTicket(n: NewTicket): Ticket {
     ],
   };
   ticketsSlice.set((l) => [t, ...l]);
-  if (isLive()) {
-    // Callers that cannot wait: the placeholder is replaced by the backend's ticket (or removed on failure).
-    void liveCreateTicket(n).then(({ ticket }) => ticketsSlice.set((l) => l.filter((x) => x.id !== t.id || x === ticket)), (e) => { ticketsSlice.set((l) => l.filter((x) => x.id !== t.id)); reportLiveError("Ticket not created", e); });
-    return t;
-  }
-  if (c) { patchCase(c.id, { status: c.status === "resolved" ? "open" : c.status }); addCaseEvent(c.id, `created ticket ${t.id} in ${workflowName(t.workflowId)}`); }
-  const vset = new Set(vulnIds);
-  vulnsSlice.set((l) => l.map((v) => (vset.has(v.id) ? { ...v, ticketIds: [...new Set([...v.ticketIds, t.id])], status: v.status === "resolved" ? v.status : "in_progress" } : v)));
-  notify(`${t.id} created`, `${t.title}${t.assignee ? ` · assigned to ${personName(t.assignee)}` : ""}`, `/remediation/tickets/${t.id}`, "info");
-  logActivity(`created ticket ${t.id}: ${t.title}`, currentUser(), `/remediation/tickets/${t.id}`);
-  completeStep("ticket");
+  void liveCreateTicket(n).then(({ ticket }) => ticketsSlice.set((l) => l.filter((x) => x.id !== t.id || x === ticket)), (e) => { ticketsSlice.set((l) => l.filter((x) => x.id !== t.id)); reportLiveError("Ticket not created", e); });
   return t;
 }
 
@@ -114,7 +103,7 @@ export function moveTicket(id: string, status: TicketStatus, resolution?: string
   if (!t) return "";
   if (t.status === status && status !== "Done") return "";
   let summary = `${t.id} moved to ${status}`;
-  if (isLive()) void liveMoveTicket(t, status);
+  void liveMoveTicket(t, status);
   patchTicket(id, (x) => addTicketEvent({ ...x, status, resolution: status === "Done" ? resolution : undefined }, `moved to ${status}${status === "Done" && resolution ? ` with resolution ${resolution}` : ""}`, actor));
   const c = t.caseId ? casesSlice.get().find((x) => x.id === t.caseId) : undefined;
   if (status === "Done") {
@@ -137,7 +126,7 @@ export function moveTicket(id: string, status: TicketStatus, resolution?: string
 }
 
 export function addTicketComment(id: string, body: string, author = currentUser()) {
-  if (isLive()) { const t = ticketsSlice.get().find((x) => x.id === id); if (t) void liveTicketComment(t, body); }
+  const t = ticketsSlice.get().find((x) => x.id === id); if (t) void liveTicketComment(t, body);
   patchTicket(id, (t) => ({ ...t, updatedAt: new Date().toISOString(), comments: [...t.comments, { id: uid("c"), author, at: new Date().toISOString(), body }] }));
 }
 
@@ -145,7 +134,7 @@ export function addTicketComment(id: string, body: string, author = currentUser(
 export function setCaseStatus(caseId: string, status: CaseStatus, reason?: ClosureReason, note?: string) {
   const c = casesSlice.get().find((x) => x.id === caseId);
   if (!c) return;
-  if (isLive() && c.liveId) void liveCaseStatus(c, status, reason, note);
+  if (c.liveId) void liveCaseStatus(c, status, reason, note);
   if (status === "resolved") {
     const res = reason ? CLOSURE_TO_RESOLUTION[reason] : "patched";
     patchCase(caseId, { status, closureReason: reason });
@@ -221,7 +210,7 @@ export function ticketProgress(t: Ticket, findings: Finding[]): { fixed: number;
 
 export function updateCase(caseId: string, changes: Partial<RemediationCase>, text: string) {
   const before = casesSlice.get().find((x) => x.id === caseId);
-  if (isLive() && before?.liveId) void liveCaseFields(before, changes);
+  if (before?.liveId) void liveCaseFields(before, changes);
   patchCase(caseId, changes);
   addCaseEvent(caseId, text);
   logActivity(`${text} on ${caseId}`, currentUser(), `/remediation/cases/${caseId}`);
@@ -259,38 +248,7 @@ export function exceptionStatus(e: RiskException): ExceptionStatus {
   return e.status;
 }
 
-const EXC_SEED: [justification: string, control: string, status: ExceptionStatus, expDays: number, createdDays: number][] = [
-  ["Vendor firmware for the packet core nodes is not certified yet; Ericsson ETA is Q1.", "GTP firewall rules on S5/S8 and management plane isolated to the OAM VLAN.", "approved", 64, 20],
-  ["Legacy trading host is being decommissioned in the next release train.", "Host removed from the internet-facing load balancer; EDR in prevent mode.", "approved", 21, 45],
-  ["Patch breaks the mediation adaptor; waiting for the BSS vendor hotfix.", "WAF virtual patch and egress allow-list on the mediation tier.", "requested", 90, 2],
-  ["Scanner false positive: the library is shaded and the vulnerable class is not loaded.", "Runtime class-loading verified by the platform team.", "requested", 180, 1],
-  ["Upgrade requires a maintenance window on all RAN controllers.", "SNMP restricted to the NMS subnet; monitoring for anomalous queries.", "rejected", 30, 12],
-  ["Weak MAC algorithms needed by an end-of-life OSS client.", "OSS client limited to a jump host with MFA.", "expired", -4, 120],
-  ["Windows Server 2016 hosts are covered by extended support from next month.", "Network segmentation and privileged access workstation only.", "approved", 9, 70],
-];
-export const exceptionsSlice = createSlice<RiskException[]>("rmExceptions", () => {
-  const vulns = vulnsSlice.get().filter((v) => v.status !== "resolved");
-  const out: RiskException[] = [];
-  EXC_SEED.forEach(([justification, control, status, expDays, createdDays], i) => {
-    const v = vulns[(i * 17 + 5) % vulns.length];
-    if (!v) return;
-    const created = daysAgo(createdDays);
-    const approver = ["priya.nair@telecomsec.io", "raj.torres@telecomsec.io", "lena.hoffmann@telecomsec.io", "maria.lopez@telecomsec.io"][i % 4];
-    const requester = ["sam.chen@telecomsec.io", "dan.okafor@telecomsec.io", "kenji.watanabe@telecomsec.io", "zara.ahmed@telecomsec.io"][i % 4];
-    const decided = status !== "requested" ? daysAgo(Math.max(0, createdDays - 2)) : undefined;
-    out.push({
-      id: `EXC-${2001 + i}`, title: `${v.cve} · ${v.title}`, vulnIds: [v.id], assetIds: v.assetIds.slice(0, 12), justification, compensatingControl: control,
-      requester, approver, status: status === "expired" ? "approved" : status, createdAt: created, expiresAt: daysFromNow(expDays), decidedAt: decided,
-      decisionNote: status === "rejected" ? "Patch window is available next week; please remediate instead." : undefined,
-      snowId: i % 3 === 2 ? undefined : `RITM00${41870 + i * 7}`, syncedAt: i % 3 === 2 ? undefined : daysAgo(Math.min(createdDays, 1.5)),
-      history: [
-        { id: `h${i}a`, at: created, actor: requester, text: "requested the exception" },
-        ...(decided ? [{ id: `h${i}b`, at: decided, actor: approver, text: status === "rejected" ? "rejected the request" : "approved the request" }] : []),
-      ],
-    });
-  });
-  return out;
-}, { live: () => [] });
+export const exceptionsSlice = createSlice<RiskException[]>("rmExceptions", () => [], { live: () => [] });
 export function nextExceptionId() {
   const max = exceptionsSlice.get().reduce((m, e) => Math.max(m, Number(e.id.replace(/\D+/g, "")) || 0), 2000);
   return `EXC-${max + 1}`;
@@ -304,7 +262,7 @@ function excEvent(e: RiskException, text: string, actor = currentUser()): RiskEx
 export function requestException(x: Omit<RiskException, "id" | "status" | "createdAt" | "history" | "requester">): RiskException {
   const e: RiskException = { ...x, id: nextExceptionId(), status: "requested", requester: currentUser(), createdAt: new Date().toISOString(), history: [{ id: uid("h"), at: new Date().toISOString(), actor: currentUser(), text: "requested the exception" }] };
   exceptionsSlice.set((l) => [e, ...l]);
-  if (isLive()) void liveRequestException(e, currentUser()).catch((err) => { exceptionsSlice.set((l) => l.filter((x) => x.id !== e.id)); reportLiveError("Exception not requested", err); });
+  void liveRequestException(e, currentUser()).catch((err) => { exceptionsSlice.set((l) => l.filter((x) => x.id !== e.id)); reportLiveError("Exception not requested", err); });
   notify(`Exception ${e.id} requested`, `${personName(e.approver)} has been asked to approve ${e.vulnIds.length} vulnerabilit${e.vulnIds.length === 1 ? "y" : "ies"}.`, "/remediation/exceptions", "info");
   logActivity(`requested risk exception ${e.id}`, currentUser(), "/remediation/exceptions");
   return e;
@@ -312,23 +270,21 @@ export function requestException(x: Omit<RiskException, "id" | "status" | "creat
 export function decideException(id: string, decision: "approved" | "rejected" | "revoked", note?: string) {
   const e = exceptionsSlice.get().find((x) => x.id === id);
   if (!e) return;
-  if (isLive()) void liveDecideException(id, decision, note);
+  void liveDecideException(id, decision, note);
   if (decision === "approved") {
     patchException(id, (x) => excEvent({ ...x, status: "approved", decidedAt: new Date().toISOString(), decisionNote: note }, `approved the request${note ? ` — “${note}”` : ""}`));
     // Live: the backend keeps the solution status; an approved exception takes the vulnerability out of the queue.
-    if (!isLive()) patchVulns(e.vulnIds, (v) => ({ ...v, status: "resolved", resolution: "risk_accepted" }));
     notify(`Exception ${id} approved`, `Risk accepted until ${new Date(e.expiresAt).toLocaleDateString()}.`, "/remediation/exceptions", "low");
   } else if (decision === "rejected") {
     patchException(id, (x) => excEvent({ ...x, status: "rejected", decidedAt: new Date().toISOString(), decisionNote: note }, `rejected the request${note ? ` — “${note}”` : ""}`));
     notify(`Exception ${id} rejected`, note || "Remediate the vulnerabilities instead.", "/remediation/exceptions", "high");
   } else {
     patchException(id, (x) => excEvent({ ...x, status: "rejected", decisionNote: note || "Revoked", expiresAt: new Date().toISOString() }, "revoked the exception"));
-    if (!isLive()) patchVulns(e.vulnIds, (v) => (v.resolution === "risk_accepted" ? { ...v, status: "open", resolution: undefined } : v));
   }
   logActivity(`${decision} risk exception ${id}`, currentUser(), "/remediation/exceptions");
 }
 export function extendException(id: string, days: number) {
-  if (isLive()) void liveExtendException(id, days);
+  void liveExtendException(id, days);
   patchException(id, (x) => excEvent({ ...x, expiresAt: new Date(Math.max(Date.now(), new Date(x.expiresAt).getTime()) + days * DAY).toISOString(), status: x.status === "rejected" ? x.status : "approved" }, `extended the expiry by ${days} days`));
   logActivity(`extended risk exception ${id} by ${days} days`, currentUser(), "/remediation/exceptions");
 }
@@ -389,47 +345,10 @@ export interface TicketAttachment { id: string; ticketId: string; name: string; 
 export interface PartnerProgress { progress: number; updatedAt: string; by: string; eta?: string; note?: string }
 
 
-export const partnerProgressSlice = createSlice<Record<string, PartnerProgress>>("rmPartnerProgress", () => {
-  const out: Record<string, PartnerProgress> = {};
-  ticketsSlice.get().filter((t) => t.organization).forEach((t, i) => {
-    out[t.id] = { progress: t.status === "Done" ? 100 : t.status === "In Review" ? 90 : t.status === "Waiting on vendor" ? 40 + (i % 3) * 10 : t.status === "In Progress" ? 25 + (i % 4) * 10 : 0, updatedAt: daysAgo(1 + (i % 5)), by: t.organization!, eta: daysFromNow(7 + i * 3) };
-  });
-  return out;
-}, { live: () => ({}) }); // live mode: only what partners and users record here
+export const partnerProgressSlice = createSlice<Record<string, PartnerProgress>>("rmPartnerProgress", () => ({}), { live: () => ({}) }); // live mode: only what partners and users record here
 
-const VERSIONS: Record<string, string[]> = {
-  "Ericsson (OEM)": ["Cloud Core 1.14 CP3", "vEPG 3.21 EP2", "CCDM 1.12.4", "PCC 1.30 HF1"],
-  "Nokia (OEM)": ["Cloud Mobile Gateway 23.10 R2", "NetAct 22 FP2304", "TAS 21.8 SP3", "SR OS 23.10.R4"],
-  "Accenture (MSP)": ["Ansible playbook rel-2025.11", "Golden image 2025-11", "WSUS ring 2", "Intune baseline v14"],
-};
-export const vendorUpdatesSlice = createSlice<VendorUpdate[]>("rmVendorUpdates", () => {
-  const out: VendorUpdate[] = [];
-  ticketsSlice.get().filter((t) => t.organization).forEach((t, i) => {
-    const org = t.organization!;
-    const vers = VERSIONS[org] ?? VERSIONS["Accenture (MSP)"];
-    const base: VendorStatus = t.status === "Done" || t.status === "In Review" ? "fixed" : t.status === "Waiting on vendor" ? "patch_scheduled" : t.status === "In Progress" ? "patch_available" : "acknowledged";
-    if (t.status === "To Do" && i % 2 === 0) return; // not picked up yet
-    const at = daysAgo(1 + (i % 6));
-    out.push({ id: uid("vu"), ticketId: t.id, org, status: base, version: base === "acknowledged" ? undefined : vers[i % vers.length], eta: base === "patch_scheduled" ? daysFromNow(10 + i * 2) : undefined,
-      advisory: org.includes("OEM") ? `${org.startsWith("Ericsson") ? "PSIRT" : "NSA"}-2025-${String(310 + i * 7).padStart(4, "0")}` : undefined,
-      comment: base === "patch_scheduled" ? "Fix is in the next correction package; lab validation is booked." : base === "patch_available" ? "Patch released; install guide attached to the advisory." : base === "fixed" ? "Rolled out in the agreed change window." : "Request received; triaging impact on your release.", at, by: org });
-    t.vulnIds.slice(0, 6).forEach((vid, j) => {
-      const st: VendorStatus = j === 2 && base !== "acknowledged" ? "workaround" : j === 4 && base !== "fixed" ? "investigating" : base;
-      out.push({ id: uid("vu"), ticketId: t.id, vulnId: vid, org, status: st, version: st === "patch_available" || st === "patch_scheduled" || st === "fixed" ? vers[(i + j) % vers.length] : undefined,
-        eta: st === "patch_scheduled" ? daysFromNow(10 + i * 2 + j) : undefined, comment: st === "workaround" ? "Restrict the management interface to the OAM VLAN until the fix ships." : undefined, at: daysAgo(1 + (i % 6) + j * 0.3), by: org });
-    });
-  });
-  return out;
-}, { live: () => [] }); // live mode: only what partners and users record here
-export const attachmentsSlice = createSlice<TicketAttachment[]>("rmAttachments", () => {
-  const out: TicketAttachment[] = [];
-  ticketsSlice.get().filter((t) => t.organization && t.status !== "To Do").forEach((t, i) => {
-    const org = t.organization!;
-    if (i % 2 === 1) return;
-    out.push({ id: uid("at"), ticketId: t.id, name: org.includes("OEM") ? `${org.split(" ")[0]}_security_advisory_${t.id}.pdf` : `change_plan_${t.id}.docx`, size: 182_000 + i * 23_517, type: org.includes("OEM") ? "application/pdf" : "application/msword", by: org, at: daysAgo(2 + (i % 4)) });
-  });
-  return out;
-}, { live: () => [] }); // live mode: only what partners and users record here
+export const vendorUpdatesSlice = createSlice<VendorUpdate[]>("rmVendorUpdates", () => [], { live: () => [] }); // live mode: only what partners and users record here
+export const attachmentsSlice = createSlice<TicketAttachment[]>("rmAttachments", () => [], { live: () => [] }); // live mode: only what partners and users record here
 
 /** Latest vendor update per vulnerability (key = vulnId) and for the ticket overall (key = ""). */
 export function latestVendor(updates: VendorUpdate[], ticketId: string): Map<string, VendorUpdate> {

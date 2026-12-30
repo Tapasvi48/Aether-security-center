@@ -3,7 +3,7 @@
  * remediation guidance, case and tickets, notes and activity.
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ensureDetail, isLive, liveStatusSlice } from "../../live/sync";
+import { ensureDetail, liveStatusSlice } from "../../live/sync";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   activitySlice, casesSlice, findingsSlice, ticketsSlice, useAssetMap, useScoredVulns, riskSlice, riskPct,
@@ -54,12 +54,12 @@ export function VulnDetailPage() {
     return [...m.entries()].sort((a, b) => b[1].length - a[1].length);
   }, [vf]);
 
-  if (!v && isLive() && vulnsLoad !== "ready") return <div className="page"><PageHeader title="Vulnerability" back={{ label: "Back to Vulnerabilities", to: "/vulnerabilities" }} /></div>;
+  if (!v && true && vulnsLoad !== "ready") return <div className="page"><PageHeader title="Vulnerability" back={{ label: "Back to Vulnerabilities", to: "/vulnerabilities" }} /></div>;
   if (!v) {
     return (
       <div className="page">
         <PageHeader title="Vulnerability not found" back={{ label: "Back to Vulnerabilities", to: "/vulnerabilities" }} />
-        <div className="card"><EmptyState icon="alert" title="This vulnerability does not exist" body={isLive() ? "The backend has no vulnerability with this id. It may have been merged or removed by a newer scan." : "It may have been removed by a reset of the demo data."} action={<Link className="btn primary" to="/vulnerabilities">Back to Vulnerabilities</Link>} /></div>
+        <div className="card"><EmptyState icon="alert" title="This vulnerability does not exist" body={"The backend has no vulnerability with this id. It may have been merged or removed by a newer scan."} action={<Link className="btn primary" to="/vulnerabilities">Back to Vulnerabilities</Link>} /></div>
       </div>
     );
   }
@@ -189,7 +189,7 @@ export function VulnDetailPage() {
         </div>
 
         <div className="col" style={{ gap: 16, minWidth: 0 }}>
-          {v.live && isLive() && <ScannerDetailsCard vulnId={v.id} />}
+          {v.live && true && <ScannerDetailsCard vulnId={v.id} />}
           <Card title={<span className="row" style={{ gap: 8 }}><Icon name="wrench" size={16} />Remediation guidance</span>}
             actions={<Badge tone={v.solutionStatus === "solution_available" ? "low" : v.solutionStatus === "resolved" ? "neutral" : "high"}>{v.solutionStatus === "solution_available" ? "Fix available" : v.solutionStatus === "resolved" ? "Resolved" : "No fix yet"}</Badge>}>
             <MoreText className="vx-fix" text={v.fix} lines={6} />

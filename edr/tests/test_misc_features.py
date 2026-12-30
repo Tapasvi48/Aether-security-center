@@ -62,15 +62,14 @@ def ci(sid, name, ip, group="Core", **kw):
 
 class _Db(unittest.TestCase):
     def setUp(self):
-        self._saved = (config.DB_PATH, config.DEMO)
-        config.DEMO = False
+        self._saved = config.DB_PATH
         _fresh_db(self.id().rsplit(".", 1)[-1])
         with db.get_conn() as c:
             self.core = c.execute("INSERT INTO lobs(name, created_at) VALUES ('Core', ?)", (db.now_iso(),)).lastrowid
             self.ent = c.execute("INSERT INTO lobs(name, created_at) VALUES ('Enterprise', ?)", (db.now_iso(),)).lastrowid
 
     def tearDown(self):
-        config.DB_PATH, config.DEMO = self._saved
+        config.DB_PATH = self._saved
 
 
 # ------------------------------------------------------------------ ServiceNow: HTTP client
@@ -240,11 +239,11 @@ class ServiceNowApplyTest(_Db):
         with self.assertRaises(HTTPException):
             sn.save_config({"table": "cmdb;drop"})
 
-    def test_demo_records_pull(self):
-        config.DEMO = True
+    def test_cmdb_records_pull(self):
+        from tests.sample_data import cmdb_records
         with db.get_conn() as c:
             c.execute("INSERT INTO inventory_current(lob_id, item_key, ip, node_name) VALUES (?, '10.0.0.7', '10.0.0.7', 'n7')", (self.core,))
-            tot = sn.apply(c, sn.demo_records(c), cfg(), refresh=False)
+            tot = sn.apply(c, cmdb_records(c), cfg(), refresh=False)
         self.assertGreaterEqual(tot["versions"], 1)
         self.assertEqual(tot["unmapped"], 3)
         self.assertEqual(tot["duplicate_sys_ids"], 1)

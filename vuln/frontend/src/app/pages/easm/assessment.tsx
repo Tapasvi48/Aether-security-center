@@ -3,11 +3,10 @@ import { useNavigate } from "react-router-dom";
 import { useToast, copyText, toCsv } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
 import { eaLobs } from "../../data/easm";
-import { baselineSlice, scoreBreakdown, priorityOf, isOpen, daysLeft, telcoClassify, lobName, CATEGORIES, SEVS, logEa, type EaFinding, type EaHost, type EaPort } from "../../data/easm";
-import { isRemote, easmFetch } from "../../live/easm";
+import { baselineSlice, scoreBreakdown, priorityOf, isOpen, daysLeft, telcoClassify, lobName, CATEGORIES, SEVS, type EaFinding, type EaHost, type EaPort } from "../../data/easm";
+import { easmFetch } from "../../live/easm";
 import { useColl } from "./store";
 import { Ring, Sev, Kev, Cvss, Epss, BarList, ESelect, EaMenu, SevStack, openFinding, openHost, hostLob, sevCounts, fmtN, dateShort, cap, SEV_COLOR, Brand, vendorOf } from "./common";
-import { deliveryFor } from "./actions";
 
 export function AssessmentView({ initialLob = "", title = "External attack surface assessment" }: { initialLob?: string; title?: string }) {
   const toast = useToast();
@@ -62,10 +61,7 @@ export function AssessmentView({ initialLob = "", title = "External attack surfa
     toast(ok ? `Copied ${what === "text" ? "report as text" : what === "fix" ? "fix list as CSV" : "services as CSV"}` : "The browser blocked clipboard access", ok ? "copy" : "alert");
   };
   const send = async () => {
-    if (isRemote()) { const r = await easmFetch("/report/send", { method: "POST" }); return toast(r.ok ? "Report sent through the alert channels" : r.error ?? "Failed", r.ok ? "send" : "alert"); }
-    const ch = deliveryFor("info");
-    logEa("Sent assessment report", `${scopeLabel} → ${ch.join(", ") || "no channel"}`);
-    toast(ch.length ? `Report summary sent to ${ch.join(", ")} (demo)` : "No enabled alert channel — add one under Alerts → Channels", ch.length ? "send" : "alert");
+    const r = await easmFetch("/report/send", { method: "POST" }); return toast(r.ok ? "Report sent through the alert channels" : r.error ?? "Failed", r.ok ? "send" : "alert");
   };
   return (
     <>

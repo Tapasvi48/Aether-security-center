@@ -9,7 +9,7 @@ import { ago, fmtDate, personName, assetsSlice, compact, currentUser } from "../
 import { uid } from "../../data/store";
 import {
   integrationsSlice, patchIntegration, entityCounts, INTEGRATIONS, INTEGRATION_CATEGORIES,
-  isFocus, backendBase, BACKEND_ROUTES, DEMO_NOTE, focusConfigSlice,
+  isFocus, backendBase, BACKEND_ROUTES, focusConfigSlice,
   type IntegrationDef, type IntegrationState, type SyncJob, type Instance, type Schedule,
 } from "../../data/platform";
 import { completeStep } from "../../shell/onboarding";
@@ -135,26 +135,25 @@ export function ConnectWizard({ def, onClose, onDone, addInstance }: { def: Inte
   const [reveal, setReveal] = useState<Record<string, boolean>>({});
   const [region, setRegion] = useState(def.regions?.[0] ?? "");
   const [schedule, setSchedule] = useState<Schedule>(def.category === "Threat intel" ? "daily" : "hourly");
-  const [test, setTest] = useState<"idle" | "running" | "ok">("idle");
-  const [checks, setChecks] = useState(0);
-  const timer = useRef<number[]>([]);
-  useEffect(() => () => timer.current.forEach(clearTimeout), []);
+  const [test, setTest] = useState<"idle" | "running" | "ok" | "fail">("idle");
+  const [testMsg, setTestMsg] = useState("");
   const requiredMissing = def.fields.filter((f) => !f.label.includes("optional") && !values[f.key]?.trim());
-  const preview = total(entityCounts(def.id)) || 120;
-  const CHECKS = ["Reached the endpoint", "Authenticated with the credentials", "Read permissions verified", `Found ${preview.toLocaleString()} entities to import`];
+  const focusId = isFocus(def.id) ? def.id : null;
 
-  const runTest = () => {
-    setTest("running"); setChecks(0);
-    CHECKS.forEach((_, i) => timer.current.push(window.setTimeout(() => { setChecks(i + 1); if (i === CHECKS.length - 1) setTest("ok"); }, 450 * (i + 1))));
+  /** A real test through the backend (its POST .../test route); an integration the backend has no connector for can't be connected. */
+  const runTest = async () => {
+    if (!focusId || !BACKEND_ROUTES[focusId].test) { setTest("fail"); setTestMsg(`The backend has no ${def.name} connector yet: nothing can be tested or synced from here.`); return; }
+    setTest("running"); setTestMsg("");
+    await applyWizard(focusId, values, region, schedule);
+    const r = await testConnection(focusId);
+    setTest(r.ok ? "ok" : "fail"); setTestMsg(r.detail);
   };
   const finish = () => {
     const now = new Date().toISOString();
     const inst: Instance = { id: uid(def.id), name: name.trim() || def.name, region: region || undefined, schedule, createdAt: now, createdBy: currentUser(), config: Object.fromEntries(def.fields.filter((f) => !f.secret).map((f) => [f.key, values[f.key] ?? ""])), enabled: true };
-    const job: SyncJob = { id: uid("job"), instanceId: inst.id, startedAt: now, durationSec: 34 + Math.round(Math.random() * 90), created: preview, updated: 0, deleted: 0, status: "success" };
-    patchIntegration(def.id, (s) => ({ ...s, connected: true, instances: [...s.instances, inst], jobs: [job, ...s.jobs], lastSync: now }));
+    patchIntegration(def.id, (s) => ({ ...s, connected: true, instances: [...s.instances, inst] }));
     completeStep("connect");
-    if (isFocus(def.id) && !addInstance) void applyWizard(def.id, values, region, schedule);
-    toast(addInstance ? `Instance “${inst.name}” added` : `${def.name} connected · first sync finished`, "plug");
+    toast(addInstance ? `Instance “${inst.name}” added` : `${def.name} connected`, "plug");
     onClose(); onDone?.();
   };
 
@@ -194,18 +193,10 @@ export function ConnectWizard({ def, onClose, onDone, addInstance }: { def: Inte
       ) : (
         <>
           <div className="kv"><dt>Instance</dt><dd>{name}</dd>{region && <><dt>Region</dt><dd>{region}</dd></>}<dt>Schedule</dt><dd style={{ textTransform: "capitalize" }}>{schedule}</dd></div>
-          <div className="card flat col" style={{ padding: 14, gap: 10 }}>
-            {CHECKS.map((c, i) => (
-              <div key={c} className="row small" style={{ gap: 10, color: i < checks ? "var(--ink)" : "var(--ink-4)" }}>
-                {i < checks ? <Icon name="checkCircle" size={16} style={{ color: "var(--low)" }} /> : test === "running" && i === checks ? <span className="pf-spin" /> : <Icon name="dot" size={16} />}
-                {c}
-              </div>
-            ))}
-          </div>
-          {test === "idle" && <button className="btn primary" style={{ alignSelf: "flex-start" }} onClick={runTest}><Icon name="zap" size={16} /> Test connection</button>}
-          {test === "running" && <div className="row small muted"><span className="pf-spin" /> Testing the connection…</div>}
-          {test === "ok" && <div className="callout ok"><Icon name="checkCircle" size={18} /><div className="small"><b>Connection works.</b> The first sync starts when you continue.</div></div>}
-          {isFocus(def.id) && <div className="xs muted">This check is simulated ({DEMO_NOTE.toLowerCase()}). After connecting, the Configuration tab tests the real {def.name} {backendBase() ? "through your backend" : "once a backend is connected"}.</div>}
+          {(test === "idle" || test === "fail") && <button className="btn primary" style={{ alignSelf: "flex-start" }} onClick={() => void runTest()}><Icon name="zap" size={16} /> Test connection</button>}
+          {test === "running" && <div className="row small muted"><span className="pf-spin" /> Testing the connection through the backend…</div>}
+          {test === "ok" && <div className="callout ok"><Icon name="checkCircle" size={18} /><div className="small"><b>Connection works.</b> {testMsg}</div></div>}
+          {test === "fail" && <div className="callout"><Icon name="triangle" size={18} /><div className="small"><b>Not connected.</b> {testMsg}</div></div>}
         </>
       )}
     </Modal>
@@ -242,8 +233,8 @@ function IntegrationDetail({ def, s }: { def: IntegrationDef; s: IntegrationStat
     setTesting(true);
     const r = await testConnection(focus);
     setTesting(false); setTestRes(r);
-    if (focus === "teams" && r.ok) focusConfigSlice.set((c) => ({ ...c, teams: { ...c.teams, sent: [{ id: uid("tm"), at: r.at, event: "test" as const, title: "Test: TelecomSec connection check", mode: r.demo ? "demo" as const : "backend" as const, ok: true, detail: r.detail }, ...c.teams.sent].slice(0, 50) } }));
-    toast(r.ok ? `${def.name}: ${focus === "teams" ? "test message sent" : "connection works"}${r.demo ? " (simulated)" : ""}` : `${def.name}: ${r.detail}`, r.ok ? "checkCircle" : "info");
+    if (focus === "teams" && r.ok) focusConfigSlice.set((c) => ({ ...c, teams: { ...c.teams, sent: [{ id: uid("tm"), at: r.at, event: "test" as const, title: "Test: TelecomSec connection check", mode: "backend" as const, ok: true, detail: r.detail }, ...c.teams.sent].slice(0, 50) } }));
+    toast(r.ok ? `${def.name}: ${focus === "teams" ? "test message sent" : "connection works"}` : `${def.name}: ${r.detail}`, r.ok ? "checkCircle" : "info");
   };
   const [wizard, setWizard] = useState<"connect" | "instance" | null>(null);
   const [disconnect, setDisconnect] = useState(false);
@@ -264,20 +255,7 @@ function IntegrationDetail({ def, s }: { def: IntegrationDef; s: IntegrationStat
       if (r) toast(r.error ? `${def.name} sync failed: ${r.error}` : `${def.name} sync finished through the backend · ${r.job.created} created, ${r.job.updated} updated`, r.error ? "info" : "refresh");
       return;
     }
-    const started = Date.now();
-    let p = 0;
-    setSync({ p: 0, inst });
-    clearInterval(iv.current);
-    iv.current = window.setInterval(() => {
-      p = Math.min(100, p + 6 + Math.random() * 12);
-      setSync({ p, inst });
-      if (p < 100) return;
-      clearInterval(iv.current);
-      const ent = total(counts) || 100;
-      const job: SyncJob = { id: uid("job"), instanceId: inst, startedAt: new Date(started).toISOString(), durationSec: Math.max(3, Math.round((Date.now() - started) / 1000)), created: Math.round(Math.random() * 12), updated: Math.round(ent * (0.3 + Math.random() * 0.4)), deleted: Math.round(Math.random() * 4), status: "success", message: focus ? DEMO_NOTE : undefined };
-      patchIntegration(def.id, (x) => ({ ...x, jobs: [job, ...x.jobs], lastSync: new Date().toISOString() }));
-      iv.current = window.setTimeout(() => { setSync(null); toast(`${def.name} sync finished · ${job.updated.toLocaleString()} entities updated${focus ? " (demo mode)" : ""}`, "refresh"); }, 400);
-    }, 260);
+    toast(`${def.name}: the backend has no sync for this integration, so nothing was synced`, "info");
   };
 
   const instName = (id: string) => s.instances.find((i) => i.id === id)?.name ?? "Removed instance";
@@ -339,7 +317,7 @@ function IntegrationDetail({ def, s }: { def: IntegrationDef; s: IntegrationStat
         {testRes && (
           <div className={`pf-result ${testRes.ok ? "ok" : "fail"}`} style={{ marginTop: 14 }} role="status">
             <Icon name={testRes.ok ? "checkCircle" : "triangle"} size={18} style={{ color: testRes.ok ? "var(--low)" : "var(--crit)", flex: "none", marginTop: 1 }} />
-            <div className="txt grow"><div className="strong">{testRes.ok ? (focus === "teams" ? "Test message posted" : "Connection works") : "Connection failed"}{testRes.demo && <span className="pf-mode demo" style={{ marginLeft: 8, height: 20 }}>Simulated</span>}</div><div className="muted">{testRes.detail}</div></div>
+            <div className="txt grow"><div className="strong">{testRes.ok ? (focus === "teams" ? "Test message posted" : "Connection works") : "Connection failed"}</div><div className="muted">{testRes.detail}</div></div>
             <button className="icon-btn sm" aria-label="Dismiss" onClick={() => setTestRes(null)}><Icon name="x" size={14} /></button>
           </div>
         )}

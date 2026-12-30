@@ -32,8 +32,7 @@ export function FalconFeatures() {
     <Card className="mt-4">
       <CardHeader title={<span className="flex items-center gap-2"><PlugZap className="size-4" /> CrowdStrike API features</span>}
         hint={data.last_run ? `last sync ${fmtRel(data.last_run.started_at)} · ${data.last_run.status}` : "no sync yet"}
-        right={<Button size="sm" variant="primary" loading={busy} disabled={data.demo || !data.configured} onClick={check}>Check every feature now</Button>} />
-      {data.demo && <div className="px-4 pb-2 text-[12px] text-muted">Sample data mode: nothing is fetched from CrowdStrike.</div>}
+        right={<Button size="sm" variant="primary" loading={busy} disabled={!data.configured} onClick={check}>Check every feature now</Button>} />
       <div className="overflow-auto">
         <table className="w-full text-[12.5px]">
           <thead><tr className="bg-surface-2 text-left text-[11.5px] text-fg-2">

@@ -12,7 +12,7 @@ import { BrandName, ClassIcon, EdrPill, HostType, RiskScore, SourceMarks } from 
 import { BrandIcon } from "../ui/brands";
 import { SendEmailModal } from "./SendEmailModal";
 import { RelationshipGraph } from "../pages/assets/Graph";
-import { isLive, liveSaveAssets } from "../live/writes";
+import { liveSaveAssets } from "../live/writes";
 import * as liveApi from "../live/api";
 
 export interface AssetDrawerProps { assetId: string | null; onClose: () => void }
@@ -83,14 +83,11 @@ function AssetDrawerBody({ asset: a, onClose, onOpenAsset, back }: { asset: Asse
     const text = msg.charAt(0).toUpperCase() + msg.slice(1);
     // Live mode: criticality / owner / node type / exposure / EDR are saved on the backend; this asset's
     // vulnerabilities are regrouped if needed and wait for the next prioritization run.
-    if (isLive()) {
-      void liveSaveAssets([a.id], changes).then((r) => {
-        if (r.saved) toast(`${text}: saved; scores update at the next prioritization run`);
-        else if (!r.failed) toast(`${text} (kept in this browser only: the backend has no field for it)`, "info");
-      });
-      return;
-    }
-    toast(text);
+    void liveSaveAssets([a.id], changes).then((r) => {
+      if (r.saved) toast(`${text}: saved; scores update at the next prioritization run`);
+      else if (!r.failed) toast(`${text} (kept in this browser only: the backend has no field for it)`, "info");
+    });
+    return;
   };
   const addTag = () => {
     const t = tagDraft.trim().toLowerCase().replace(/\s+/g, "-");
@@ -238,8 +235,8 @@ function AssetDrawerBody({ asset: a, onClose, onOpenAsset, back }: { asset: Asse
               </div>
               <div className="field">
                 <label>Line of business</label>
-                <Select className="as-select" value={a.lob} onChange={(v) => patchAsset({ lob: v }, `moved to ${v}`)} options={[...lobs.map((l) => l.name), ...(lobs.some((l) => l.name === a.lob) ? [] : [a.lob])]} size="sm" disabled={isLive()} />
-                {isLive() && <div className="hint">Set by the line of business of the scans that report it.</div>}
+                <Select className="as-select" value={a.lob} onChange={(v) => patchAsset({ lob: v }, `moved to ${v}`)} options={[...lobs.map((l) => l.name), ...(lobs.some((l) => l.name === a.lob) ? [] : [a.lob])]} size="sm" disabled={true} />
+                <div className="hint">Set by the line of business of the scans that report it.</div>
               </div>
             </div>
             <div className="field">
@@ -472,7 +469,6 @@ function InventorySection({ a }: { a: Asset }) {
   const [host, setHost] = useState<liveApi.LiveHost | null>(null);
   const [state, setState] = useState<"idle" | "loading" | "error">("idle");
   useEffect(() => {
-    if (!isLive()) return;
     let off = false;
     setState("loading");
     liveApi.hosts.liveDetail(a.id).then((h) => { if (!off) { setHost(h); setState("idle"); } }).catch(() => { if (!off) setState("error"); });
@@ -493,7 +489,6 @@ function InventorySection({ a }: { a: Asset }) {
     ["OS / software version", host?.software_version ?? a.osVersion],
   ];
   const extra = Object.entries(attrs);
-  if (!isLive() && !extra.length && !source) return null;
   const blank = <span className="faint">Not given</span>;
   return (
     <section className="as-sect" aria-label="Inventory">

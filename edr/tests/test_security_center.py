@@ -31,7 +31,7 @@ from app import main  # noqa: E402
 SECRET = "s" * 40
 PORTAL = "https://portal.example.test:8700"
 CLEAN_ENV = {k: v for k, v in os.environ.items()
-             if not k.startswith(("PORTAL_", "EDR_", "APP_", "DEMO")) and k != "DB_PATH"}
+             if not k.startswith(("PORTAL_", "EDR_", "APP_")) and k != "DB_PATH"}
 
 
 def _fresh_db(name):

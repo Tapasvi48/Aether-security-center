@@ -1,6 +1,6 @@
 """Live CrowdStrike API calls for the AI SOC without Falcon MCP: the same API client (FalconPy) and credentials the sync uses.
 
-  mode()     which path live lookups take: "sample" (sample-data mode) · "direct" (API credentials saved in Sync & settings) ·
+  mode()     which path live lookups take: "direct" (API credentials saved in Sync & settings) ·
              "mcp" (only a Falcon MCP connection) · None
   command()  one Falcon API operation by its operation ID (FalconPy Uber class), e.g. QueryIntelIndicatorEntities
   ngsiem()   run a CQL search in NG-SIEM (StartSearchV1, then poll GetSearchStatusV1) and return its events
@@ -11,15 +11,13 @@ that lookup; the error says which one."""
 import threading
 import time
 
-from . import config, falcon, sample_api
+from . import falcon
 
 _H = {"key": None, "h": None}
 _LOCK = threading.Lock()
 
 
 def mode():
-    if config.DEMO:
-        return "sample"
     if falcon.is_configured():
         return "direct"
     from . import falconmcp
@@ -28,7 +26,7 @@ def mode():
 
 
 def describe(m=None):
-    return {"sample": "sample data", "direct": "CrowdStrike API (direct)", "mcp": "Falcon MCP", None: "not connected"}[m if m is not None else mode()]
+    return {"direct": "CrowdStrike API (direct)", "mcp": "Falcon MCP", None: "not connected"}[m if m is not None else mode()]
 
 
 def _harness():
@@ -46,8 +44,6 @@ def _harness():
 
 
 def command(operation, **kw):
-    if config.DEMO:
-        return sample_api.command(operation, **kw)
     return _harness().command(operation, **kw)
 
 

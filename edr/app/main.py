@@ -28,11 +28,6 @@ log = logging.getLogger("app")
 @asynccontextmanager
 async def lifespan(app):
     db.init_db()
-    if config.DEMO:
-        from . import demo
-        with db.get_conn() as c:
-            if demo.seed(c):
-                c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('match_rev', ?)", (inventory.MATCH_REV,))
     with db.get_conn() as c:
         settings = db.get_settings(c)
         sync.compute_devices(c, settings)  # columns / matching rules may be new after an upgrade
@@ -59,8 +54,7 @@ async def lifespan(app):
         mirror.install_outbound_guard()
         log.info("EDR_ROLE=mirror: read-only copy of the laptop console; schedules and outbound calls are off")
     else:
-        if not config.DEMO:
-            sync.start_scheduler()
+        sync.start_scheduler()
         ai_hunt.warmup()  # load the on-prem model now, not on the first question
         splunk_sync.start_scheduler()
         tenable.start_scheduler()  # Tenable API pull (app/tenable.py)
@@ -416,7 +410,6 @@ def meta():
             return [r[0] for r in c.execute(f"SELECT DISTINCT {col} FROM hosts WHERE {where} AND {col}<>'' ORDER BY 1 COLLATE NOCASE")]
         return {
             "connected": falcon.is_configured(),
-            "demo": config.DEMO,
             "inventory_fields": config.INVENTORY_FIELDS,
             "key_fields": inventory.KEY_FIELDS,
             "platforms": distinct("platform_name"),
@@ -533,14 +526,12 @@ def falcon_features():
             out.append({"key": key, "scope": scope, "feature": what, "status": status, "detail": log["message"] if log else None,
                         "at": log["ts"] if log else None, "count": data["n"] if data else None, "data_at": data["at"] if data else None,
                         "check": CHECK_FOR.get(key)})
-    return {"features": out, "configured": falcon.is_configured(), "demo": config.DEMO, "last_run": last_run}
+    return {"features": out, "configured": falcon.is_configured(), "last_run": last_run}
 
 
 @app.post("/api/falcon/features/test")
 def falcon_features_test():
     """Live check of every feature with the saved credentials (read-only calls)."""
-    if config.DEMO:
-        raise HTTPException(400, "Sample data mode: there is no CrowdStrike connection to test")
     cid, secret, base, member = _creds_from({})
     if not cid or not secret:
         raise HTTPException(400, "CrowdStrike is not connected: add the API client under Sync & settings")
@@ -571,7 +562,7 @@ def _has_synced():
 
 
 def _start_sync(trigger):
-    if config.DEMO or sync.STATUS["running"] or not falcon.is_configured():
+    if sync.STATUS["running"] or not falcon.is_configured():
         return False
     threading.Thread(target=sync.run_sync, kwargs={"trigger": trigger}, daemon=True).start()
     return True
@@ -582,7 +573,7 @@ def refresh_posture():
     """Re-read prevention policies, sensor builds / supported OS and Spotlight on the next sync (normally once a month), and
     start that sync now."""
     db.set_settings({"posture_force": "1"})
-    if config.DEMO or not falcon.is_configured():
+    if not falcon.is_configured():
         return {"ok": False, "message": "Marked: they are re-read on the next sync (not connected to CrowdStrike now)"}
     if not sync.STATUS["running"]:
         _start_sync("manual")
@@ -591,8 +582,6 @@ def refresh_posture():
 
 @app.post("/api/sync")
 def trigger_sync():
-    if config.DEMO:
-        return {"ok": False, "message": "Sample data mode: syncing is off. Start without --demo to use your CrowdStrike tenant."}
     if not falcon.is_configured():
         return {"ok": False, "message": "Connect CrowdStrike first (Sync & settings → Connection)"}
     if sync.STATUS["running"]:
@@ -607,7 +596,7 @@ def sync_status():
         runs = db.rows(c, "SELECT * FROM sync_runs ORDER BY id DESC LIMIT 50")
         tail = db.rows(c, "SELECT ts, level, step, message FROM sync_log WHERE run_id=? ORDER BY id DESC LIMIT 12",
                        (sync.STATUS["run_id"],)) if sync.STATUS["run_id"] else []
-    return {**sync.STATUS, "runs": runs, "log_tail": list(reversed(tail)), "configured": falcon.is_configured(), "demo": config.DEMO,
+    return {**sync.STATUS, "runs": runs, "log_tail": list(reversed(tail)), "configured": falcon.is_configured(),
             "refresh": inventory.REFRESH,
             "interval_minutes": int(db.get_settings().get("sync_interval_minutes") or 0), "next_sync_at": sync.next_sync_at()}
 

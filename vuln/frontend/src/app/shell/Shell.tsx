@@ -6,8 +6,7 @@ import { useCallback, useEffect, useRef, useState, type FocusEvent, type MouseEv
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { Icon, Mark } from "../ui/icons";
 import { Avatar, EmptyState, Popover, TopbarProvider, cx, setNavigator, pathToHash, hashToPath, useLocalState, useToast } from "../ui/kit";
-import { notificationsSlice, sessionSlice, ago, PEOPLE, type Role } from "../data/core";
-import { isLiveMode, resetAll } from "../data/store";
+import { notificationsSlice, sessionSlice, ago, type Role } from "../data/core";
 import { partnerOrgs } from "../data/partners";
 import type { Area } from "./area";
 import { CommandPalette } from "./CommandPalette";
@@ -103,7 +102,7 @@ export function Shell({ areas, children }: { areas: Area[]; children: ReactNode 
   const area = areas.find((a) => a.Subnav && a.subnavPrefixes?.some((p) => loc.pathname === p || loc.pathname.startsWith(p + "/")));
   const Sub = area?.Subnav;
   const liveSession = useLiveSession();
-  const me = session.userName || (isLiveMode() ? session.userEmail || "Signed in" : PEOPLE.find((p) => p[1] === session.userEmail)?.[0] || "Tapasvi Arora");
+  const me = session.userName || (session.userEmail || "Signed in");
   const doneSteps = onboarding.steps.filter((s) => s.done).length;
   const roleLabel = (r: Role) => (r === "oem" ? "OEM partner" : r === "msp" ? "MSP partner" : r[0].toUpperCase() + r.slice(1));
 
@@ -186,7 +185,7 @@ export function Shell({ areas, children }: { areas: Area[]; children: ReactNode 
               {!liveSession && <div className="subnav-group" style={{ paddingTop: 6 }}>View as</div>}
               {!liveSession && (["admin", "analyst", "viewer", "oem", "msp"] as Role[]).map((r) => (
                 <button key={r} className="menu-item" aria-pressed={session.viewAs === r} onClick={() => {
-                  sessionSlice.set((s) => ({ ...s, viewAs: r, organization: r === "oem" || r === "msp" ? (isLiveMode() ? partnerOrgs()[0] : r === "oem" ? "Ericsson (OEM)" : "Accenture (MSP)") : undefined }));
+                  sessionSlice.set((s) => ({ ...s, viewAs: r, organization: r === "oem" || r === "msp" ? (partnerOrgs()[0]) : undefined }));
                   close();
                   if (r === "oem" || r === "msp") nav("/remediation/portal");
                   toast(`Viewing as ${roleLabel(r)}`);
@@ -199,8 +198,6 @@ export function Shell({ areas, children }: { areas: Area[]; children: ReactNode 
               <button className="menu-item" onClick={() => { setMode(mode === "light" ? "dark" : "light"); close(); }}><Icon name={mode === "light" ? "moon" : "sun"} size={16} /> <span className="grow">{mode === "light" ? "Dark mode" : "Light mode"}</span></button>
               <button className="menu-item" onClick={() => { close(); nav("/vulnerabilities"); setTimeout(() => startTour(), 400); }}><Icon name="play" size={16} /> <span className="grow">Take the product tour</span></button>
               <button className="menu-item" onClick={() => { close(); setPalette(true); }}><Icon name="search" size={16} /> <span className="grow">Search everything</span><span className="kbd">⌘K</span></button>
-              {!liveSession && <div className="menu-sep" />}
-              {!liveSession && <button className="menu-item danger" onClick={() => { resetAll(); close(); toast("Demo data reset"); }}><Icon name="reset" size={16} /> <span className="grow">Reset demo data</span></button>}
             </div>
           )}
         </Popover>

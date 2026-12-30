@@ -11,7 +11,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useLocation } from "react-router-dom";
 import { backendFetch } from "../data/platform";
-import { isLive } from "./sync";
 import { Callout } from "../ui/kit";
 import { Icon } from "../ui/icons";
 
@@ -30,7 +29,6 @@ const listeners = new Set<() => void>();
 const REFRESH_MS = 5 * 60 * 1000;
 
 function load(force = false): Promise<void> {
-  if (!isLive()) return Promise.resolve();
   if (loading) return loading;
   if (!force && state && Date.now() - loadedAt < REFRESH_MS) return Promise.resolve();
   loading = backendFetch<OfflineStatus>("/api/system/offline", { background: true })
@@ -48,7 +46,7 @@ export function refreshOfflineStatus() { return load(true); }
 export function useOfflineStatus(): OfflineStatus | null {
   const snap = useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => state, () => state);
   useEffect(() => { void load(); }, []);
-  return isLive() ? snap : null;
+  return snap;
 }
 
 /** True when the backend makes no outbound calls. */

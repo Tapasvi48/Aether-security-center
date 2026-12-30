@@ -16,7 +16,7 @@ import time
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import config, db
+from . import db
 
 router = APIRouter()
 RX = {"sha256": re.compile(r"^[a-f0-9]{64}$"), "sha1": re.compile(r"^[a-f0-9]{40}$"), "md5": re.compile(r"^[a-f0-9]{32}$"),
@@ -42,10 +42,10 @@ MCP_TOOL = {"QueryIntelIndicatorEntities": "falcon_search_indicators", "indicato
 
 
 def _live(operation, params, how):
-    """One CrowdStrike lookup: the direct API (or sample data), else Falcon MCP. Returns (results, error)."""
+    """One CrowdStrike lookup: the direct API, else Falcon MCP. Returns (results, error)."""
     from . import cs_api
     try:
-        if how in ("direct", "sample"):
+        if how == "direct":
             body = cs_api.call(operation, "CrowdStrike intel" if "Intel" in operation else "Custom IOCs", parameters=params)
             return body.get("resources") or [], None
         if how == "mcp":
@@ -167,7 +167,7 @@ def ioc_check(data: dict = Body(...)):
     from . import cs_api
     how = cs_api.mode()
     rows = [check_one(v, use_live=data.get("live", True), how=how) for v in vals]
-    return {"rows": rows, "seconds": round(time.time() - t0, 2), "demo": config.DEMO, "source": cs_api.describe(how), "mode": how}
+    return {"rows": rows, "seconds": round(time.time() - t0, 2), "source": cs_api.describe(how), "mode": how}
 
 
 @router.get("/api/ioc/recent")

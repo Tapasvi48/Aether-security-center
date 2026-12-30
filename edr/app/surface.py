@@ -21,7 +21,7 @@ import threading
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import config, db
+from . import db
 from .exporter import xlsx_response
 
 router = APIRouter()
@@ -152,15 +152,6 @@ def greynoise(ip):
             d.get("message") or "", d.get("last_seen") or "")
 
 
-def _demo_intel(ip):
-    a = ipaddress.ip_address(ip)
-    net = ipaddress.ip_network(f"{ip}/24", strict=False)
-    asn = "64500" if str(ip).startswith("198.51.100.") else "64501" if str(ip).startswith("203.0.113.") else "64510"
-    h = int(a) % 13
-    return (str(net), asn, {"64500": "EXAMPLE-ENTERPRISE (sample)", "64501": "EXAMPLE-ISP (sample)"}.get(asn, "EXAMPLE-NET (sample)"),
-            (1 if h == 3 else 0, 1 if h == 7 else 0, "malicious" if h == 3 else "benign" if h == 7 else "", "", "", ""))
-
-
 def enrich(ips, what=("ripe", "greynoise"), progress=None):
     """RIPEstat (prefix / ASN / holder, once per covered prefix) and GreyNoise per IP, cached in ip_intel."""
     now = db.now_iso()
@@ -170,34 +161,28 @@ def enrich(ips, what=("ripe", "greynoise"), progress=None):
     gn_stopped = False
     for i, ip in enumerate(ips):
         row = dict(have.get(ip) or {"ip": ip})
-        if config.DEMO:
-            pfx, asn, holder, gn = _demo_intel(ip)
-            row.update(prefix=pfx, asn=asn, holder=holder, ripe_at=now)
-            if "greynoise" in what:
-                row.update(gn_noise=gn[0], gn_riot=gn[1], gn_class=gn[2], gn_name=gn[3], gn_message=gn[4], gn_last_seen=gn[5], gn_at=now)
-        else:
-            if "ripe" in what and not row.get("prefix"):
-                a = ipaddress.ip_address(ip)
-                hit = next((k for k in known_prefixes if a in k[0]), None)
-                try:
-                    if hit:
-                        row.update(prefix=hit[1], asn=hit[2], holder=hit[3], ripe_at=now)
-                    else:
-                        pfx, asn = ripe_ip(ip)
-                        row.update(prefix=pfx, asn=asn, holder=ripe_holder(asn), ripe_at=now)
-                        if pfx:
-                            known_prefixes.append((ipaddress.ip_network(pfx), pfx, asn, row["holder"]))
-                except Exception as e:  # noqa: BLE001
-                    row.setdefault("error", str(e)[:200])
-            if "greynoise" in what and not gn_stopped:
-                try:
-                    gn = greynoise(ip)
-                    if gn is None:
-                        gn_stopped = True  # community quota reached: keep what we have
-                    else:
-                        row.update(gn_noise=gn[0], gn_riot=gn[1], gn_class=gn[2], gn_name=gn[3], gn_message=gn[4], gn_last_seen=gn[5], gn_at=now)
-                except Exception:  # noqa: BLE001
-                    pass
+        if "ripe" in what and not row.get("prefix"):
+            a = ipaddress.ip_address(ip)
+            hit = next((k for k in known_prefixes if a in k[0]), None)
+            try:
+                if hit:
+                    row.update(prefix=hit[1], asn=hit[2], holder=hit[3], ripe_at=now)
+                else:
+                    pfx, asn = ripe_ip(ip)
+                    row.update(prefix=pfx, asn=asn, holder=ripe_holder(asn), ripe_at=now)
+                    if pfx:
+                        known_prefixes.append((ipaddress.ip_network(pfx), pfx, asn, row["holder"]))
+            except Exception as e:  # noqa: BLE001
+                row.setdefault("error", str(e)[:200])
+        if "greynoise" in what and not gn_stopped:
+            try:
+                gn = greynoise(ip)
+                if gn is None:
+                    gn_stopped = True  # community quota reached: keep what we have
+                else:
+                    row.update(gn_noise=gn[0], gn_riot=gn[1], gn_class=gn[2], gn_name=gn[3], gn_message=gn[4], gn_last_seen=gn[5], gn_at=now)
+            except Exception:  # noqa: BLE001
+                pass
         with db.get_conn() as c:
             c.execute("""INSERT OR REPLACE INTO ip_intel(ip, prefix, asn, holder, gn_noise, gn_riot, gn_class, gn_name, gn_message, gn_last_seen,
                          ripe_at, gn_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -342,7 +327,7 @@ def surface(view: str = "subnet", bits: int = 24):
                         "whois": sum(1 for r in rows if r.get("whois_name")), "enterprise": sum(1 for r in rows if r.get("cls") == "enterprise"),
                         "non_enterprise": sum(1 for r in rows if r.get("cls") == "non-enterprise")},
             "subnets": _with_block(_group(rows, "group")), "bits": bits, "prefixes": _with_block(_group(rows, "prefix")), "asns": sorted(by_asn.values(), key=lambda a: -a["ips"]),
-            "advertised": adv_rows[:2000], "ranges": ranges, "our_asns": asns, "job": JOB, "demo": config.DEMO}
+            "advertised": adv_rows[:2000], "ranges": ranges, "our_asns": asns, "job": JOB}
 
 
 def _with_block(groups):
@@ -464,10 +449,7 @@ def start_advertised(asns=None, queue=False):
     def fn(prog):
         rows = []
         for i, a in enumerate(asns):
-            if config.DEMO:  # sample: the documentation ranges stand in for an ASN's advertised space
-                pref = ["198.51.100.0/25", "198.51.100.128/25", "192.0.2.0/24"] if a == "64500" else ["203.0.113.0/24"]
-            else:
-                pref = ripe_announced(a)
+            pref = ripe_announced(a)
             rows += [(a, p, db.now_iso()) for p in pref]
             prog(i + 1)
         with db.get_conn() as c:

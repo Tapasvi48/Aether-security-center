@@ -1,7 +1,6 @@
 /**
  * Vendor advisories (Vulnerabilities → Advisories). Live mode reads GET /api/advisories (CSAF
- * providers, OSV.dev, GitHub, MSRC and PSIRT RSS feeds synced by the backend); demo mode shows the
- * seed below, matched to the demo estate by CVE.
+ * providers, OSV.dev, GitHub, MSRC and PSIRT RSS feeds synced by the backend).
  */
 import { createSlice } from "./store";
 import { daysAgo } from "./rng";
@@ -29,7 +28,7 @@ export interface Advisory {
   fix?: string;
   workaround?: string;
   exploited: boolean;
-  /** Live mode: the backend's match counts. Demo: computed from the demo estate. */
+  /** Live mode: the backend's match counts. */
   matchedVulns?: number;
   matchedAssets?: number;
 }
@@ -78,7 +77,7 @@ const SEED: Seed[] = [
   ["msrc", "CVE-2024-49113", "Microsoft", "Windows LDAP Denial of Service Vulnerability", "high", 7.5, 25, ["CVE-2024-49113"], "Windows Server 2019", "all", "KB5048661", false, "Install the December 2024 cumulative update."],
   ["msrc", "CVE-2024-43461", "Microsoft", "Windows MSHTML Platform Spoofing Vulnerability", "high", 8.8, 95, ["CVE-2024-43461"], "Windows Server 2016", "all", "KB5043051", true, "Install the September 2024 cumulative update."],
   ["rss", "PAN-SA-2024-0015", "Palo Alto Networks", "PAN-OS: OS command injection in GlobalProtect", "critical", 10.0, 230, ["CVE-2024-3400"], "PAN-OS", "10.2, 11.0, 11.1", "11.1.2-h3", true, "Upgrade to a fixed hotfix release.", undefined, "https://security.paloaltonetworks.com/CVE-2024-3400"],
-  // Published this week (demo "New this week" inbox): one matched by CVE to a case, two only by product.
+  // Published this week: one matched by CVE to a case, two only by product.
   ["osv", "GHSA-7xq2-php-fpm-status", "Packagist", "PHP-FPM status page heap buffer overflow", "high", 8.1, 2, ["CVE-2026-10211"], "PHP", ">=8.3.0 <8.3.29", "8.3.29", false, "Upgrade PHP to 8.3.29 / 8.4.16.", "Disable pm.status_path on internet-facing pools."],
   ["csaf", "cisco-sa-iosxe-snmp-dos-Kq7tW2", "Cisco", "Cisco IOS XE Software SNMP Denial of Service", "high", 7.7, 4, ["CVE-2026-20119"], "IOS XE", "17.9–17.15", "17.15.3", false, "Upgrade IOS XE to 17.15.3 or later.", "Restrict SNMP to the management VRF with an ACL."],
   ["rss", "EPSIRT-2026-1207", "Ericsson", "Ericsson RAN OSS images: OpenSSH regreSSHion correction package", "high", 8.1, 3, ["CVE-2024-6387"], "RAN OSS", "23.Q4–24.Q3", "24.Q4", false, "Install the 24.Q4 correction package."],
@@ -96,4 +95,4 @@ export function seedAdvisories(): Advisory[] {
 }
 
 /** Live mode reads the backend (Vulnerabilities → Advisories); the demo seed never shows there. */
-export const advisoriesSlice = createSlice<Advisory[]>("advisories", seedAdvisories, { persist: false, live: () => [] });
+export const advisoriesSlice = createSlice<Advisory[]>("advisories", () => [], { persist: false, live: () => [] });

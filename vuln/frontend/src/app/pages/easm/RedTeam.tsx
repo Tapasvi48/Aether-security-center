@@ -3,18 +3,18 @@
  * Campaigns only review evidence that scans already produced; nothing is sent to a target.
  * Remote: GET /pentest (campaigns with raw step results and the server's technique library), POST /pentest (create),
  * POST /pentest/{id}/run (advances one step; the console repeats it until the campaign leaves "running"),
- * POST /pentest/{id}/stop, DELETE /pentest/{id}. Demo: the campaigns collection and its local runner.
+ * POST /pentest/{id}/stop, DELETE /pentest/{id}.
  */
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { PageHeader, Tabs, Modal, Field, ConfirmDialog, PageLoading, useToast, Seg, FilterChip } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { TECHNIQUES, lobName, type AttackPath, type Campaign } from "../../data/easm";
+import { lobName, type AttackPath, type Campaign } from "../../data/easm";
 import { easmFetch, reloadRemote } from "../../live/easm";
 import { EaFrame } from "./frame";
-import { useEa, useColl, useEaMode } from "./store";
+import { useEa, useColl } from "./store";
 import { ESelect, EaMenu, RiskMeter, LobTag, agoShort, dateTime, cap, fmtN, openFinding, openEntity } from "./common";
-import { setPathStatus, createCampaign, runCampaign, stepCampaign, stopCampaign, deleteCampaign, createTickets } from "./actions";
+import { createCampaign, runCampaign, stepCampaign, stopCampaign, deleteCampaign, createTickets } from "./actions";
 import { AiTab } from "./ai";
 import { RkKpis, useInterval } from "./riskkit";
 
@@ -92,26 +92,24 @@ function Paths({ onCampaigns }: { onCampaigns: (id?: string) => void }) {
   const focused = ea.paths.find((p) => p.id === sp.get("path"));
   useEffect(() => { if (focused && !st.includes(focused.status)) setSt((x) => [...x, focused.status]); }, [focused?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const rows = ea.paths.filter((p) => !st.length || st.includes(p.status));
-  const derived = ea.mode === "remote";
   const [starting, setStarting] = useState<string | null>(null);
   /** Creates a campaign for the path and starts it. Remote: POST /pentest with a server technique and the entry host as target, then the run loop. */
   const validate = async (p: AttackPath) => {
     const tech = techniqueFor(p);
     let target = ea.targets.find((t) => t.lob === p.lob)?.label ?? ea.targets[0]?.label ?? "";
-    if (derived) { const hid = p.steps.find((s) => s.hostId)?.hostId; target = (hid && ea.hostById.get(hid)?.ip) || ""; }
-    else if (!target) return toast("Add a seed before running a campaign", "alert");
+    const hid = p.steps.find((s) => s.hostId)?.hostId; target = (hid && ea.hostById.get(hid)?.ip) || "";
     setStarting(p.id);
-    const r = await createCampaign({ name: `Validate: ${p.name}`.slice(0, 120), technique: derived ? SERVER_TECH[tech] ?? "network-attack-path" : tech, target, mode: "Fully Automated", timeoutMinutes: 60 });
+    const r = await createCampaign({ name: `Validate: ${p.name}`.slice(0, 120), technique: SERVER_TECH[tech] ?? "network-attack-path", target, mode: "Fully Automated", timeoutMinutes: 60 });
     setStarting(null);
     if (!r.ok || !r.data) return toast(r.message, "alert");
-    if (derived) void drive(r.data, toast); else { await runCampaign(r.data); setPathStatus(p.id, "validating"); }
+    void drive(r.data, toast);
     toast("Validation campaign started", "play"); onCampaigns(r.data);
   };
   return (
     <>
       <div className="callout info"><Icon name="flow" size={18} style={{ marginTop: 2 }} /><div className="small" style={{ color: "var(--ink-2)" }}>
         Attack paths chain exposures an outside attacker could combine: an entry point, the pivots it unlocks and the impact. Each step cites the evidence it rests on. The highlighted step is the cheapest place to break the chain.
-        {derived && " Paths here are derived in the console from the server's findings, takeovers and leaked accounts."}
+        {" Paths here are derived in the console from the server's findings, takeovers and leaked accounts."}
       </div></div>
       <div className="ea-toolbar">
         <FilterChip label="Status" options={(["open", "validating", "validated", "mitigated"] as const).map((s) => ({ value: s, label: cap(s), count: ea.paths.filter((p) => p.status === s).length }))} selected={st} onChange={setSt} />
@@ -136,12 +134,7 @@ function Paths({ onCampaigns }: { onCampaigns: (id?: string) => void }) {
                   <EaMenu items={[
                     { label: exp ? "Hide details" : "Show details", icon: "eye", onClick: () => setOpen(exp ? null : p.id) },
                     { label: "Create Jira issue", icon: "ticket", onClick: async () => { const r = await createTickets([{ refKind: "path", refId: p.id, title: `Attack path: ${p.name}`, severity: p.score >= 80 ? "critical" : p.score >= 60 ? "high" : "medium" }], "jira"); toast(r.message, r.ok ? "check" : "alert"); } },
-                    ...(derived ? [] : [
-                      { sep: true, label: "" },
-                      { label: "Mark validated", icon: "checkCircle", onClick: () => toast(setPathStatus(p.id, "validated").message, "check") },
-                      { label: "Mark mitigated (chain broken)", icon: "shieldCheck", onClick: () => toast(setPathStatus(p.id, "mitigated").message, "check") },
-                      { label: "Reopen", icon: "refresh", onClick: () => toast(setPathStatus(p.id, "open").message, "check") },
-                    ]),
+                    ...([]),
                   ]} />
                 </div>
                 <div className="ea-chain">
@@ -202,14 +195,8 @@ function fromServer(c: SrvCamp): Camp {
   });
   return { id: String(c.id), name: c.name, technique: c.technique, target: c.target ?? "", mode: c.mode || "Fully Automated", status, progress: pct(Number(c.progress) || 0), steps, findings: Number(c.findings) || 0, createdAt: c.created_at, lastRunAt: c.last_run_at || undefined, timeout: Number(c.timeout_minutes) || 0 };
 }
-function fromDemo(c: Campaign): Camp {
-  return { id: c.id, name: c.name, technique: c.technique, target: c.target, mode: c.mode, status: c.status, progress: pct(c.progress), findings: c.findings, createdAt: c.createdAt, lastRunAt: c.lastRunAt, timeout: c.timeoutMinutes,
-    steps: c.steps.map((s) => ({ label: s.label, state: s.status === "running" ? "cur" : s.status === "blocked" ? "blocked" : s.status, note: s.note })) };
-}
-/** Campaign list. Remote: GET /pentest, polled every 2 s while one runs. Demo: the campaigns collection. */
+/** Campaign list. Remote: GET /pentest, polled every 2 s while one runs. */
 function useCampaigns() {
-  const mode = useEaMode();
-  const demo = useColl("campaigns");
   const drv = useDriving();
   const [st, setSt] = useState<{ rows: Camp[]; techs: Tech[]; loading: boolean; error?: string }>({ rows: [], techs: [], loading: true });
   const load = useCallback(async (bg = false) => {
@@ -218,13 +205,11 @@ function useCampaigns() {
     if (r.ok && r.data) setSt({ rows: (r.data.rows ?? []).map(fromServer), techs: r.data.techniques ?? [], loading: false });
     else setSt((s) => ({ ...s, loading: false, error: r.error ?? "Could not load campaigns" }));
   }, []);
-  const remote = mode === "remote";
-  useEffect(() => { if (remote) void load(); }, [remote, load]);
-  const live = remote && (Object.keys(drv).length > 0 || st.rows.some((c) => c.status === "running"));
+  useEffect(() => { void load(); }, [true, load]);
+  const live = (Object.keys(drv).length > 0 || st.rows.some((c) => c.status === "running"));
   useInterval(() => void load(true), 2000, live);
   const wasLive = useMemo(() => ({ v: false }), []);
-  useEffect(() => { if (wasLive.v && !live && remote) void load(true); wasLive.v = live; }, [live, remote, load, wasLive]);
-  if (!remote) return { rows: demo.rows.map(fromDemo), techs: TECHNIQUES as Tech[], loading: demo.loading, error: demo.error, reload: () => demo.reload(), remote: false };
+  useEffect(() => { if (wasLive.v && !live) void load(true); wasLive.v = live; }, [live, true, load, wasLive]);
   return { ...st, reload: () => void load(), remote: true };
 }
 

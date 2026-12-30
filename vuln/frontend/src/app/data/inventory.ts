@@ -7,11 +7,11 @@
  * share its KVM host's management IP and a cluster shares a VIP). Seeded deterministically from the
  * device inventory in core.ts.
  */
-import { createSlice, isLiveMode, uid } from "./store";
-import { mulberry32, pick, int, chance, daysAgo, DAY, NOW } from "./rng";
-import { assetsSlice, lobsSlice, LOBS_SEED, type Asset, type Vulnerability } from "./core";
+import { createSlice, uid } from "./store";
+import { DAY, NOW } from "./rng";
+import { lobsSlice, LOBS_SEED, type Asset, type Vulnerability } from "./core";
 import { nodeTypeKey, type CritLevel, type NodeTypeDef, type NodeTypePolicy } from "./governance";
-import { backendBase, backendFetch } from "./platform";
+import { backendFetch } from "./platform";
 
 /* ================================================================== telco knowledge catalog */
 export type Domain = "4G EPC" | "5G Core" | "IMS / Voice" | "2G/3G CS" | "Signalling" | "RAN" | "OSS/BSS" | "Transport & IT";
@@ -338,11 +338,10 @@ export const TEAM_OF: Record<string, { team: string; email: string }> = {
   "Capital Markets": { team: "Trading Technology", email: "raj.torres@telecomsec.io" },
 };
 /**
- * The team and contact that own new nodes of a LOB. Demo mode: the demo teams. Live mode: the LOB's
+ * The team and contact that own new nodes of a LOB. Live mode: the LOB's
  * own owner from the backend (no demo team or person).
  */
 export function teamOf(lob: string): { team: string; email: string } {
-  if (!isLiveMode()) return TEAM_OF[lob] ?? TEAM_OF["Core Network"];
   const l = lobsSlice.get().find((x) => x.name === lob);
   return { team: l?.name ?? lob, email: l?.owner ?? "" };
 }
@@ -389,270 +388,18 @@ export function vrfFor(lob: string, plane: Plane) {
   }
 }
 
-/* ================================================================== seed */
-interface Seed { nodes: NetworkNode[]; obs: ScanObservation[]; cmdb: CmdbCi[] }
-const CORE_MAP: Record<string, string[]> = { IMS: ["P-CSCF", "S-CSCF", "I-CSCF", "TAS"] };
-const BSS_MAP: Record<string, string> = { Billing: "BSS Billing", Charging: "OCS", CRM: "CRM", Mediation: "Mediation" };
-const SYNTH: [type: string, count: number, lob: string, vendors: string[], states: LifecycleState[]][] = [
-  ["STP", 3, "Core Network", ["Oracle", "Ericsson"], ["live"]],
-  ["SBC", 4, "Core Network", ["Oracle", "Ribbon", "Mavenir"], ["live", "live", "live", "integration"]],
-  ["MSC/MSS", 3, "Core Network", ["Ericsson", "Nokia", "Huawei"], ["live", "decom_requested", "non_live"]],
-  ["MGW", 3, "Core Network", ["Ericsson", "Huawei"], ["live", "non_live", "archived"]],
-  ["HLR", 2, "Core Network", ["Ericsson", "Nokia"], ["live", "decom_requested"]],
-  ["RNC", 2, "Radio Access", ["Ericsson", "Nokia"], ["decom_requested", "non_live"]],
-  ["BSC", 3, "Radio Access", ["Ericsson", "Huawei", "ZTE"], ["live", "live", "non_live"]],
-  ["NRF", 2, "Core Network", ["Ericsson", "Oracle"], ["security_acceptance", "integration"]],
-  ["AUSF", 2, "Core Network", ["Ericsson", "Nokia"], ["security_acceptance", "received"]],
-  ["UDM", 2, "Core Network", ["Ericsson", "Nokia"], ["security_acceptance", "received"]],
-  ["PCF", 2, "Core Network", ["Ericsson", "Nokia"], ["integration", "planned"]],
-  ["NSSF", 1, "Core Network", ["Ericsson"], ["planned"]],
-  ["SEPP", 2, "Core Network", ["Oracle", "Nokia"], ["security_acceptance", "planned"]],
-  ["NMS/EMS", 3, "Radio Access", ["Ericsson", "Huawei", "Cisco"], ["live", "live", "maintenance"]],
-  ["DNS/DHCP", 2, "Core Network", ["Infoblox"], ["live", "live"]],
-  ["Firewall", 3, "Core Network", ["Palo Alto", "Fortinet", "Juniper"], ["live", "live", "maintenance"]],
-  ["Router", 3, "Core Network", ["Juniper", "Cisco", "Nokia"], ["live", "live", "live"]],
-  ["Switch", 2, "Core Network", ["Cisco", "Juniper"], ["live", "live"]],
-  ["Load balancer", 2, "Billing & BSS", ["F5"], ["live", "live"]],
-  ["OSS", 2, "Radio Access", ["ZTE", "Samsung"], ["live", "received"]],
-];
 const OUR_CHG_START = 31120;
-const PEOPLE_OPS = ["priya.nair@telecomsec.io", "dan.okafor@telecomsec.io", "kenji.watanabe@telecomsec.io", "tapasvi@telecomsec.io", "lena.hoffmann@telecomsec.io"];
 
-function hex(r: () => number, n: number) { let s = ""; for (let i = 0; i < n; i++) s += Math.floor(r() * 16).toString(16).toUpperCase(); return s; }
 
-function genSeed(): Seed {
-  const r = mulberry32(4041991);
-  const assets = assetsSlice.get();
-  const devices = assets.filter((a) => a.class === "UnifiedDevice");
-  const used = new Set<string>(devices.map((d) => d.ip ?? ""));
-  const freshIp = (a: number, b?: number) => {
-    for (;;) { const ip = `${a}.${b ?? int(r, 0, 255)}.${int(r, 0, 255)}.${int(r, 2, 250)}`; if (!used.has(ip)) { used.add(ip); return ip; } }
-  };
-  const planeIp = (lob: string, plane: Plane) => {
-    const lobOct = { "Core Network": 21, "Radio Access": 22, "Billing & BSS": 23 }[lob] ?? 24;
-    switch (plane) {
-      case "signalling": return freshIp(172, int(r, 16, 23));
-      case "userplane": return freshIp(100, int(r, 64, 70));
-      case "charging": return freshIp(172, int(r, 24, 27));
-      case "li": return freshIp(192, 168);
-      case "oob": return freshIp(10, 250);
-      case "vip": return freshIp(172, int(r, 28, 30));
-      default: return freshIp(10, lobOct);
-    }
-  };
-  let chg = OUR_CHG_START;
-  const nextChg = () => `CHG00${++chg}`;
-  const nodes: NetworkNode[] = [];
-  const obs: ScanObservation[] = [];
-  const cmdb: CmdbCi[] = [];
-  const typeCount = new Map<string, number>();
-
-  const mkNode = (type: string, lob: string, vendor: string, state: LifecycleState, device?: Asset): NetworkNode => {
-    const nf = nfOf(type);
-    const site = pick(r, SITES);
-    const n = (typeCount.get(type) ?? 0) + 1; typeCount.set(type, n);
-    const code = type.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 6);
-    const name = `${site.code}-${code}-${String(n).padStart(2, "0")}`;
-    const virt: NetworkNode["virtualization"] = device?.hostType === "Bare metal" || device?.hostType === "KVM host" ? "PNF"
-      : ["Router", "Switch", "Firewall", "Load balancer", "STP", "BSC", "MGW", "gNodeB DU", "eNodeB"].includes(type) ? "PNF"
-      : ["AMF", "SMF", "UPF", "NRF", "AUSF", "UDM", "PCF", "NSSF", "SEPP"].includes(type) ? "CNF" : "VNF";
-    const rels = releasesFor(vendor);
-    const rel = chance(r, 0.55) ? rels[rels.length - 1] : pick(r, rels);
-    const team = TEAM_OF[lob] ?? TEAM_OF["Core Network"];
-    const transport = ["Router", "Switch", "Firewall", "Load balancer", "DNS/DHCP"].includes(type);
-    const age = state === "planned" ? int(r, 2, 30) : state === "received" ? int(r, 10, 50) : state === "integration" || state === "security_acceptance" ? int(r, 20, 90) : int(r, 200, 1400);
-    const created = daysAgo(age);
-    const host = device?.hypervisorId ? assets.find((a) => a.id === device.hypervisorId) : undefined;
-    const node: NetworkNode = {
-      id: `ne-${String(nodes.length + 1).padStart(4, "0")}`, name, hostname: device?.hostname ?? name.toLowerCase(),
-      serial: device?.deviceId && !device.deviceId.startsWith("arn:") ? device.deviceId.toUpperCase().replace("DEV-", `${vendor.slice(0, 2).toUpperCase()}`) : `${vendor.slice(0, 2).toUpperCase()}${hex(r, 10)}`,
-      nodeType: type, vendor, model: modelFor(vendor, type), swRelease: rel, recommendedRelease: rels[rels.length - 1],
-      lob, site: site.site, dataCenter: site.dc, region: site.region, circle: site.circle, plmn: site.plmn,
-      virtualization: virt, kvmHost: virt !== "PNF" ? (host?.hostname ?? (chance(r, 0.7) ? `${site.code.toLowerCase()}-kvm-${String(int(r, 1, 24)).padStart(2, "0")}` : undefined)) : undefined,
-      ownerTeam: transport ? "IP Transport & Security" : team.team, ownerEmail: transport ? "kenji.watanabe@telecomsec.io" : team.email,
-      oemContact: `${vendor} TAC / PSIRT`, oemEmail: `psirt@${vendor.toLowerCase().replace(/[^a-z]/g, "")}.example`,
-      state, stateSince: daysAgo(Math.min(age, int(r, 3, 120))),
-      snowCi: state === "planned" ? undefined : `${hex(r, 8)}${hex(r, 24)}`.toLowerCase(),
-      changes: [], assetIds: device ? [device.id] : [], interfaces: [], gate: {}, history: [],
-      createdAt: created, updatedAt: daysAgo(int(r, 0, 20)), origin: "seed",
-    };
-    // interfaces
-    const tmpl = (nf?.template ?? [["oam", "OAM"]] as [Plane, string][]).slice();
-    let chosen = tmpl;
-    if (type === "OSS") chosen = tmpl.slice(0, int(r, 6, Math.min(12, tmpl.length)));
-    else if (tmpl.length > 2) chosen = tmpl.filter((t, i) => i < 2 || t[0] === "li" || chance(r, 0.8));
-    if (virt === "PNF" && !chosen.some((t) => t[0] === "oob") && !transport && chance(r, 0.6)) chosen.push(["oob", "iLO / BMC"]);
-    const inScope = SCAN_SCOPE.includes(state);
-    const seen = (d = device) => (d ? d.lastSeen : daysAgo(r() * 6));
-    for (const [plane, label] of chosen) {
-      const isOam = plane === "oam";
-      const ip = isOam && device?.ip ? device.ip : planeIp(lob, plane);
-      const scanTarget = isOam || plane === "oob" || (plane === "integration" && type === "OSS") || (type === "OSS" && plane === "other" && label.startsWith("Database"));
-      const iface: NodeInterface = {
-        id: `if-${node.id.slice(3)}-${node.interfaces.length + 1}`, ip, plane, label, vrf: vrfFor(lob, plane), vlan: int(r, 100, 3999),
-        source: isOam && device ? "both" : "oem", scanTarget: plane === "li" ? false : scanTarget,
-      };
-      if (plane === "li") iface.note = "Restricted: lawful intercept interface. Never scanned; access via the LI team only.";
-      if (inScope && iface.scanTarget && (device || chance(r, 0.62))) { iface.lastScanned = isOam ? seen() : daysAgo(r() * 20); if (!device) iface.source = "both"; }
-      node.interfaces.push(iface);
-    }
-    // OEM declared the signalling IP only: OAM was found by the scanner
-    if (device && chance(r, 0.12)) {
-      const oam = node.interfaces.find((i) => i.plane === "oam")!;
-      oam.source = "scanner"; oam.note = "Not in the OEM's declared IP list; discovered by the VA scanner.";
-      const sig = node.interfaces.find((i) => i.plane === "signalling");
-      if (sig) sig.note = "OEM declared this signalling IP as the node address; SCTP/Diameter does not answer the VA scanner, so the scan IP is the OAM address.";
-    }
-    // RAN elements behind the security gateway: scanned through a NAT'd address
-    if (lob === "Radio Access" && (type === "eNodeB" || type === "gNodeB CU" || type === "BBU") && chance(r, 0.45)) {
-      const oam = node.interfaces.find((i) => i.plane === "oam")!;
-      oam.scanIp = `10.200.${int(r, 0, 63)}.${int(r, 2, 250)}`;
-      oam.note = "Behind the RAN security gateway: the VA scanner reaches it through the NAT'd address.";
-    }
-    // lifecycle history and change requests
-    const ev = (daysBack: number, text: string, kind: NodeEvent["kind"] = "lifecycle", actor = pick(r, PEOPLE_OPS)) => node.history.push({ id: uid("ev"), at: daysAgo(daysBack), actor, text, kind });
-    ev(age, `Record created from the ${vendor} delivery inventory`, "import", "system");
-    const order = STATES.map((s) => s.value);
-    const reached = order.indexOf(state);
-    const path: LifecycleState[] = ["planned", "received", "integration", "security_acceptance", "live", "decom_requested", "non_live", "archived"];
-    let t = age;
-    for (let i = 1; i < path.length && order.indexOf(path[i]) <= reached; i++) {
-      if (path[i] === "decom_requested" && !["decom_requested", "non_live", "archived"].includes(state)) break;
-      t = Math.max(1, t - int(r, 3, Math.max(4, Math.floor(age / 6))));
-      const to = path[i];
-      const ch: ChangeRequest = { number: nextChg(), type: to === "live" || to === "non_live" ? "Normal" : "Standard", short: `${name}: ${stateOf(path[i - 1]).short} → ${stateOf(to).short}`, from: path[i - 1], to, state: "Closed", at: daysAgo(t), by: pick(r, PEOPLE_OPS), via: "simulated" };
-      node.changes.push(ch);
-      ev(t, `${stateOf(path[i - 1]).label} → ${stateOf(to).label} (${ch.number})`);
-    }
-    if (state === "maintenance") {
-      const ch: ChangeRequest = { number: nextChg(), type: "Normal", short: `${name}: software upgrade to ${rels[rels.length - 1]}`, from: "live", to: "maintenance", state: "Implement", at: daysAgo(2), by: pick(r, PEOPLE_OPS), via: "simulated" };
-      node.changes.push(ch); ev(2, `Live → Change / maintenance (${ch.number})`);
-    }
-    if (node.changes.length && !["live", "non_live", "archived"].includes(state)) node.changes[node.changes.length - 1].state = pick(r, ["Scheduled", "Implement", "Review"] as const);
-    // gate
-    const past = order.indexOf(state) >= order.indexOf("live");
-    for (const g of GATE_ITEMS) if (!g.auto && (past || (state === "security_acceptance" && chance(r, 0.55)))) node.gate[g.key] = { done: past ? chance(r, 0.93) : true, by: pick(r, PEOPLE_OPS), at: daysAgo(Math.max(1, t)) };
-    if (past && chance(r, 0.12)) node.gateOverride = { by: "priya.nair@telecomsec.io", at: daysAgo(t), justification: "Emergency capacity go-live approved by CAB; open hardening items tracked in the follow-up change." };
-    node.history.sort((a, b) => b.at.localeCompare(a.at));
-    nodes.push(node);
-    return node;
-  };
-
-  // 1. network elements in core and RAN, one node per device
-  for (const d of devices.filter((a) => a.kind === "network-element")) {
-    const nt = d.nodeType ?? "OSS";
-    const type = CORE_MAP[nt] ? pick(r, CORE_MAP[nt]) : nt;
-    const roll = r();
-    const state: LifecycleState = roll < 0.74 ? "live" : roll < 0.83 ? "maintenance" : roll < 0.89 ? "security_acceptance" : roll < 0.95 ? "decom_requested" : "integration";
-    mkNode(type, d.lob, d.oem ?? "Ericsson", state, d);
-  }
-  // 2. BSS systems
-  for (const d of devices.filter((a) => a.lob === "Billing & BSS").slice(0, 24)) {
-    mkNode(BSS_MAP[d.nodeType ?? "Billing"] ?? "BSS Billing", d.lob, d.oem ?? "Amdocs", chance(r, 0.85) ? "live" : "maintenance", d);
-  }
-  // 3. nodes the device inventory does not know (legacy, 5G SA rollout, transport)
-  for (const [type, count, lob, vendors, states] of SYNTH) for (let i = 0; i < count; i++) mkNode(type, lob, vendors[i % vendors.length], states[i % states.length]);
-
-  // clusters: pools that share a VIP
-  const pools = new Map<string, NetworkNode[]>();
-  for (const n of nodes) if (["MME", "P-CSCF", "DRA", "SBC", "STP", "OCS"].includes(n.nodeType) && n.lob !== "Radio Access") {
-    const k = `${n.nodeType}|${n.region}`; pools.set(k, [...(pools.get(k) ?? []), n]);
-  }
-  for (const [k, list] of pools) {
-    if (list.length < 2) continue;
-    const [type, region] = k.split("|");
-    const cl = `${type.replace(/[^A-Za-z]/g, "")}-POOL-${region.toUpperCase()}`;
-    const vip = planeIp(list[0].lob, "vip");
-    for (const n of list.slice(0, 3)) {
-      n.cluster = cl;
-      const existing = n.interfaces.find((i) => i.plane === "vip");
-      if (existing) { existing.ip = vip; existing.label = `${cl} VIP`; }
-      else n.interfaces.push({ id: `if-${n.id.slice(3)}-${n.interfaces.length + 1}`, ip: vip, plane: "vip", label: `${cl} VIP`, vrf: vrfFor(n.lob, "vip"), vlan: 300, source: "oem", scanTarget: false, note: "Shared by every member of the pool; the scanner reaches whichever member owns it." });
-    }
-  }
-  // conflicts: unrelated nodes in the same VRF with the same signalling IP (OEM handed out the same address twice)
-  const sigNodes = nodes.filter((n) => n.lob === "Core Network" && n.interfaces.some((i) => i.plane === "signalling") && !n.cluster);
-  for (let i = 0; i < 4 && sigNodes.length > 10; i++) {
-    const a = sigNodes[(i * 7 + 3) % sigNodes.length], b = sigNodes[(i * 7 + 11) % sigNodes.length];
-    if (a === b) continue;
-    const ia = a.interfaces.find((x) => x.plane === "signalling")!, ib = b.interfaces.find((x) => x.plane === "signalling")!;
-    ib.ip = ia.ip; ib.vrf = ia.vrf; ib.source = "both"; ia.source = "both";
-  }
-  // the same private address reused by another LOB in its own VRF (allowed, but needs scan context)
-  const bss = nodes.filter((n) => n.lob === "Billing & BSS");
-  const ranInt = nodes.filter((n) => n.lob === "Radio Access" && n.interfaces.some((i) => i.plane === "integration" || i.plane === "other"));
-  for (let i = 0; i < 6 && i < bss.length && i < ranInt.length; i++) {
-    const src = bss[(i * 3) % bss.length].interfaces.find((x) => x.plane === "oam")!;
-    const dst = ranInt[(i * 4 + 1) % ranInt.length].interfaces.find((x) => x.plane === "integration" || x.plane === "other")!;
-    dst.ip = src.ip;
-  }
-  // OEM typos: the declared OAM IP of a node is another node's address; the scanner saw it elsewhere
-  const live = nodes.filter((n) => n.state === "live" && n.assetIds.length && n.lob === "Radio Access");
-  const typos: NetworkNode[] = [];
-  for (let i = 0; i < 4 && live.length > 20; i++) {
-    const a = live[(i * 5 + 2) % live.length], b = live[(i * 5 + 9) % live.length];
-    if (a === b || typos.includes(a)) continue;
-    const oa = a.interfaces.find((x) => x.plane === "oam")!, ob = b.interfaces.find((x) => x.plane === "oam")!;
-    const real = oa.ip;
-    oa.ip = ob.ip; oa.vrf = ob.vrf; oa.source = "oem"; oa.lastScanned = undefined; oa.scanIp = undefined;
-    oa.note = "OEM delivery sheet lists this address; the scanner has never answered for this node here.";
-    typos.push(a);
-    obs.push({ id: `ob-t${i}`, ip: real, hostname: a.hostname, serial: a.serial, ...scannerFor(a.lob), lob: a.lob, lastSeen: daysAgo(r() * 4), os: "Linux", openPorts: [22, 830, 443], status: "new" });
-  }
-  // stale OEM IPs: the node moved, the scanner sees it at a new address (IP mismatch)
-  const movers = nodes.filter((n) => n.state === "live" && n.assetIds.length && n.lob === "Core Network" && !n.cluster).slice(5, 11);
-  for (const n of movers) {
-    const oam = n.interfaces.find((x) => x.plane === "oam")!;
-    oam.lastScanned = undefined; oam.source = "oem"; oam.scanIp = undefined;
-    obs.push({ id: `ob-m${n.id}`, ip: freshIp(10, 21), hostname: n.hostname, serial: n.serial, ...scannerFor(n.lob), lob: n.lob, lastSeen: daysAgo(r() * 3), os: "Linux", openPorts: [22, 161, 443], status: "new" });
-  }
-  // what the VA scanner sees for every scanned interface
-  for (const n of nodes) for (const i of n.interfaces) if (i.lastScanned) {
-    const d = n.assetIds[0] ? assets.find((a) => a.id === n.assetIds[0]) : undefined;
-    obs.push({ id: `ob-${i.id}`, ip: scanIpOf(i), hostname: i.plane === "oam" ? n.hostname : undefined, serial: i.plane === "oam" ? n.serial : undefined, ...scannerFor(n.lob), lob: n.lob, lastSeen: i.lastScanned, os: d?.osVersion ?? (n.virtualization === "PNF" ? "Embedded" : "Linux"), openPorts: i.plane === "oob" ? [443, 623] : [22, 161, 443], status: "new" });
-  }
-  // decommissioned nodes that still answer
-  for (const n of nodes.filter((x) => x.state === "non_live").slice(0, 2)) {
-    const oam = n.interfaces.find((x) => x.plane === "oam")!;
-    obs.push({ id: `ob-z${n.id}`, ip: oam.ip, hostname: n.hostname, ...scannerFor(n.lob), lob: n.lob, lastSeen: daysAgo(1 + r() * 4), os: "Linux", openPorts: [22, 80], status: "new" });
-  }
-  // shadow hosts: seen by the scanner, in no inventory
-  const shadow = ["lab-epg-03", "vmw-esx-14", "tmp-ems-test", "", "pcrf-poc-02", "", "jump-oam-07", "", "kvm-spare-21", "ilo-rack12-u07", "", "smf-trial-01", "", "dbg-mme-tap"];
-  shadow.forEach((h, i) => {
-    const lob = i % 3 === 0 ? "Radio Access" : "Core Network";
-    obs.push({ id: `ob-s${i}`, ip: freshIp(10, lob === "Core Network" ? 21 : 22), hostname: h || undefined, ...scannerFor(lob), lob, lastSeen: daysAgo(r() * 12), os: pick(r, ["Linux", "VMware ESXi 7.0", "Embedded", "Windows Server 2016"]), openPorts: pick(r, [[22, 443], [22, 80, 8080], [623, 443], [3389], [22, 2123, 3868]]), status: "new" });
-  });
-  // ServiceNow CMDB CIs
-  for (const n of nodes) {
-    if (!n.snowCi) continue;
-    if (chance(r, 0.04)) { n.snowCi = undefined; continue; } // never registered in the CMDB
-    if (chance(r, 0.04)) continue;                           // linked to a CI that was deleted
-    const oam = n.interfaces.find((x) => x.plane === "oam");
-    const stale = chance(r, 0.08);
-    cmdb.push({
-      sysId: n.snowCi, name: n.name, ip: stale ? freshIp(10, 9) : oam?.ip ?? "", lob: n.lob,
-      className: ["Router", "Switch", "Firewall", "Load balancer"].includes(n.nodeType) ? "cmdb_ci_ip_router" : n.virtualization === "PNF" ? "cmdb_ci_netgear" : "cmdb_ci_vnf_instance",
-      operationalStatus: IN_SERVICE.includes(n.state) || n.state === "security_acceptance" ? "Operational" : n.state === "archived" ? "Retired" : "Non-Operational",
-      updatedAt: daysAgo(int(r, 1, 200)),
-    });
-  }
-  return { nodes, obs, cmdb };
-}
-let seedCache: Seed | undefined;
-const S = () => (seedCache ??= genSeed());
 
 /* ================================================================== slices */
 // Live mode: the inventory starts empty; nodes come from the user's own uploads.
-export const inventoryNodesSlice = createSlice<NetworkNode[]>("inventory.nodes", () => S().nodes, { live: () => [] });
-export const scanObsSlice = createSlice<ScanObservation[]>("inventory.scanObs", () => S().obs, { live: () => [] });
-export const cmdbSlice = createSlice<CmdbCi[]>("inventory.cmdb", () => S().cmdb, { live: () => [] });
+export const inventoryNodesSlice = createSlice<NetworkNode[]>("inventory.nodes", () => [], { live: () => [] });
+export const scanObsSlice = createSlice<ScanObservation[]>("inventory.scanObs", () => [], { live: () => [] });
+export const cmdbSlice = createSlice<CmdbCi[]>("inventory.cmdb", () => [], { live: () => [] });
 export const ipDecisionsSlice = createSlice<IpDecision[]>("inventory.ipDecisions", () => [], { live: () => [] });
 export const oemRequestsSlice = createSlice<OemRequest[]>("inventory.oemRequests", () => [], { live: () => [] });
-export const uploadsSlice = createSlice<UploadRecord[]>("inventory.uploads", () => [
-  { id: "up-1", fileName: "Ericsson_PCC_delivery_W38.csv", format: "csv", rows: 18, created: 4, updated: 14, skipped: 0, newTypes: [], issues: 2, lob: "Core Network", at: daysAgo(41), by: "priya.nair@telecomsec.io", status: "imported" },
-  { id: "up-2", fileName: "Nokia_NetAct_NE_export.xlsx", format: "xlsx", rows: 0, created: 0, updated: 0, skipped: 0, newTypes: [], issues: 1, lob: "Radio Access", at: daysAgo(27), by: "dan.okafor@telecomsec.io", status: "rejected", note: "Excel content is not read in the browser: save the sheet as CSV and upload again." },
-  { id: "up-3", fileName: "5GSA_wave1_NF_list.json", format: "json", rows: 9, created: 9, updated: 0, skipped: 0, newTypes: ["NRF", "SEPP"], issues: 0, lob: "Core Network", at: daysAgo(12), by: "tapasvi@telecomsec.io", status: "imported" },
-], { live: () => [] });
+export const uploadsSlice = createSlice<UploadRecord[]>("inventory.uploads", () => [], { live: () => [] });
 
 /* ================================================================== mutations */
 export function patchNode(id: string, fn: (n: NetworkNode) => NetworkNode) {
@@ -668,14 +415,12 @@ export function nextChangeNumber(): string {
 }
 
 /**
- * Raise the ServiceNow change for a lifecycle transition. With no backend connected the change request
- * is simulated locally. With a backend, the platform's ticket route is called with external_system
+ * Raise the ServiceNow change for a lifecycle transition: the platform's ticket route is called with external_system
  * "servicenow" (routes/tickets.py → app/remediation/external_tickets.py); any failure comes back as text.
  */
 export async function raiseChange(node: NetworkNode, from: LifecycleState, to: LifecycleState, note: string, by: string, type: ChangeRequest["type"] = "Normal"): Promise<ChangeRequest> {
   const short = `${node.name}: ${stateOf(from).short} → ${stateOf(to).short}`;
-  const base: ChangeRequest = { number: nextChangeNumber(), type, short, from, to, state: to === "live" || to === "non_live" ? "Implement" : "New", at: new Date().toISOString(), by, via: "simulated" };
-  if (!backendBase()) return base;
+  const base: ChangeRequest = { number: nextChangeNumber(), type, short, from, to, state: to === "live" || to === "non_live" ? "Implement" : "New", at: new Date().toISOString(), by, via: "backend" };
   const res = await backendFetch<{ ref?: string; external_ref?: string; external_url?: string; external_error?: string }>("/api/tickets", {
     method: "POST",
     body: { vulnerability_ids: [], title: `[Inventory] ${short}`, notes: `${note}\nNode ${node.name} (${node.nodeType}, ${node.vendor}), LOB ${node.lob}, CI ${node.snowCi ?? "none"}.`, external_system: "servicenow" },

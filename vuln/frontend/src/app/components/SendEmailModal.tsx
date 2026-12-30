@@ -1,7 +1,7 @@
 /**
  * Compose and send an email about any record (vulnerability, case, ticket, asset, LOB, node, exception,
  * alert), using the email templates from Settings › Email templates. Sending records the message in the
- * Sent mail log, adds a notification and an activity entry (demo mode: no mail server is contacted).
+ * Sent mail log, adds a notification and an activity entry.
  *
  *   <SendEmailModal open={open} onClose={() => setOpen(false)} context={{ kind: "case", id: c.id }} />
  */
@@ -12,7 +12,6 @@ import { RECORD_KINDS, emailTemplatesSlice, kindLabel, templateKind, type Record
 import {
   checkFields, isEmailAddress, listRecords, mergeValues, recipientOptions, recordLabel, renderForSend, sendEmail, suggestedRecipients, type RecordOption,
 } from "../data/notifications";
-import { backendBase } from "../data/platform";
 import { Icon } from "../ui/icons";
 import { Field, Modal, Popover, Select, cx, useToast } from "../ui/kit";
 
@@ -80,7 +79,7 @@ function Composer({ onClose, context, defaultTo, templateId }: SendEmailModalPro
   return (
     <Modal open onClose={onClose} size="wide" title="Send email"
       footer={<>
-        <span className="muted small row" style={{ gap: 6, minWidth: 0 }}><Icon name="info" size={14} /><span className="ellipsis" title={backendBase() ? "The backend sends template digests only; this message is recorded in demo mode." : "Demo mode: the message is recorded in the sent mail log, no mail server is contacted."}>{backendBase() ? "Backend connected · ad-hoc messages stay in demo mode" : "Demo mode · recorded in the sent mail log"}</span></span>
+        <span className="muted small row" style={{ gap: 6, minWidth: 0 }}><Icon name="info" size={14} /><span className="ellipsis" title="The backend sends template digests only; this message is recorded in the sent mail log of this browser and no mail server is contacted.">Recorded in the sent mail log · not sent by a mail server</span></span>
         <span className="spacer" />
         <button className="btn" onClick={onClose}>Cancel</button>
         <button className="btn primary" disabled={!canSend} onClick={send}><Icon name="send" size={15} /> {sending ? "Sending…" : "Send"}</button>

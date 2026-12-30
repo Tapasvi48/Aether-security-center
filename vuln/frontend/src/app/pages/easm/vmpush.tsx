@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import { Modal, Toggle, Field, Progress, useToast } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
 import { backendFetch } from "../../data/platform";
-import { easmFetch, isRemote, reloadRemote } from "../../live/easm";
+import { easmFetch, reloadRemote } from "../../live/easm";
 import { ESelect, fmtN, cap, dateTime, agoShort } from "./common";
 import { useInterval } from "./riskkit";
 
@@ -30,7 +30,6 @@ export const VM_PUSH_WHAT = "Open external findings are imported into Vulnerabil
 
 export function VmPushModal({ onClose }: { onClose: () => void }) {
   const toast = useToast();
-  const remote = isRemote();
   const [st, setSt] = useState<VmStatus | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [pv, setPv] = useState<VmPreview | null>(null);
@@ -54,7 +53,7 @@ export function VmPushModal({ onClose }: { onClose: () => void }) {
     if (!r.ok || !r.data) { setPvErr(r.error ?? "Preview failed"); return; }
     setPvErr(null); setPv(r.data);
   }, []);
-  useEffect(() => { if (remote) { void load(); void preview(); } }, [remote, load, preview]);
+  useEffect(() => { void load(); void preview(); }, [true, load, preview]);
 
   const running = !!job && !ENDED.includes(job.status);
   useInterval(async () => {
@@ -94,14 +93,13 @@ export function VmPushModal({ onClose }: { onClose: () => void }) {
   const pct = job ? (job.progress.percent ?? (job.progress.total ? Math.round((job.progress.done / job.progress.total) * 100) : running ? 0 : 100)) : 0;
   return (
     <Modal open onClose={onClose} size="wide" title="Push to Vulnerability Management"
-      footer={<><span className="small muted">{cfg?.last ? <>Last push {agoShort(cfg.last.at)} ({cfg.last.trigger}): {fmtN(cfg.last.findings)} findings on {fmtN(cfg.last.hosts)} hosts{cfg.last.failed ? `, ${cfg.last.failed} import(s) failed` : ""}</> : remote && cfg ? "Never pushed" : ""}</span>
+      footer={<><span className="small muted">{cfg?.last ? <>Last push {agoShort(cfg.last.at)} ({cfg.last.trigger}): {fmtN(cfg.last.findings)} findings on {fmtN(cfg.last.hosts)} hosts{cfg.last.failed ? `, ${cfg.last.failed} import(s) failed` : ""}</> : cfg ? "Never pushed" : ""}</span>
         <div className="spacer" /><button className="btn" onClick={onClose}>Close</button>
-        {remote && <button className="btn primary" disabled={!cfg?.enabled || running || starting || !st} title={cfg && !cfg.enabled ? "Turn the push on first" : undefined} onClick={() => void start()}><Icon name="upload" size={14} />{running ? "Pushing…" : starting ? "Starting…" : "Push now"}</button>}</>}>
+        <button className="btn primary" disabled={!cfg?.enabled || running || starting || !st} title={cfg && !cfg.enabled ? "Turn the push on first" : undefined} onClick={() => void start()}><Icon name="upload" size={14} />{running ? "Pushing…" : starting ? "Starting…" : "Push now"}</button></>}>
       <div className="ea-rk-vm">
         <div className="ea-rk-note">{VM_PUSH_WHAT}</div>
-        {!remote && <div className="callout info small"><Icon name="info" size={14} /> Available with the console backend. In demo mode, select exposures and use "Push to Vulnerabilities" in the bulk bar.</div>}
-        {remote && err && <div className="callout warn small"><Icon name="alert" size={14} /> {err} <button className="btn sm" onClick={() => void load()}>Retry</button></div>}
-        {remote && !st && !err && <div className="small muted">Loading…</div>}
+        {err && <div className="callout warn small"><Icon name="alert" size={14} /> {err} <button className="btn sm" onClick={() => void load()}>Retry</button></div>}
+        {!st && !err && <div className="small muted">Loading…</div>}
         {cfg && st && (
           <>
             {denied && <div className="callout info small"><Icon name="lock" size={14} /> Only an admin can change these settings.</div>}
@@ -142,8 +140,7 @@ export function VmPushModal({ onClose }: { onClose: () => void }) {
             )}
           </div></div>
         )}
-        {remote && (
-          <div className="card"><div className="card-head"><h3>What the next push sends</h3><span className="spacer" /><button className="btn sm" disabled={pvBusy} onClick={() => void preview()}><Icon name="refresh" size={13} />{pvBusy ? "Checking…" : "Refresh"}</button></div>
+        <div className="card"><div className="card-head"><h3>What the next push sends</h3><span className="spacer" /><button className="btn sm" disabled={pvBusy} onClick={() => void preview()}><Icon name="refresh" size={13} />{pvBusy ? "Checking…" : "Refresh"}</button></div>
             <div className="card-body col" style={{ gap: 10 }}>
               {pvErr && <div className="small" style={{ color: "var(--crit)" }}>{pvErr}</div>}
               {!pv && !pvErr && <div className="small muted">Loading…</div>}
@@ -159,7 +156,6 @@ export function VmPushModal({ onClose }: { onClose: () => void }) {
                 {pv.unmatched > 0 && <div className="small muted">Skipped hosts include {pv.unmatched_sample.slice(0, 8).join(", ")}{pv.unmatched > 8 ? "…" : ""}. Set a default line of business or give these assets a LOB to include them.</div>}
               </>}
             </div></div>
-        )}
       </div>
     </Modal>
   );

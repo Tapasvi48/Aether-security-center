@@ -154,9 +154,3 @@ Connectors → Seceon is **Connected** when any of these is true:
 - a webhook alert arrived in the last 24 h
 
 The detail line says which one, and when.
-
-## Sample data
-
-With `DEMO=1` and no Seceon URL, every dataset is simulated. The sample uses the sample inventory's IPs, plus about 70 devices
-that are in no inventory, external peers in documentation ranges, 5 collectors (sometimes one is down), and 14 days of traffic
-and collector history. **Pull now** simulates a new pull. Nothing is sent anywhere.

@@ -9,7 +9,7 @@ import {
   savedQueriesSlice, refListsSlice, workflowsSlice, rulesSlice, exposurePoliciesSlice, reportsSlice, viewsSlice,
   tagLibrarySlice, integrationsSlice, remediationSlice,
 } from "../data/easm";
-import { easmFetch, isRemote } from "./easm";
+import { easmFetch } from "./easm";
 
 const SLICES: Record<string, Slice<unknown>> = {
   queries: savedQueriesSlice as Slice<unknown>,
@@ -44,7 +44,7 @@ export const configSaveFailures = () => [...failed];
 
 /** Loads the shared configuration once and keeps it saved. Safe to call on every EASM page. */
 export async function startConfigSync() {
-  if (started || !isRemote()) return;
+  if (started || false) return;
   started = true;
   const r = await easmFetch<{ values: Record<string, { value: unknown }> }>("/config", { background: true });
   if (!r.ok) { started = false; return; }
@@ -59,6 +59,6 @@ export async function startConfigSync() {
   for (const [k, s] of Object.entries(SLICES)) {
     // a browser that already had its own list (from before the move) shares it once, if the server has none yet
     if (values[k] === undefined) save(k);
-    s.subscribe(() => { if (!applying && isRemote()) save(k); });
+    s.subscribe(() => { if (!applying) save(k); });
   }
 }

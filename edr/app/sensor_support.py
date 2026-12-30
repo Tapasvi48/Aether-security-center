@@ -337,9 +337,7 @@ def sensor_support_export():
 
 @router.post("/api/sensor-support/refresh")
 def sensor_support_refresh():
-    from . import config, falcon
-    if getattr(config, "DEMO", False):
-        raise HTTPException(400, "Sample data mode: not connected to CrowdStrike")
+    from . import falcon
     try:
         client = falcon.get_client()
         client.login()

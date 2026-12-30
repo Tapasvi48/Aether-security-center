@@ -91,7 +91,7 @@ export default function PassiveScan() {
     <div>
       <PageHeader title="Internet DB scan (passive)"
         sub={<span title="What the internet already sees on your public IPs: open ports, known CVEs, software, hostnames and tags from Shodan InternetDB. Passive: nothing is sent to the assets; only the public IP is sent to Shodan. Private IPs are looked up through their public / NAT IP.">
-          Open ports, CVEs and software the internet already sees on your public IPs (Shodan InternetDB, passive){st.data.demo ? <> · <span className="text-violet-fg">sample data</span></> : null}</span>}
+          Open ports, CVEs and software the internet already sees on your public IPs (Shodan InternetDB, passive)</span>}
         actions={<>
           <Link href="/inventory/"><Button><Radar /> Select from All inventory</Button></Link>
           <Button variant="primary" onClick={() => setUpload(true)}><FileSpreadsheet /> Scan an Excel file</Button>

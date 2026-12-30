@@ -9,7 +9,7 @@ import { EaFrame } from "./frame";
 import { useEa, type Ea } from "./store";
 import { Sev, Kev, Spark, fmtN, agoShort, dateTime, openEntity, cap } from "./common";
 import {
-  useEaGet, EaStat, EaStatStrip, Panel, Updated, ErrNote, DemoNote, RiskBarV, Ago, openIp, demoPriorities, demoDashboards, n0, asSev, SEV_LIST, SEV_VAR, riskColor, riskGrade, riskLevel,
+  useEaGet, EaStat, EaStatStrip, Panel, Updated, ErrNote, RiskBarV, Ago, openIp, n0, asSev, SEV_LIST, SEV_VAR, riskColor, riskGrade, riskLevel,
   type SrvOverview, type SrvDashboards, type SrvCoverage, type SrvContext, type AiPriority, type AiSummary,
 } from "./dashkit";
 
@@ -19,7 +19,7 @@ const WEEK = 7 * 864e5;
 const recent = (iso?: string) => !!iso && Date.now() - new Date(iso).getTime() <= WEEK;
 const isPrivate = (ip: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(ip);
 
-/** Everything the page draws, from the server's aggregates (remote) or the sample inventory (demo). */
+/** Everything the page draws, from the server's aggregates. */
 interface Model {
   risk: number; trend: "up" | "down" | "flat"; trendNote: string; headline?: string; history: number[];
   sev: Record<EaSev, number>; open: number; kev: number; confirmed?: number; risky: number; changes7: number; alertsOpen: number;
@@ -32,8 +32,8 @@ interface Model {
   scanning: boolean;
 }
 
-/** ml._posture_score over the sample inventory, so both modes show the same kind of number. */
-function demoRisk(ea: Ea) {
+/** ml._posture_score over the loaded rows, when the server sends no score. */
+function postureRisk(ea: Ea) {
   const fo = ea.findings.filter(isOpen);
   const crit = fo.filter((f) => f.severity === "critical").length, high = fo.filter((f) => f.severity === "high").length;
   const kev = fo.filter((f) => f.kev).length, risky = ea.ports.filter((p) => p.state === "open" && p.risk >= 80).length;
@@ -52,7 +52,7 @@ function buildModel(ea: Ea, ov?: SrvOverview, dash?: SrvDashboards, ai?: AiSumma
     web: ea.web.filter((w) => recent(w.firstSeen)).length,
     cert: ea.certs.filter((c) => recent(c.notBefore)).length,
   };
-  const S = (ov ? dash : demoDashboards(ea))?.summary ?? {};
+  const S = (ov ? dash : undefined)?.summary ?? {};
   const inv: Model["inv"] = [
     { key: "domain", label: "Domains", icon: "globe", value: S.domains ?? ea.domains.length, to: "/easm/assets?type=domain" },
     { key: "subdomain", label: "Sub-domains", icon: "link", value: S.subdomains ?? ea.subdomains.length, fresh: fresh.sub, to: "/easm/assets?type=subdomain" },
@@ -91,7 +91,7 @@ function buildModel(ea: Ea, ov?: SrvOverview, dash?: SrvDashboards, ai?: AiSumma
   });
   const SR: Record<EaSev, number> = { critical: 5, high: 4, medium: 3, low: 2, info: 1 };
   const asn = new Map<string, number>(); ea.hosts.forEach((h) => { const k = `${h.asn || "—"} ${h.asnHolder || h.org || "Unknown network"}`; asn.set(k, (asn.get(k) ?? 0) + 1); });
-  const risk = demoRisk(ea);
+  const risk = postureRisk(ea);
   const daily = ea.daily;
   const prev = daily.length > 8 ? 100 - daily[daily.length - 8].score : 0;
   const nowR = daily.length ? 100 - daily[daily.length - 1].score : 0;
@@ -118,26 +118,25 @@ export function OverviewPage() {
   const pri = useEaGet<{ rows?: AiPriority[] }>("/ai/priorities?limit=8");
   const cov = useEaGet<SrvCoverage>("/model/coverage");
   const ctx = useEaGet<SrvContext>("/context");
-  const remote = ea.mode === "remote";
-  const m = useMemo(() => buildModel(ea, remote ? ov.data : undefined, dash.data, sum.data), [ea, remote, ov.data, dash.data, sum.data]);
-  const prios = useMemo(() => (remote ? (pri.data?.rows ?? []) : demoPriorities(ea, 8)), [remote, pri.data, ea]);
+  const m = useMemo(() => buildModel(ea, ov.data, dash.data, sum.data), [ea, true, ov.data, dash.data, sum.data]);
+  const prios = useMemo(() => ((pri.data?.rows ?? [])), [true, pri.data, ea]);
   const reloadEverything = () => { ov.reload(); dash.reload(); sum.reload(); pri.reload(); cov.reload(); ctx.reload(); reloadAll(); };
 
   const header = (
     <PageHeader title="Attack surface overview" crumbs={[{ label: "External ASM" }]} actions={<>
-      {remote && <Updated at={ov.at} onReload={reloadEverything} loading={ov.loading} />}
+      <Updated at={ov.at} onReload={reloadEverything} loading={ov.loading} />
       <button className="btn" onClick={() => nav("/easm/insights")}><Icon name="trending" size={14} />Insights</button>
       <button className="btn" onClick={() => nav("/easm/reports")}><Icon name="file" size={14} />Reports</button>
       <button className="btn primary" onClick={() => nav("/easm/scans?new=1")}><Icon name="play" size={14} />Run a scan</button>
     </>} />
   );
-  if (remote && !ov.data && ov.loading) return <EaFrame wide>{header}<Card><PageLoading label="Loading the attack surface…" /></Card></EaFrame>;
-  if (remote && !ov.data && ov.error) return (
+  if (!ov.data && ov.loading) return <EaFrame wide>{header}<Card><PageLoading label="Loading the attack surface…" /></Card></EaFrame>;
+  if (!ov.data && ov.error) return (
     <EaFrame wide>{header}
       <Card><div className="ea-empty-big"><Icon name="alert" size={28} /><h3>External ASM did not answer</h3><p className="muted">{ov.error}</p><button className="btn primary" onClick={reloadEverything}><Icon name="refresh" size={14} />Retry</button></div></Card>
     </EaFrame>
   );
-  const nothing = remote ? !n0(ov.data?.hosts_up) && !n0(ov.data?.targets?.n) : !ea.hosts.length && !ea.loading;
+  const nothing = !n0(ov.data?.hosts_up) && !n0(ov.data?.targets?.n);
   if (nothing) return (
     <EaFrame wide>{header}
       <Card><div className="ea-empty-big"><Icon name="target" size={28} /><h3>No assets yet</h3><p className="muted">Add a seed (a domain, IP range, ASN or host) and run the first scan. Discovered assets, services and exposures appear here.</p><button className="btn primary" onClick={() => nav("/easm/discovery?new=1")}><Icon name="plus" size={14} />Add a seed</button></div></Card>
@@ -153,7 +152,6 @@ export function OverviewPage() {
     <EaFrame wide>
       {header}
       <div className="ea-dash">
-        {!remote && <DemoNote />}
         <EaStatStrip>
           <EaStat icon="layers" label="Assets" value={fmtN(assetsTotal)} sub={`${fmtN(assetsFresh)} new in 7 days`} onClick={() => nav("/easm/assets")} tone="accent" />
           <EaStat icon="bug" label="Open exposures" value={fmtN(m.open)} sub={`${fmtN(ch)} critical or high`} tone={ch ? "high" : "ok"} onClick={() => nav("/easm/exposures")} />
@@ -164,7 +162,7 @@ export function OverviewPage() {
         </EaStatStrip>
 
         <div className="ea-ovhero">
-          <ScorePanel m={m} remote={remote} onExplain={() => nav("/easm/insights?tab=fix")} />
+          <ScorePanel m={m} remote={true} onExplain={() => nav("/easm/insights?tab=fix")} />
           <Panel title="Attack surface inventory" sub="Everything discovered, with what is new in the last 7 days" actions={<button className="btn sm ghost" onClick={() => nav("/easm/assets")}>Inventory</button>}>
             <div className="ea-inv">
               {m.inv.map((i) => (
@@ -218,8 +216,8 @@ export function OverviewPage() {
             ) : <div className="ea-empty-sm">No CVE is open on the surface.</div>}
           </Panel>
           <Panel title="Top riskiest assets" sub="Ranked by exploitability: severity, KEV, EPSS, risky services and exposure" actions={<button className="btn sm ghost" onClick={() => nav("/easm/insights?tab=fix")}>What to fix first</button>} pad={false}>
-            {remote && pri.error && !prios.length ? <div style={{ padding: "0 18px 16px" }}><ErrNote error={pri.error} onRetry={pri.reload} /></div>
-              : remote && pri.loading && !prios.length ? <div className="ea-empty-sm">Loading…</div>
+            {pri.error && !prios.length ? <div style={{ padding: "0 18px 16px" }}><ErrNote error={pri.error} onRetry={pri.reload} /></div>
+              : pri.loading && !prios.length ? <div className="ea-empty-sm">Loading…</div>
               : prios.length ? (
                 <table className="ea-mtbl"><thead><tr><th style={{ paddingLeft: 18 }}>Asset</th><th>Score</th><th>Why</th><th>Exposure</th></tr></thead>
                   <tbody>{prios.map((p) => (
@@ -237,7 +235,7 @@ export function OverviewPage() {
         <div className="ea-g3">
           <ChangesPanel ea={ea} />
           <CertPanel m={m} ea={ea} />
-          <ScanPanel ea={ea} ov={remote ? ov.data : undefined} cov={remote ? cov.data : undefined} ctx={remote ? ctx.data : undefined} covErr={cov.error} />
+          <ScanPanel ea={ea} ov={ov.data} cov={cov.data} ctx={ctx.data} covErr={cov.error} />
         </div>
 
         <div className="ea-g21">
@@ -256,8 +254,8 @@ export function OverviewPage() {
         </div>
 
         <div className="ea-g21">
-          <Panel title={remote ? "Findings per scan" : "Exposure trend"} sub={remote ? "Open ports, findings and changes reported by the last scans" : "Open exposures, critical and known-exploited, per day"}>
-            <TrendChart ea={ea} ov={remote ? ov.data : undefined} />
+          <Panel title={"Findings per scan"} sub={"Open ports, findings and changes reported by the last scans"}>
+            <TrendChart ea={ea} ov={ov.data} />
           </Panel>
           <Panel title="Hosting networks" sub="Live hosts by ASN">
             <HBars items={m.asn.slice(0, 8)} compact empty="No network data yet" />
@@ -382,7 +380,7 @@ function ScanPanel({ ea, ov, cov, ctx, covErr }: { ea: Ea; ov?: SrvOverview; cov
   const hs = ea.hosts.filter((h) => h.surface === "external");
   const withPorts = new Set(ea.ports.map((p) => p.hostId));
   const pct = (n: number) => (hs.length ? Math.round((n / hs.length) * 100) : 0);
-  const demoCov = !ov ? [
+  const localCov = !ov ? [
     { k: "Port scanned", pct: pct(hs.filter((h) => withPorts.has(h.id)).length) },
     { k: "Reverse DNS name", pct: pct(hs.filter((h) => !!h.hostname).length) },
     { k: "Line of business known", pct: pct(hs.filter((h) => !!ea.lobOf(h)).length) },
@@ -404,7 +402,7 @@ function ScanPanel({ ea, ov, cov, ctx, covErr }: { ea: Ea; ov?: SrvOverview; cov
       </div>
       <div className="col" style={{ gap: 8, marginTop: 12 }}>
         {rows.map(({ k, r }) => <CovBar key={k} label={COV_LABEL[k]} pct={r!.completeness} note={r!.note} right={`${r!.completeness}% of ${fmtN(r!.total)}`} />)}
-        {demoCov.map((r) => <CovBar key={r.k} label={r.k} pct={r.pct} right={`${r.pct}%`} />)}
+        {localCov.map((r) => <CovBar key={r.k} label={r.k} pct={r.pct} right={`${r.pct}%`} />)}
         {ov && covErr && <span className="xs muted">Data coverage did not load ({covErr}).</span>}
       </div>
     </Panel>

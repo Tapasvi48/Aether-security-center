@@ -82,7 +82,7 @@ export function TrendsTab() {
   return (
     <div className="ea-dash">
       <div className="row" style={{ justifyContent: "flex-end" }}><Seg size="sm" value={range} onChange={setRange} options={[{ value: "30", label: "30 days" }, { value: "90", label: "90 days" }]} /></div>
-      {daily.length < 2 && <div className="callout info small">History builds up one point per day. {ea.mode === "remote" ? "The EASM server keeps no daily snapshots, so trends start today." : ""}</div>}
+      {daily.length < 2 && <div className="callout info small">History builds up one point per day. {"The EASM server keeps no daily snapshots, so trends start today."}</div>}
       <div className="ea-grid-2-1">
         <Card title="Exposure score" sub="0–100, higher is safer. Known-exploited and telecom exposures weigh most">
           <SeriesChart data={daily.map((d) => ({ d: d.at.slice(5, 10), score: d.score }))} xKey="d" yMax={100} height={220} series={[{ key: "score", label: "Exposure score", color: "var(--accent)", as: "area" }]} />

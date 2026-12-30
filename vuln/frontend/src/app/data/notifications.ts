@@ -1,9 +1,9 @@
 /**
  * OWNER: settings area. Email and notification runtime: merge-field values from real records,
- * the sent-mail log, the notification log, and sending (demo mode unless a backend can take it).
+ * the sent-mail log, the notification log, and sending.
  * Other areas use it through components/SendEmailModal.
  */
-import { createSlice, isLiveMode, uid } from "./store";
+import { createSlice, uid } from "./store";
 import {
   activitySlice, assetCriticality, assetsSlice, casesSlice, fmtDate, lobsSlice, logActivity, notificationsSlice, ousSlice, personName, riskPct,
   riskSlice, scoreAll, sessionSlice, ticketsSlice, usersSlice, vulnsSlice, workflowsSlice, people,
@@ -23,11 +23,9 @@ export const CONSOLE_URL = "https://console.telecomsec.io";
 /** Base of console links in emails: the demo's address, or (live mode) where this console runs, with its prefix
  *  (/vuln behind the one-port gateway). */
 export function consoleUrl(): string {
-  if (!isLiveMode()) return CONSOLE_URL;
   try { return window.location.origin && window.location.origin !== "null" ? window.location.origin + APP_BASE : ""; } catch { return ""; }
 }
 const DAY = 86_400_000;
-const ago = (d: number) => new Date(Date.now() - d * DAY).toISOString();
 
 /* ================================================================== records */
 export interface RecordRef { kind: RecordKind; id: string; label: string }
@@ -274,61 +272,24 @@ export function suggestedRecipients(kind: RecordKind, id: string, tpl?: EmailTem
 
 /* ================================================================== logs */
 export type MailStatus = "sent_demo" | "sent" | "failed";
-export const MAIL_STATUS_LABEL: Record<MailStatus, string> = { sent_demo: "Sent (demo)", sent: "Sent", failed: "Failed" };
+export const MAIL_STATUS_LABEL: Record<MailStatus, string> = { sent_demo: "Recorded (not sent)", sent: "Sent", failed: "Failed" };
 export interface SentMail {
   id: string; at: string; by: string; templateId?: string; templateName: string;
   to: string[]; cc: string[]; subject: string; body: string; attachments: string[];
   record?: RecordRef; status: MailStatus; detail?: string; test?: boolean;
 }
-function seedMail(): SentMail[] {
-  const mk = (d: number, templateId: string, templateName: string, to: string[], cc: string[], subject: string, record: RecordRef | undefined, test = false, status: MailStatus = "sent_demo", detail?: string): SentMail => ({
-    id: uid("ml"), at: ago(d), by: "system", templateId, templateName, to, cc, subject, attachments: [], record, status, test, detail: detail ?? "Demo mode: recorded here, no mail server contacted",
-    body: `${subject}\n\n(Body rendered from “${templateName}” when it was sent.)`,
-  });
-  return [
-    mk(0.05, "et-kev", "New KEV match", ["priya.nair@telecomsec.io"], ["kenji.watanabe@telecomsec.io"], "[KEV] CVE-2025-24813 is actively exploited and affects 14 of your assets", { kind: "vuln", id: "uv-0029", label: "CVE-2025-24813 · Apache Tomcat partial PUT remote code execution" }),
-    mk(0.4, "et-1", "Case assigned to owner", ["dan.okafor@telecomsec.io"], [], "[Critical] CASE-1007: Patch FortiOS SSL VPN on 6 assets", { kind: "case", id: "CASE-1007", label: "CASE-1007" }),
-    mk(1, "et-2", "SLA reminder", ["maria.lopez@telecomsec.io"], [], "Reminder: CASE-1012 is due on 15 Dec 2026", { kind: "case", id: "CASE-1012", label: "CASE-1012" }),
-    mk(2, "et-3", "SLA breach escalation", ["lena.hoffmann@telecomsec.io"], ["priya.nair@telecomsec.io"], "Escalation: CASE-1003 is 4 days overdue", { kind: "case", id: "CASE-1003", label: "CASE-1003" }),
-    mk(3, "et-exc-req", "Exception approval request", ["priya.nair@telecomsec.io"], [], "Approval needed: EXC-2003 Mediation adaptor hotfix", { kind: "exception", id: "EXC-2003", label: "EXC-2003" }),
-    mk(4.2, "et-4", "Partner update request", ["psirt@ericsson.example"], ["priya.nair@telecomsec.io"], "Status request: VMT-131 Upgrade packet core firmware", { kind: "ticket", id: "VMT-131", label: "VMT-131" }, false, "failed", "Recipient mail server rejected the message (550 mailbox unavailable) — demo record"),
-    mk(6, "et-5", "Weekly digest", ["tapasvi@telecomsec.io"], [], "Weekly vulnerability digest — Core Network", { kind: "lob", id: "lob-core", label: "Core Network" }, true),
-  ];
-}
 /** Live mode: only what is sent from this console (no demo mail or delivery log). */
-export const sentMailSlice = createSlice<SentMail[]>("settings.sentMail", seedMail, { live: () => [] });
+export const sentMailSlice = createSlice<SentMail[]>("settings.sentMail", () => [], { live: () => [] });
 
 export type NotifyChannel = keyof ChannelPrefs;
 export const CHANNEL_LABEL: Record<NotifyChannel, string> = { inapp: "In-app", email: "Email", teams: "Microsoft Teams", slack: "Slack" };
 export type NotifyStatus = "delivered" | "demo" | "digest" | "held" | "failed" | "suppressed";
-export const NOTIFY_STATUS_LABEL: Record<NotifyStatus, string> = { delivered: "Delivered", demo: "Sent (demo)", digest: "Queued for digest", held: "Held (quiet hours)", failed: "Failed", suppressed: "Below threshold" };
+export const NOTIFY_STATUS_LABEL: Record<NotifyStatus, string> = { delivered: "Delivered", demo: "Recorded (not sent)", digest: "Queued for digest", held: "Held (quiet hours)", failed: "Failed", suppressed: "Below threshold" };
 export interface NotifyLogEntry {
   id: string; at: string; event: NotifyEventId | "manual_email" | "channel_test"; channel: NotifyChannel; title: string; body: string;
   recipients: string[]; status: NotifyStatus; detail?: string; record?: RecordRef; link?: string; test?: boolean; severity?: Severity;
 }
-function seedLog(): NotifyLogEntry[] {
-  const L = (d: number, event: NotifyLogEntry["event"], channel: NotifyChannel, title: string, recipients: string[], status: NotifyStatus, link?: string, severity?: Severity, detail?: string): NotifyLogEntry =>
-    ({ id: uid("nl"), at: ago(d), event, channel, title, body: title, recipients, status, link, severity, detail });
-  return [
-    L(0.05, "kev_match", "inapp", "New KEV entry matches 14 assets", ["priya.nair@telecomsec.io", "tapasvi@telecomsec.io"], "delivered", "/vulnerabilities", "Critical"),
-    L(0.05, "kev_match", "email", "[KEV] CVE-2025-24813 is actively exploited and affects 14 of your assets", ["priya.nair@telecomsec.io"], "demo", "/configure/email-log", "Critical"),
-    L(0.05, "kev_match", "teams", "New KEV match: CVE-2025-24813 on 14 assets", ["Security / Vulnerability alerts"], "demo", "/vulnerabilities", "Critical"),
-    L(0.05, "kev_match", "slack", "New KEV match: CVE-2025-24813 on 14 assets", ["#vuln-alerts"], "demo", "/vulnerabilities", "Critical"),
-    L(0.3, "ticket_status", "inapp", "VMT-124 moved to In Review", ["dan.okafor@telecomsec.io"], "delivered", "/remediation/tickets", "High"),
-    L(0.4, "case_created", "email", "[Critical] CASE-1007: Patch FortiOS SSL VPN on 6 assets", ["dan.okafor@telecomsec.io"], "demo", "/remediation", "Critical"),
-    L(0.8, "sync_failure", "inapp", "Wiz sync finished with 2 warnings", ["tapasvi@telecomsec.io"], "delivered", "/integrations", undefined),
-    L(1, "sla_reminder", "email", "Reminder: CASE-1012 is due on 15 Dec 2026", ["maria.lopez@telecomsec.io"], "demo", "/remediation", "High"),
-    L(1.2, "case_overdue", "inapp", "3 cases are past their due date", ["priya.nair@telecomsec.io"], "delivered", "/remediation", "High"),
-    L(1.3, "case_overdue", "teams", "SLA breach: 3 critical cases past due (Packet Core Ops)", ["Security / Vulnerability alerts"], "demo", "/remediation", "Critical"),
-    L(1.9, "alert_fired", "inapp", "Alert rule fired: Internet-exposed critical", ["tapasvi@telecomsec.io"], "delivered", "/alerts", "Critical"),
-    L(1.9, "alert_fired", "slack", "Alert rule fired: Internet-exposed critical (6 matches)", ["#vuln-alerts"], "held", "/alerts", "Critical", "Held during quiet hours, delivered at 07:00"),
-    L(2.5, "ticket_status", "email", "VMT-118 moved to Waiting on vendor", ["maria.lopez@telecomsec.io"], "suppressed", "/remediation/tickets", "Low", "Rule only emails Medium severity and above"),
-    L(3, "exception_request", "email", "Approval needed: EXC-2003 Mediation adaptor hotfix", ["priya.nair@telecomsec.io"], "demo", "/remediation/exceptions"),
-    L(4.2, "partner_update", "email", "Status request: VMT-131 Upgrade packet core firmware", ["psirt@ericsson.example"], "failed", "/remediation/tickets", "High", "550 mailbox unavailable (demo record)"),
-    L(5, "exception_expiring", "email", "EXC-2007 expires in 9 days", ["sam.chen@telecomsec.io"], "digest", "/remediation/exceptions", undefined, "Added to Monday's digest"),
-  ];
-}
-export const notifyLogSlice = createSlice<NotifyLogEntry[]>("settings.notifyLog", seedLog, { live: () => [] });
+export const notifyLogSlice = createSlice<NotifyLogEntry[]>("settings.notifyLog", () => [], { live: () => [] });
 const pushLog = (e: Omit<NotifyLogEntry, "id" | "at">) => notifyLogSlice.set((l) => [{ ...e, id: uid("nl"), at: new Date().toISOString() }, ...l].slice(0, 400));
 
 /* ================================================================== sending */
@@ -340,14 +301,12 @@ export interface SendEmailResult { ok: boolean; mail: SentMail; message: string 
 /**
  * "Send" an email: recorded in the sent-mail log and the notification log, with an in-app notification
  * and an activity entry. The backend only sends template digests by its own template ids (no route takes
- * an ad-hoc message), so messages stay in demo mode; the log says so.
+ * an ad-hoc message), so messages are recorded here and not sent; the log says so.
  */
 export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult> {
   const me = sessionSlice.get().userEmail;
   const base = backendBase();
-  const detail = base
-    ? `Queued in demo mode: the backend at ${base} only sends its own template digests (POST /api/email-templates/{id}/send), not ad-hoc messages`
-    : "Demo mode: recorded here, no mail server contacted";
+  const detail = `Recorded, not sent: the backend at ${base} only sends its own template digests (POST /api/email-templates/{id}/send), not ad-hoc messages`;
   const mail: SentMail = {
     id: uid("ml"), at: new Date().toISOString(), by: me, templateId: input.template?.id, templateName: input.template?.name ?? "No template",
     to: input.to, cc: input.cc, subject: input.subject, body: input.body, attachments: input.attachments ?? [], record: input.record, status: "sent_demo", detail, test: input.test,
@@ -359,7 +318,7 @@ export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult>
   const n: AppNotification = { id: uid("n"), title: `${input.test ? "Test email" : "Email"} sent: ${input.subject}`.slice(0, 140), body: `To ${input.to.join(", ")}${input.cc.length ? ` · CC ${input.cc.length}` : ""} — ${MAIL_STATUS_LABEL[mail.status]}`, at: mail.at, read: false, link: "/configure/email-log", tone: "info" };
   notificationsSlice.set((l) => [n, ...l].slice(0, 100));
   logActivity(`${input.test ? "sent a test of" : "emailed"} “${input.subject}” to ${input.to.length + input.cc.length} recipient${input.to.length + input.cc.length === 1 ? "" : "s"}${input.record ? ` about ${input.record.label}` : ""}`, me, link);
-  return { ok: true, mail, message: "Email queued (demo mode)" };
+  return { ok: true, mail, message: "Email recorded in the sent mail log (not sent: no route for ad-hoc mail)" };
 }
 
 /* ================================================================== notification rules */
@@ -434,10 +393,10 @@ export async function fireNotification(event: NotifyEventId, opts: { record?: Re
       else if (backendBase() && opts.test) {
         const r = await backendFetch<{ ok: boolean; detail: string }>("/api/teams/test", { method: "POST" });
         status = r.ok && r.data?.ok ? "delivered" : "failed"; detail = r.ok ? r.data?.detail : r.error;
-      } else detail = "Demo mode: card recorded, no webhook called";
+      } else detail = "Recorded, not sent: the backend has no Teams route for this";
     }
-    if (ch === "slack") { to = [s.slack.channel || "Slack"]; if (!s.slack.enabled || !s.slack.webhook) { status = "failed"; detail = "Slack is switched off or has no webhook"; } else detail = "Demo mode: no webhook called"; }
-    if (ch === "email") { if (!s.email.enabled) { status = "failed"; detail = "Email notifications are switched off"; } else detail = "Demo mode: recorded in the sent mail log"; }
+    if (ch === "slack") { to = [s.slack.channel || "Slack"]; if (!s.slack.enabled || !s.slack.webhook) { status = "failed"; detail = "Slack is switched off or has no webhook"; } else detail = "Recorded, not sent: the backend has no Slack route"; }
+    if (ch === "email") { if (!s.email.enabled) { status = "failed"; detail = "Email notifications are switched off"; } else detail = "Recorded in the sent mail log, not sent"; }
     if (below) { status = "suppressed"; detail = `${severity} is below this rule's threshold (${rule.minSeverity} and above)`; }
     else if (rule.delivery === "digest" && ch !== "inapp") { status = "digest"; detail = `Added to the ${s.digest.frequency === "off" ? "next" : s.digest.frequency} digest`; }
     else if (quiet && ch !== "inapp" && status !== "failed") { status = "held"; detail = `Held for quiet hours (${s.quietHours.from}–${s.quietHours.to})`; }
@@ -461,7 +420,7 @@ export async function testChannel(ch: NotifyChannel): Promise<{ ok: boolean; not
   const title = `[Test] ${CHANNEL_LABEL[ch]} notifications from TelecomSec`;
   const body = "If you can read this, the channel is set up. No action needed.";
   let status: NotifyStatus = "demo";
-  let detail = "Demo mode: recorded here, nothing was sent";
+  let detail = "Recorded here, nothing was sent";
   let to = [me];
   if (ch === "inapp") { status = "delivered"; detail = "Shown in your notification bell"; }
   if (ch === "email") {

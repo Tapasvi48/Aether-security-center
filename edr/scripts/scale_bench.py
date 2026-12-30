@@ -1,5 +1,6 @@
-"""Scale benchmark: fill a COPY of the sample database with lakhs of hosts, inventory nodes and vulnerability findings, then
-time the matching pipeline and the busiest pages. Never touches data/edr_assets.db or data/demo.db.
+"""Scale benchmark: seed a throw-away database with the test fixture (tests/sample_data.py), fill it with lakhs of hosts,
+inventory nodes and vulnerability findings, then time the matching pipeline and the busiest pages. Never touches
+data/edr_assets.db.
 
     .venv/bin/python scripts/scale_bench.py --hosts 100000 --inventory 1000000 --vulns 2000000 [--out /tmp/scale.db] [--keep]
 
@@ -7,7 +8,6 @@ Prints the seconds of every step of a full re-match, of a scan upload (diff + in
 import argparse
 import os
 import random
-import shutil
 import sqlite3
 import sys
 import time
@@ -102,17 +102,20 @@ def main():
     ap.add_argument("--only", default="", help="comma list: match,registry,pages,scan")
     a = ap.parse_args()
     out = Path(a.out)
-    if not (a.keep and out.exists()):
+    fresh = not (a.keep and out.exists())
+    if fresh:
         for suffix in ("", "-wal", "-shm"):
             Path(str(out) + suffix).unlink(missing_ok=True)
-        shutil.copy(ROOT / "data" / "demo.db", out)
+    os.environ["DB_PATH"] = str(out)
+    from app import db, inventory, registry  # noqa: E402 - after DB_PATH is set
+    from fastapi.testclient import TestClient
+    db.init_db()
+    if fresh:
+        from tests import sample_data
+        with db.get_conn() as c:
+            sample_data.seed(c)
         print(f"building {out} …", flush=True)
         build(str(out), a.hosts, a.inventory, a.vulns)
-    os.environ["DEMO"] = "1"
-    os.environ["DEMO_DB_PATH"] = str(out)
-    from app import db, inventory, registry  # noqa: E402 - after DEMO_DB_PATH is set
-    from fastapi.testclient import TestClient
-    db.init_db()  # schema upgrades of the copied sample database
     only = set(filter(None, a.only.split(",")))
     with db.get_conn() as c:
         print("rows:", dict(zip(["hosts", "inventory", "vulns", "registry"], c.execute(

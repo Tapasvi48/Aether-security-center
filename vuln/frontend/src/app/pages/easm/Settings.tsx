@@ -2,12 +2,10 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { PageHeader, Tabs, Toggle, ConfirmDialog, DataTable, SearchInput, Modal, Field, useToast, type Column } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { personName } from "../../data/core";
-import { rulesSlice, exposurePoliciesSlice, reportsSlice, reportRunsSlice, eaTicketsSlice, viewsSlice, integrationsSlice, vmPushSlice, cloudSlice, pathsSlice, dailySlice, SETTINGS, settingsSlice, logEa, tagLibrarySlice, auditSlice, scansSlice, failuresSlice, hostsSlice, targetsSlice, portsSlice, webSlice, certsSlice, findingsSlice, changesSlice, alertsSlice, channelsSlice, domainsSlice, subdomainsSlice, dnsSlice, takeoversSlice, candidatesSlice, identitiesSlice, leakedSlice, reconSlice, campaignsSlice, historySlice, nodesSlice, remediationSlice, baselineSlice, policiesSlice, savedQueriesSlice, refListsSlice, workflowsSlice, type SettingDef, type AuditEntry } from "../../data/easm";
-import { easmConnSlice, remoteSlice, checkEasm, loadRemote, reloadAll, isRemote, easmFetch, REMOTE, type RemoteKey } from "../../live/easm";
+import { SETTINGS, logEa, tagLibrarySlice, scansSlice, hostsSlice, type SettingDef } from "../../data/easm";
+import { easmConnSlice, remoteSlice, checkEasm, loadRemote, reloadAll, easmFetch, REMOTE, type RemoteKey } from "../../live/easm";
 import { EaFrame } from "./frame";
-import { ESelect, CopyMenu, agoShort, dateTime, fmtN, Brand } from "./common";
-import { overlaySlice } from "./actions";
+import { ESelect, agoShort, dateTime, fmtN, Brand } from "./common";
 import { OpsStats, Ago, useServerSettings, loadServerSettings, saveServerSettings } from "./opsKit";
 
 type Tab = "server" | "pipeline" | "engines" | "osint" | "limits" | "integrations" | "connectors" | "data" | "tags" | "audit";
@@ -63,15 +61,15 @@ function GroupSettings({ groups }: { groups: string[] }) {
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const dirty = Object.keys(draft).length > 0;
   const err = validDraft(draft);
-  useEffect(() => { if (isRemote()) void loadServerSettings(true).then((r) => setLoadErr(r.ok ? null : ("error" in r && r.error) || "Settings did not load")); }, []);
+  useEffect(() => { void loadServerSettings(true).then((r) => setLoadErr(r.ok ? null : ("error" in r && r.error) || "Settings did not load")); }, []);
   const save = async () => {
     if (err) return toast(err, "alert");
-    // a secret left empty keeps the stored one; in demo mode only a "(set)" marker is kept in the browser
+    // a secret left empty keeps the stored one
     const out: Record<string, string | number | boolean> = {};
     for (const [k, v] of Object.entries(draft)) {
       const secret = SETTINGS.find((d) => d.key === k)?.type === "secret";
       if (secret && (v === "" || v === "(set)")) continue;
-      out[k] = secret && !isRemote() ? "(set)" : v;
+      out[k] = secret && false ? "(set)" : v;
     }
     if (!Object.keys(out).length) { setDraft({}); return; }
     setBusy(true);
@@ -110,19 +108,12 @@ function ServerTab() {
   const conn = easmConnSlice.use();
   const remote = remoteSlice.use();
   const [busy, setBusy] = useState(false);
-  const live = isRemote();
   const keys = Object.keys(REMOTE) as RemoteKey[];
   const chk = conn.lastCheck;
   return (
     <div className="ea-grid-2-1">
       <div className="col" style={{ gap: 16, minWidth: 0 }}>
-        {!live && (
-          <div className="callout info"><Icon name="flag" size={18} style={{ marginTop: 2 }} /><div className="small" style={{ color: "var(--ink-2)" }}>
-            <b>Demo mode.</b> The console is not connected to its backend, so External ASM shows sample data for an example operator and scans are simulated in the browser.
-          </div></div>
-        )}
-        {live && (
-          <div className="card">
+        <div className="card">
             <div className="card-head"><h3>External ASM service</h3><span className={`ea-pill ${chk?.ok ? "live" : chk ? "bad" : ""}`}>{chk ? (chk.ok ? "Running" : "Not answering") : "Not checked"}</span></div>
             <div className="card-body col" style={{ gap: 12 }}>
               <dl className="ea-kv">
@@ -138,9 +129,7 @@ function ServerTab() {
               </div>
             </div>
           </div>
-        )}
-        {live && (
-          <div className="card">
+        <div className="card">
             <div className="card-head"><h3>Data sources</h3><button className="btn sm" onClick={() => reloadAll()}><Icon name="refresh" size={13} />Reload all</button></div>
             <div className="card-body" style={{ padding: 0 }}>
               <div className="ea-tbl-scroll"><table className="tbl">
@@ -153,7 +142,6 @@ function ServerTab() {
               </table></div>
             </div>
           </div>
-        )}
       </div>
       <div className="col" style={{ gap: 16, minWidth: 0 }}>
         <div className="card"><div className="card-head"><h3>How it works</h3></div><div className="card-body col small" style={{ gap: 8, color: "var(--ink-2)" }}>
@@ -240,11 +228,8 @@ function ConnectorsTab() {
   const configured = (c: typeof CONNECTORS[number]) => (c.setting ? !!s[c.setting] : c.enable ? String(s[c.enable] ?? "").includes(c.test) : true);
   const test = async (c: typeof CONNECTORS[number]): Promise<TestRes> => {
     let out: TestRes;
-    if (isRemote()) {
-      const r = await easmFetch<{ ok?: boolean; detail?: string; proves?: string }>(`/connectors/test/${c.test}`, { method: "POST", timeoutSec: 60 });
-      out = { ok: r.ok && r.data?.ok !== false, detail: r.ok ? r.data?.detail || `Answered in ${r.ms} ms` : r.status === 403 ? "Only an admin can test connectors" : r.error ?? "Test failed", at: new Date().toISOString(), proves: r.data?.proves };
-    } else if (c.setting && !s[c.setting]) out = { ok: false, detail: "No API key set. Add it under Passive and OSINT.", at: new Date().toISOString() };
-    else out = { ok: true, detail: "Demo: no request is sent", at: new Date().toISOString() };
+    const r = await easmFetch<{ ok?: boolean; detail?: string; proves?: string }>(`/connectors/test/${c.test}`, { method: "POST", timeoutSec: 60 });
+    out = { ok: r.ok && r.data?.ok !== false, detail: r.ok ? r.data?.detail || `Answered in ${r.ms} ms` : r.status === 403 ? "Only an admin can test connectors" : r.error ?? "Test failed", at: new Date().toISOString(), proves: r.data?.proves };
     setRes((x) => ({ ...x, [c.test]: out }));
     logEa("Tested connector", c.name, undefined, out.ok);
     return out;
@@ -299,29 +284,24 @@ function ConnectorsTab() {
   );
 }
 
-/* ---------------------------------------------------------------- artifacts & data */
-const EASM_SLICES = [rulesSlice, exposurePoliciesSlice, reportsSlice, reportRunsSlice, eaTicketsSlice, viewsSlice, integrationsSlice, vmPushSlice, cloudSlice, pathsSlice, dailySlice, overlaySlice, targetsSlice, scansSlice, failuresSlice, nodesSlice, hostsSlice, portsSlice, webSlice, certsSlice, findingsSlice, changesSlice, alertsSlice, channelsSlice, domainsSlice, subdomainsSlice, dnsSlice, takeoversSlice, candidatesSlice, identitiesSlice, leakedSlice, reconSlice, campaignsSlice, historySlice, auditSlice, remediationSlice, baselineSlice, tagLibrarySlice, settingsSlice, policiesSlice, savedQueriesSlice, refListsSlice, workflowsSlice];
 interface ArtRun { scan_id: number; n: number; errors: number; last_at?: string; scope?: string | null; status?: string | null }
-type DataAsk = "artifacts" | "wipe" | "reset" | { run: ArtRun };
+type DataAsk = "artifacts" | "wipe" | { run: ArtRun };
 function DataTab() {
   const toast = useToast();
-  const remote = isRemote();
   const scans = scansSlice.use();
   const s = useServerSettings();
   const [ask, setAsk] = useState<DataAsk | null>(null);
   const [typed, setTyped] = useState("");
   const [keepSeeds, setKeepSeeds] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
-  const [runs, setRuns] = useState<{ rows: ArtRun[]; error?: string; loading: boolean }>({ rows: [], loading: remote });
+  const [runs, setRuns] = useState<{ rows: ArtRun[]; error?: string; loading: boolean }>({ rows: [], loading: true });
   const loadRuns = async () => {
-    if (!remote) return;
     setRuns((x) => ({ ...x, loading: true }));
     const r = await easmFetch<{ rows: ArtRun[] }>("/scan/artifacts/runs?limit=500");
     setRuns(r.ok && r.data ? { rows: r.data.rows, loading: false } : { rows: [], loading: false, error: r.error });
   };
-  useEffect(() => { void loadRuns(); }, [remote]); // eslint-disable-line react-hooks/exhaustive-deps
-  const arts = remote ? runs.rows.reduce((n, r) => n + r.n, 0) : scans.reduce((n, x) => n + x.artifacts.length, 0);
-  const finished = scans.filter((x) => x.status !== "running" && x.status !== "queued");
+  useEffect(() => { void loadRuns(); }, [true]); // eslint-disable-line react-hooks/exhaustive-deps
+  const arts = runs.rows.reduce((n, r) => n + r.n, 0);
   const running = scans.some((x) => x.status === "running" || x.status === "queued");
   const denied = (st: number) => (st === 403 ? "Only an admin can delete scan evidence" : null);
 
@@ -335,11 +315,6 @@ function DataTab() {
     void loadRuns();
   };
   const deleteAllArtifacts = async () => {
-    if (!remote) {
-      scansSlice.set((l) => l.map((x) => ({ ...x, artifacts: [] })));
-      logEa("Deleted scan artifacts", `${arts} item(s)`);
-      return toast(`Deleted ${fmtN(arts)} recorded command(s)`, "trash");
-    }
     setBusy("artifacts");
     let n = 0, failed = 0, msg = "";
     for (const run of runs.rows) {
@@ -352,11 +327,6 @@ function DataTab() {
     void loadRuns();
   };
   const wipe = async () => {
-    if (!remote) {
-      scansSlice.set((l) => l.filter((x) => x.status === "running" || x.status === "queued")); failuresSlice.set([]);
-      logEa("Deleted scan history", `${finished.length} item(s)`);
-      return toast(`Deleted ${finished.length} finished scan(s); inventory kept in the demo`, "trash");
-    }
     setBusy("wipe");
     const r = await easmFetch<{ deleted?: Record<string, number> }>(`/scan/data?confirm=DELETE&keep_targets=${keepSeeds ? "true" : "false"}`, { method: "DELETE", timeoutSec: 300 });
     setBusy(null);
@@ -378,42 +348,36 @@ function DataTab() {
     <div className="ea-grid-2-1">
       <div className="col" style={{ gap: 16, minWidth: 0 }}>
         <GroupSettings groups={["Artifacts"]} />
-        {remote && (
-          <div className="card"><div className="card-head"><h3>Recorded commands by run</h3><button className="btn sm" onClick={() => void loadRuns()}><Icon name="refresh" size={12} />Refresh</button></div><div className="card-body" style={{ padding: 0 }}>
+        <div className="card"><div className="card-head"><h3>Recorded commands by run</h3><button className="btn sm" onClick={() => void loadRuns()}><Icon name="refresh" size={12} />Refresh</button></div><div className="card-body" style={{ padding: 0 }}>
             {runs.error ? <div className="ea-empty-sm">Could not load runs: {runs.error}</div>
               : <DataTable rows={runs.rows} columns={runCols} rowKey={(r) => String(r.scan_id)} initialSort={{ key: "id", dir: "desc" }} pageSize={10} dense empty={<div className="ea-empty-sm">{runs.loading ? "Loading…" : "No recorded commands."}</div>} />}
           </div></div>
-        )}
       </div>
       <div className="col" style={{ gap: 16, minWidth: 0 }}>
         <div className="card"><div className="card-head"><h3>Stored data</h3></div><div className="card-body col" style={{ gap: 10 }}>
-          <div className="row"><span className="grow small">Scan runs {remote ? "(recent)" : ""}</span><span className="mono">{fmtN(scans.length)}</span></div>
+          <div className="row"><span className="grow small">Scan runs {"(recent)"}</span><span className="mono">{fmtN(scans.length)}</span></div>
           <div className="row"><span className="grow small">Recorded commands</span><span className="mono">{runs.loading ? "…" : fmtN(arts)}</span></div>
-          {remote && <div className="row"><span className="grow small">Runs with commands</span><span className="mono">{fmtN(runs.rows.length)}</span></div>}
+          <div className="row"><span className="grow small">Runs with commands</span><span className="mono">{fmtN(runs.rows.length)}</span></div>
           <div className="row"><span className="grow small">Artifact retention</span><span className="mono">{String(s.artifact_retention_days ?? "—")} d</span></div>
           <div className="row wrap" style={{ marginTop: 6, gap: 8 }}>
             <button className="btn sm" disabled={!arts || busy !== null} onClick={() => setAsk("artifacts")}><Icon name="trash" size={13} />{busy === "artifacts" ? "Deleting…" : "Delete all recorded commands"}</button>
-            <button className="btn sm danger" disabled={busy !== null} onClick={() => setAsk("wipe")}><Icon name="trash" size={13} />{busy === "wipe" ? "Deleting…" : remote ? "Delete all scan data" : "Delete scan history"}</button>
+            <button className="btn sm danger" disabled={busy !== null} onClick={() => setAsk("wipe")}><Icon name="trash" size={13} />{busy === "wipe" ? "Deleting…" : "Delete all scan data"}</button>
           </div>
-          {remote && running && <div className="small muted">A scan is running; the server refuses to delete scan data until it ends.</div>}
+          {running && <div className="small muted">A scan is running; the server refuses to delete scan data until it ends.</div>}
         </div></div>
-        {!remote && <div className="card"><div className="card-head"><h3>Demo data</h3></div><div className="card-body col" style={{ gap: 8 }}>
-          <div className="small muted">Restore the original sample seeds, scans, findings and settings. Your edits in this browser are discarded.</div>
-          <div><button className="btn sm" onClick={() => setAsk("reset")}><Icon name="reset" size={13} />Restore sample data</button></div>
-        </div></div>}
       </div>
-      <ConfirmDialog open={ask === "artifacts" || ask === "reset" || (!!ask && typeof ask === "object")} danger={ask !== "reset"} onClose={close}
-        title={ask === "artifacts" ? "Delete every recorded command?" : ask === "reset" ? "Restore sample data?" : typeof ask === "object" && ask ? `Delete the commands of run #${ask.run.scan_id}?` : ""}
-        confirmLabel={ask === "reset" ? "Restore" : "Delete"}
-        body={ask === "artifacts" ? <>Removes the command line, exit code and output of {fmtN(arts)} recorded command(s){remote ? ` across ${fmtN(runs.rows.length)} run(s)` : ""}. Hosts, ports and findings stay. This cannot be undone.</> : ask === "reset" ? "Every External ASM list returns to its original sample content." : typeof ask === "object" && ask ? <>Removes {fmtN(ask.run.n)} recorded command(s) of this run. Its findings stay.</> : null}
-        onConfirm={() => { if (ask === "artifacts") void deleteAllArtifacts(); else if (ask === "reset") { EASM_SLICES.forEach((sl) => sl.reset()); toast("Sample data restored", "refresh"); } else if (ask && typeof ask === "object") void deleteRun(ask.run); }} />
-      <Modal open={ask === "wipe"} onClose={close} size="small" title={remote ? "Delete all scan data?" : "Delete finished scan history?"}
-        footer={<><div className="spacer" /><button className="btn" onClick={close}>Cancel</button><button className="btn danger" disabled={remote && typed !== "DELETE"} onClick={() => { close(); void wipe(); }}>Delete</button></>}>
-        {remote ? <div className="col" style={{ gap: 10 }}>
+      <ConfirmDialog open={ask === "artifacts" || (!!ask && typeof ask === "object")} danger onClose={close}
+        title={ask === "artifacts" ? "Delete every recorded command?" : typeof ask === "object" && ask ? `Delete the commands of run #${ask.run.scan_id}?` : ""}
+        confirmLabel="Delete"
+        body={ask === "artifacts" ? <>Removes the command line, exit code and output of {fmtN(arts)} recorded command(s){` across ${fmtN(runs.rows.length)} run(s)`}. Hosts, ports and findings stay. This cannot be undone.</> : typeof ask === "object" && ask ? <>Removes {fmtN(ask.run.n)} recorded command(s) of this run. Its findings stay.</> : null}
+        onConfirm={() => { if (ask === "artifacts") void deleteAllArtifacts(); else if (ask && typeof ask === "object") void deleteRun(ask.run); }} />
+      <Modal open={ask === "wipe"} onClose={close} size="small" title={"Delete all scan data?"}
+        footer={<><div className="spacer" /><button className="btn" onClick={close}>Cancel</button><button className="btn danger" disabled={typed !== "DELETE"} onClick={() => { close(); void wipe(); }}>Delete</button></>}>
+        <div className="col" style={{ gap: 10 }}>
           <div className="callout warn small"><Icon name="alert" size={14} /> This removes every result scans produced on the server: hosts, ports, web services, findings, changes, alerts, sub-domains, takeovers, screenshots, recorded commands and engine failures. Settings and connectors stay. It cannot be undone.</div>
           <label className="row small" style={{ gap: 8 }}><input type="checkbox" className="checkbox" checked={keepSeeds} onChange={(e) => setKeepSeeds(e.target.checked)} />Keep the seed list</label>
           <Field label="Type DELETE to confirm"><input className="input mono" value={typed} onChange={(e) => setTyped(e.target.value)} autoFocus /></Field>
-        </div> : <div className="small">Removes finished scan runs, their logs and engine failures from this demo. The inventory stays. Running scans are kept.</div>}
+        </div>
       </Modal>
     </div>
   );
@@ -430,7 +394,7 @@ function TagsTab() {
     const t = nw.trim();
     if (!t) return;
     if (lib.includes(t)) return toast("That tag already exists", "alert");
-    if (isRemote()) { const r = await easmFetch("/tags", { method: "POST", body: { name: t } }); if (!r.ok) return toast(r.error ?? "Failed", "alert"); }
+    const r = await easmFetch("/tags", { method: "POST", body: { name: t } }); if (!r.ok) return toast(r.error ?? "Failed", "alert");
     tagLibrarySlice.set((l) => [...l, t]); setNw(""); toast(`Tag “${t}” added`, "check");
   };
   return (
@@ -443,37 +407,12 @@ function TagsTab() {
       </div></div>
       <div className="card"><div className="card-head"><h3>About tags</h3></div><div className="card-body small" style={{ color: "var(--ink-2)" }}>Tags label hosts for queries, workflows and reports (e.g. <span className="tag">shadow-it</span>, <span className="tag">decommission</span>). Set them on a host from its detail panel or in bulk on the Hosts page.</div></div>
       <ConfirmDialog open={!!del} danger title={`Delete tag “${del}”?`} confirmLabel="Delete tag" onClose={() => setDel(null)} body={`It is removed from the library and from ${hosts.filter((h) => del && h.tags.includes(del)).length} host(s).`}
-        onConfirm={async () => { if (!del) return; if (isRemote()) { const r = await easmFetch(`/tags/${encodeURIComponent(del)}`, { method: "DELETE" }); if (!r.ok) return toast(r.error ?? "Failed", "alert"); }
+        onConfirm={async () => { if (!del) return; const r = await easmFetch(`/tags/${encodeURIComponent(del)}`, { method: "DELETE" }); if (!r.ok) return toast(r.error ?? "Failed", "alert");
           tagLibrarySlice.set((l) => l.filter((x) => x !== del)); hostsSlice.set((l) => l.map((h) => (h.tags.includes(del) ? { ...h, tags: h.tags.filter((x) => x !== del) } : h))); toast("Tag deleted", "trash"); }} />
     </div>
   );
 }
 
-/* ---------------------------------------------------------------- audit */
-function AuditTab() {
-  const audit = auditSlice.use();
-  const [q, setQ] = useState("");
-  const [res, setRes] = useState("");
-  const rows = audit.filter((a) => (!q || `${a.actor} ${a.action} ${a.target}`.toLowerCase().includes(q.toLowerCase())) && (!res || (res === "ok" ? a.ok : !a.ok)));
-  const cols: Column<AuditEntry>[] = [
-    { key: "at", header: "When", sort: (a) => a.at, render: (a) => <span className="small" title={dateTime(a.at)}>{agoShort(a.at)}</span>, width: 110 },
-    { key: "actor", header: "Actor", sort: (a) => a.actor, render: (a) => <span className="ea-cell" title={a.actor}>{a.actor.includes("@") ? personName(a.actor) : a.actor}</span> },
-    { key: "action", header: "Action", sort: (a) => a.action, render: (a) => <span className="ea-cell">{a.action}</span> },
-    { key: "target", header: "Target", render: (a) => <span className="ea-cell" title={a.target}>{a.target}</span>, width: 360 },
-    { key: "ok", header: "Result", sort: (a) => Number(a.ok), render: (a) => <span className={`ea-pill ${a.ok ? "live" : "bad"}`}>{a.ok ? "ok" : "failed"}</span> },
-  ];
-  return (
-    <>
-      <div className="ea-filters">
-        <SearchInput value={q} onChange={setQ} placeholder="Actor, action, target" />
-        <ESelect value={res} onChange={setRes} placeholder="Any result" options={[{ value: "ok", label: "Succeeded" }, { value: "fail", label: "Failed" }]} />
-        <span className="spacer" />
-        <CopyMenu what="audit entries" rows={() => rows.map((a) => ({ at: a.at, actor: a.actor, action: a.action, target: a.target, ok: a.ok }))} />
-      </div>
-      <DataTable rows={rows} columns={cols} rowKey={(a) => a.id} initialSort={{ key: "at", dir: "desc" }} empty={<div className="ea-empty-sm">No audit entries match.</div>} />
-    </>
-  );
-}
 
 export function SettingsPage() {
   const [sp, setSp] = useSearchParams();
@@ -487,14 +426,14 @@ export function SettingsPage() {
       {tab === "connectors" && <ConnectorsTab />}
       {tab === "data" && <DataTab />}
       {tab === "tags" && <TagsTab />}
-      {tab === "audit" && (isRemote() ? <ServerAudit /> : <AuditTab />)}
+      {tab === "audit" && (<ServerAudit />)}
       {def.group && tab !== "data" && (
         <div className="ea-grid-2-1">
           <GroupSettings key={tab} groups={[def.group]} />
           <div className="card"><div className="card-head"><h3>Notes</h3></div><div className="card-body small col" style={{ gap: 8, color: "var(--ink-2)" }}>
             {tab === "pipeline" && <><div>The pipeline runs passive → discovery → verification → web/TLS → vulnerabilities → screenshots. A phase whose engines are all off is recorded as skipped, never simulated.</div><div>Per-scan tool choice lives in Scan policies.</div></>}
             {tab === "engines" && <div>Turning an engine off removes it from every policy at run time. Deep scans (Nessus / OpenVAS) only run when their schedule or policy says so.</div>}
-            {tab === "osint" && <div>Passive sources never send packets to your addresses. API keys are stored by the console backend; in demo mode only a “set” marker is kept in this browser.</div>}
+            {tab === "osint" && <div>Passive sources never send packets to your addresses. API keys are stored by the console backend.</div>}
             {tab === "limits" && <div>Exclusions apply to every seed and every scanner, including remote scanners. Lower rates if upstream firewalls rate-limit SYN sweeps.</div>}
             {tab === "integrations" && <div>Schedules for SIEM pushes, automatic tickets, exports and the summary report. Connection details for Jira, ServiceNow and Splunk are on the Integrations page.</div>}
           </div></div>

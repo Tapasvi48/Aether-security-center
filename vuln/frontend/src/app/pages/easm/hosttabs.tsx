@@ -7,9 +7,7 @@
 import { useState, type ReactNode } from "react";
 import { useToast } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { assetsSlice } from "../../data/core";
-import { linkAssets, daysLeft, type EaHost } from "../../data/easm";
-import { isRemote } from "../../live/easm";
+import { daysLeft, type EaHost } from "../../data/easm";
 import { openEntity, Brand, vendorOf, TelcoTag, GradeBadge, Shot, RiskMeter, SEV_COLOR, dateShort, dateTime, agoShort, cap } from "./common";
 import { ConsoleContextCard, SnapshotModal } from "./drawers";
 import { useEa } from "./store";
@@ -24,8 +22,7 @@ export interface SrvHostDetail {
   intel?: Record<string, any>; whois?: any; tags?: string[]; seed?: { label?: string; value?: string; owner?: string; lob?: string } | null; nessus_status?: any;
 }
 export function useHostDetail(h?: EaHost) {
-  const remote = isRemote();
-  return useEaGet<SrvHostDetail>(remote && h && h.surface === "external" ? `/host/${encodeURIComponent(h.ip)}` : null, 30_000);
+  return useEaGet<SrvHostDetail>(h && h.surface === "external" ? `/host/${encodeURIComponent(h.ip)}` : null, 30_000);
 }
 
 function KV({ rows }: { rows: [ReactNode, ReactNode][] }) {
@@ -38,21 +35,18 @@ const errText = (e?: string) => (e ?? "").replace(/^HTTP \d+ from [^:]+: /, "");
 
 /** Console context: the console asset with this IP, its LOB, owner, EDR status and open console findings. */
 export function HostConsole({ h }: { h: EaHost }) {
-  const ea = useEa();
-  const assets = assetsSlice.use();
   const d = useHostDetail(h);
-  if (!isRemote()) return <ConsoleContextCard demoLink={linkAssets(h, ea.lobOf(h), assets)} />;
   if (d.error && !d.data) return <div className="ea-empty-sm">Could not read the console context: {errText(d.error)}</div>;
   return <ConsoleContextCard asset={d.data ? d.data.asset ?? null : undefined} loading={d.loading} />;
 }
 
-/** Every port the scanners recorded, with its state (remote), or the open ports (demo). */
+/** Every port the scanners recorded, with its state. */
 export function HostServices({ h }: { h: EaHost }) {
   const ea = useEa();
   const d = useHostDetail(h);
   const [all, setAll] = useState(false);
   const local = ea.ports.filter((p) => p.hostId === h.id);
-  if (isRemote() && d.data?.ports) {
+  if (d.data?.ports) {
     const rows = d.data.ports.filter((p) => all || (p.state ?? "open") === "open");
     const pc = d.data.port_counts ?? {};
     return (
@@ -81,7 +75,7 @@ export function HostServices({ h }: { h: EaHost }) {
       </>
     );
   }
-  if (isRemote() && d.loading) return <div className="ea-empty-sm">Loading services…</div>;
+  if (d.loading) return <div className="ea-empty-sm">Loading services…</div>;
   if (!local.length) return <div className="ea-empty-sm">No open services recorded.</div>;
   return (
     <div className="ea-list">{local.map((p) => (
@@ -101,18 +95,15 @@ interface SrvShotRow { ip: string; port: number; path: string; url: string; titl
 /** Web services on the host, each with its screenshot, headers and the pages the crawler saved. */
 export function HostWeb({ h }: { h: EaHost }) {
   const ea = useEa();
-  const remote = isRemote();
   const web = ea.web.filter((w) => w.hostId === h.id);
-  const shots = useEaGet<{ rows: SrvShotRow[] }>(remote ? `/page-shots?ip=${encodeURIComponent(h.ip)}` : null);
+  const shots = useEaGet<{ rows: SrvShotRow[] }>(`/page-shots?ip=${encodeURIComponent(h.ip)}`);
   const [snap, setSnap] = useState<(typeof web)[number] | null>(null);
   const [view, setView] = useState<{ items: ShotItem[]; i: number } | null>(null);
   if (!web.length) return <div className="ea-empty-sm">No web service answered on this host.</div>;
   return (
     <>
       {web.map((w) => {
-        const items: ShotItem[] = remote
-          ? (shots.data?.rows ?? []).filter((r) => r.port === w.port).map((r) => ({ url: r.url, title: r.title, ip: r.ip, port: r.port, status: r.status, file: r.file, htmlUrl: r.html_url, snapshot: r.path === "/" && !r.html_url, size: r.size, server: w.server, kind: r.path === "/" ? "Home page" : "Page", lastSeen: r.last_seen ?? undefined }))
-          : [{ url: w.url, title: w.title, ip: w.ip, port: w.port, status: w.status, file: w.shotFile, server: w.server, kind: "Home page", lastSeen: w.lastSeen }, ...w.pages.map((p) => ({ url: p.url, title: p.title, ip: w.ip, port: w.port, status: p.status, server: w.server, kind: "Page" }))];
+        const items: ShotItem[] = (shots.data?.rows ?? []).filter((r) => r.port === w.port).map((r) => ({ url: r.url, title: r.title, ip: r.ip, port: r.port, status: r.status, file: r.file, htmlUrl: r.html_url, snapshot: r.path === "/" && !r.html_url, size: r.size, server: w.server, kind: r.path === "/" ? "Home page" : "Page", lastSeen: r.last_seen ?? undefined }));
         return (
           <Sec key={w.id} title={<span className="mono">{w.url}</span>} actions={<>
             <button className="btn sm ghost" onClick={() => openEntity("webapp", w.id)}>Open web app</button>
@@ -125,7 +116,7 @@ export function HostWeb({ h }: { h: EaHost }) {
               <KV rows={[["Status", w.status], ["Title", w.title || "—"], ["Server", <Brand key="s" name={vendorOf(w.server)}>{w.server || "—"}</Brand>], ["TLS grade", <GradeBadge key="g" g={w.tlsGrade} />], ["CDN / WAF", [w.cdn, w.waf].filter(Boolean).join(" · ") || "—"], ["Technologies", w.tech.join(", ") || "—"], ["Missing headers", w.missingHeaders.join(", ") || "None"]]} />
             </div>
             <div className="small strong" style={{ margin: "10px 0 4px" }}>Crawled pages ({items.length})</div>
-            {remote && shots.loading && !shots.data ? <div className="ea-empty-sm">Loading crawled pages…</div>
+            {shots.loading && !shots.data ? <div className="ea-empty-sm">Loading crawled pages…</div>
               : !items.length ? <div className="ea-empty-sm">{shots.error ? errText(shots.error) : "No pages crawled on this service yet."}</div>
               : <div className="ea-list">{items.slice(0, 40).map((p, i) => (
                 <button key={p.url + i} className="ea-li" onClick={() => setView({ items, i })}>
@@ -164,10 +155,10 @@ export function HostCerts({ h }: { h: EaHost }) {
 export function HostChanges({ h }: { h: EaHost }) {
   const ea = useEa();
   const d = useHostDetail(h);
-  const list = isRemote() && d.data?.changes
+  const list = d.data?.changes
     ? d.data.changes.map((c) => ({ id: String(c.id), at: c.at, kind: c.kind, severity: (c.severity in SEV_COLOR ? c.severity : "info") as keyof typeof SEV_COLOR, detail: c.detail, ack: !!c.acknowledged, port: c.port ?? undefined }))
     : ea.changes.filter((c) => c.hostId === h.id).slice(0, 80).map((c) => ({ id: c.id, at: c.at, kind: c.kind, severity: c.severity, detail: c.detail + (c.before ? ` (${c.before} → ${c.after})` : ""), ack: c.acknowledged, port: c.port }));
-  if (isRemote() && d.loading && !d.data) return <div className="ea-empty-sm">Loading changes…</div>;
+  if (d.loading && !d.data) return <div className="ea-empty-sm">Loading changes…</div>;
   if (!list.length) return <div className="ea-empty-sm">No changes recorded since the baseline.</div>;
   return (
     <div className="ea-timeline">
@@ -191,8 +182,7 @@ export function HostHistory({ h }: { h: EaHost }) {
     <>
       <KV rows={[["First seen", <span key="f" title={dateTime(h.firstSeen)}>{dateShort(h.firstSeen)}</span>], ["Last seen", <Ago key="l" at={h.lastSeen} />], ["Seed", d.data?.seed?.label ?? undefined]]} />
       <Sec title="Scans that covered this host">
-        {!isRemote() ? <div className="ea-empty-sm">Scan history is available with the console backend.</div>
-          : d.loading && !d.data ? <div className="ea-empty-sm">Loading scan history…</div>
+        {d.loading && !d.data ? <div className="ea-empty-sm">Loading scan history…</div>
           : !scans.length ? <div className="ea-empty-sm">{d.error ? errText(d.error) : "No scan has covered this host yet."}</div>
           : <div className="ea-list">{scans.map((s) => (
             <div key={s.id} className="ea-li">
@@ -213,12 +203,11 @@ interface SrvIntel { query?: string; ip?: string; resolved?: string; fetched_at?
   routing?: { prefix?: string; announced?: boolean; asns?: { asn: string | number; holder?: string }[]; origin?: string | number; holder?: string; rir_block?: string };
   passive?: { ports?: number[]; vulns?: string[]; hostnames?: string[]; cpes?: string[]; tags?: string[] } }
 /** Reputation (stored VirusTotal record, refresh on demand) and passive registry / routing / InternetDB data. */
-export function HostIntel({ h, fallback }: { h: EaHost; fallback: ReactNode }) {
+export function HostIntel({ h }: { h: EaHost; fallback: ReactNode }) {
   const toast = useToast();
   const d = useHostDetail(h);
-  const p = useEaGet<SrvIntel>(isRemote() ? `/intel/${encodeURIComponent(h.ip)}` : null, 600_000);
+  const p = useEaGet<SrvIntel>(`/intel/${encodeURIComponent(h.ip)}`, 600_000);
   const [busy, setBusy] = useState(false);
-  if (!isRemote()) return <>{fallback}</>;
   const vt = d.data?.intel?.virustotal as (SrvVt & { fetched_at?: string }) | undefined;
   const refresh = async () => { setBusy(true); try { const r = await refreshIntel(h.id, h.ip); toast(r.message, r.ok ? "check" : "alert"); if (r.ok) { invalidate(`/host/${encodeURIComponent(h.ip)}`, "/hosts"); d.reload(); } } finally { setBusy(false); } };
   const w = p.data?.whois, rt = p.data?.routing, pv = p.data?.passive;
@@ -243,9 +232,8 @@ export function HostIntel({ h, fallback }: { h: EaHost; fallback: ReactNode }) {
 
 /** Domain registration and DNS records from the server (whois + recorded DNS). */
 export function DomainServer({ domain }: { domain: string }) {
-  const w = useEaGet<{ domain: string; error?: string; whois?: { registrar?: string; registered?: string; expiry?: string; changed?: string; status?: string | string[]; nameservers?: string[] | string; dnssec?: string | boolean } }>(isRemote() ? `/whois?domain=${encodeURIComponent(domain)}` : null, 600_000);
-  const dns = useEaGet<{ rows: { host: string; type: string; value: string; first_seen?: string; last_seen?: string }[]; total: number }>(isRemote() ? `/dns?q=${encodeURIComponent(domain)}&size=200` : null);
-  if (!isRemote()) return null;
+  const w = useEaGet<{ domain: string; error?: string; whois?: { registrar?: string; registered?: string; expiry?: string; changed?: string; status?: string | string[]; nameservers?: string[] | string; dnssec?: string | boolean } }>(`/whois?domain=${encodeURIComponent(domain)}`, 600_000);
+  const dns = useEaGet<{ rows: { host: string; type: string; value: string; first_seen?: string; last_seen?: string }[]; total: number }>(`/dns?q=${encodeURIComponent(domain)}&size=200`);
   const r = w.data?.whois;
   const arr = (v?: string | string[]) => (Array.isArray(v) ? v.join(", ") : v);
   const exp = r?.expiry ? daysLeft(r.expiry) : NaN;

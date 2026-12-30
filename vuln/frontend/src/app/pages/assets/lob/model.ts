@@ -8,13 +8,12 @@
  */
 import { useMemo } from "react";
 import {
-  assetsSlice, lobsSlice, PEOPLE, riskPct, sessionSlice, ticketsSlice, usersSlice, useScoredVulns,
+  assetsSlice, lobsSlice, riskPct, sessionSlice, ticketsSlice, usersSlice, useScoredVulns,
   type Lob, type ScoredVuln, type Severity, type Ticket,
 } from "../../../data/core";
 import { slaOverridesSlice, slaSlice, type SlaOverride, type SlaPolicy } from "../../../data/governance";
 import { filterExposures, getExposures, trend } from "../../../data/history";
 import { NOW } from "../../../data/rng";
-import { isLiveMode } from "../../../data/store";
 import { liveDataSlice } from "../../../live/sync";
 
 export const SEVS: Severity[] = ["Critical", "High", "Medium", "Low"];
@@ -22,7 +21,7 @@ export const DAY = 86_400_000;
 
 /* ------------------------------------------------------------------ SLA */
 export interface SlaDays { critical: number; high: number; medium: number; low: number }
-/** The SLA a LOB runs on: its own override (demo, Settings › SLA), else the global policy. */
+/** The SLA a LOB runs on: its own override, else the global policy. */
 export interface LobSla extends SlaDays { source: "override" | "global" | "backend"; note?: string }
 
 export function slaDays(sev: Severity, sla: SlaDays) {
@@ -102,20 +101,19 @@ export function useLobStats(): LobStats[] {
   const tickets = ticketsSlice.use();
   const live = liveDataSlice.use();
   return useMemo(() => {
-    const isLive = isLiveMode();
     const exposures = getExposures();
-    const liveHosts = isLive && live.hostCounts ? new Map(live.hostCounts.by_lob.map((b) => [b.lob ?? "Unassigned", b.count])) : null;
+    const liveHosts = live.hostCounts ? new Map(live.hostCounts.by_lob.map((b) => [b.lob ?? "Unassigned", b.count])) : null;
     // Live: EDR figures for the whole LOB come from the backend, never from the part of the estate held in the browser.
-    const liveEdr = isLive && live.hostCounts ? new Map(live.hostCounts.by_lob.filter((b) => b.edr != null).map((b) => [b.lob ?? "Unassigned", b])) : null;
+    const liveEdr = live.hostCounts ? new Map(live.hostCounts.by_lob.filter((b) => b.edr != null).map((b) => [b.lob ?? "Unassigned", b])) : null;
     const from = new Date(NOW); from.setMonth(from.getMonth() - 11);
     return lobs.map((lob) => {
       const mine = assets.filter((a) => a.lob === lob.name);
       const ids = new Set(mine.map((a) => a.id));
       // In live mode a vulnerability belongs to its group's LOB even when its hosts are not in the loaded asset list
       // (a scan-only LOB, or hosts past the first page).
-      const vulns = scored.filter((v) => (isLive && v.lob === lob.name) || v.assetIds.some((id) => ids.has(id)) || (v.lob === lob.name && v.assetIds.length === 0));
+      const vulns = scored.filter((v) => (v.lob === lob.name) || v.assetIds.some((id) => ids.has(id)) || (v.lob === lob.name && v.assetIds.length === 0));
       const open = vulns.filter((v) => v.status !== "resolved");
-      const policy = lobSla(lob.name, sla, overrides, isLive);
+      const policy = lobSla(lob.name, sla, overrides, true);
       const bySev: Record<Severity, number> = { Critical: 0, High: 0, Medium: 0, Low: 0 };
       const due = new Map<string, Date | null>();
       let within = 0, soon = 0;
@@ -199,7 +197,6 @@ export function severityMatrix(stats: LobStats[], by: "lob" | "nodeType", lobFil
 export function useOwnerOptions(current?: string): { value: string; label: string }[] {
   const users = usersSlice.use();
   const me = sessionSlice.use();
-  if (!isLiveMode()) return PEOPLE.map(([n, e]) => ({ value: e, label: n }));
   const m = new Map<string, string>();
   for (const u of users) if (u.active !== false && u.role !== "oem" && u.role !== "msp") m.set(u.email, u.name);
   if (me.userEmail) m.set(me.userEmail, me.userName || me.userEmail);

@@ -2,7 +2,7 @@
 end-to-end demo path: seed -> score -> prioritized list -> exception -> ticket -> dashboard.
 
 Unit tests first (scoring model, bucket placement, inventory disambiguation, offline intel),
-then API tests on small hand-built data, then the e2e over scripts/seed_demo.py.
+then API tests on small hand-built data, then the e2e over tests/sample_estate/seed.py.
 """
 
 import importlib.util
@@ -265,10 +265,10 @@ def test_lob_scoped_user_sees_only_their_lobs(client, db, monkeypatch):
     assert client.get("/api/vulnerabilities", headers=admin).json()["total"] == 2
 
 
-# --- end to end over the demo seed ----------------------------------------------------------
+# --- end to end over the sample estate (test fixture) ----------------------------------------------------------
 
 def _load_seed():
-    path = Path(__file__).resolve().parent.parent / "scripts" / "seed_demo.py"
+    path = Path(__file__).resolve().parent / "sample_estate" / "seed.py"
     spec = importlib.util.spec_from_file_location("seed_demo_under_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -293,7 +293,7 @@ def seeded(db, tmp_path, monkeypatch):
 
 
 @pytest.mark.usefixtures("auto_prioritize")  # scores as it goes: automatic mode
-def test_demo_seed_to_dashboard_end_to_end(client, db, seeded):
+def test_sample_estate_to_dashboard_end_to_end(client, db, seeded):
     from app.models.host_asset import HostAsset
     from app.models.vulnerability_group import VulnerabilityGroup
 

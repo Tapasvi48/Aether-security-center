@@ -4,8 +4,7 @@
  * when a vendor advisory published in the window names it (matched by CVE on existing
  * vulnerabilities, else by vendor product against what the estate runs; never by IP).
  *
- * Live mode reads GET /api/intel/new; demo mode builds the same items from the seeded
- * vulnerabilities and advisories.
+ * Reads GET /api/intel/new.
  */
 import type { Asset, RemediationCase, Vulnerability } from "./core";
 import type { Advisory } from "./advisories";

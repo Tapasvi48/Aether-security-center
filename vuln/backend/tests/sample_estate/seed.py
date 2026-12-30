@@ -1,11 +1,11 @@
-"""Demo data for TelecomSec: an operator estate with findings, scores, tickets and exceptions.
-
-Run against a migrated database (safe to run again - every step checks what is already there):
+"""Test fixture: a sample operator estate with findings, scores, tickets and exceptions, for the end-to-end
+test (tests/test_console_backend.py) and the frontend's live adapter check. The console never loads it; run it only
+against a throw-away database:
 
     cd backend
-    export DATABASE_URL=postgresql+psycopg://vuln:vuln@127.0.0.1:5432/vuln_platform
+    export DATABASE_URL=postgresql+psycopg://vuln:vuln@127.0.0.1:5432/vuln_scratch
     /home/user/venv/bin/python -m alembic upgrade head
-    DEMO_ADMIN_PASSWORD='...' /home/user/venv/bin/python scripts/seed_demo.py
+    DEMO_ADMIN_PASSWORD='...' /home/user/venv/bin/python tests/sample_estate/seed.py
 
 What it creates
   * the first admin, admin@telecomsec.local - password from DEMO_ADMIN_PASSWORD, or a random
@@ -14,15 +14,15 @@ What it creates
     for Ericsson; they get DEMO_USER_PASSWORD, or the admin password.
   * LOBs Core Network, Radio Access, Enterprise IT, Cloud Platform, Billing & BSS (the four
     placeholder LOBs a fresh migration creates are deactivated while they hold no data).
-  * 144 assets from scripts/fixtures/inventory_*.csv, imported through the real inventory
+  * 144 assets from tests/sample_estate/fixtures/inventory_*.csv, imported through the real inventory
     path (upload -> column mapping -> match): node types, OEMs, owners, internet exposure,
     EDR agent, host type / hypervisor. IPs are reused across LOBs, and a VM shares its KVM
     host's IP - each stays its own asset.
-  * Two scans per LOB built from scripts/fixtures/vuln_catalog.csv - a baseline ~95 days ago
+  * Two scans per LOB built from tests/sample_estate/fixtures/vuln_catalog.csv - a baseline ~95 days ago
     and a current one 3 days ago - ingested through the real scan pipeline (.nessus; the
     current Billing & BSS scan is a Tenable CSV export). Fixed findings auto-close, ageing and
     SLA breaches are real.
-  * Offline threat intel for the catalog's CVEs (scripts/fixtures/demo_intel.csv): EPSS,
+  * Offline threat intel for the catalog's CVEs (tests/sample_estate/fixtures/sample_intel.csv): EPSS,
     CISA KEV, exploit sources and a few CrowdStrike ExPRT ratings, so scoring needs no
     network. Run the API with PUBLIC_INTEL_OFFLINE=1 to keep it that way.
   * An SOP rule, compensating controls, exceptions (one per-vulnerability, one CVE-wide),
@@ -45,7 +45,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-BACKEND = Path(__file__).resolve().parent.parent
+BACKEND = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BACKEND))
 
 from sqlalchemy import func  # noqa: E402
@@ -257,7 +257,7 @@ def ensure_template_fields(db) -> None:
 def ensure_intel(db) -> None:
     """Fresh-dated cache rows, so scoring reads them instead of calling the feeds."""
     now = datetime.now(timezone.utc)
-    rows = read_csv("demo_intel.csv")
+    rows = read_csv("sample_intel.csv")
     for r in rows:
         cve = r["cve"]
         epss = db.get(EpssCache, cve) or EpssCache(cve_id=cve)
@@ -401,7 +401,7 @@ def ensure_context(db) -> None:
         if not db.query(CompensatingControl.id).filter(CompensatingControl.name == name).first():
             db.add(CompensatingControl(name=name, reduction_pct=pct, scope=scope, is_active=True,
                                        review_by=date.today() + timedelta(days=180),
-                                       description="Seeded by scripts/seed_demo.py"))
+                                       description="Seeded by tests/sample_estate/seed.py"))
     db.commit()
 
     now = datetime.now(timezone.utc)

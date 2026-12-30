@@ -1,10 +1,9 @@
 /** Lines of business: portfolio overview (cards or table), cross-LOB comparison, and create / edit / delete. */
-import { isLive, liveDeleteLob, liveSaveLob } from "../../live/writes";
+import { liveDeleteLob, liveSaveLob } from "../../live/writes";
 import { liveStatusSlice, loadAll } from "../../live/sync";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { assetsSlice, lobsSlice, sessionSlice, logActivity, people as peopleList, personName, riskPct, ticketsSlice, vulnsSlice, type Lob } from "../../data/core";
-import { uid } from "../../data/store";
+import { assetsSlice, lobsSlice, sessionSlice, personName, riskPct, type Lob } from "../../data/core";
 import { Icon } from "../../ui/icons";
 import { ConfirmDialog, DataTable, EmptyState, Field, Kpi, Menu, Modal, PageHeader, Progress, SearchInput, Seg, Select, useLocalState, useToast, type Column } from "../../ui/kit";
 import { VulnDrawer } from "../../components/VulnDrawer";
@@ -35,10 +34,9 @@ export function LobsPage() {
   const [sortBy, setSortBy] = useLocalState<SortKey>("lobs.sort.v2", "risk");
   const open = (id: string, tab?: string) => nav(`/lobs/${id}${tab ? `?tab=${tab}` : ""}`);
 
-  const live = isLive();
   const lobState = status.lobs?.state;
-  const loading = live && !stats.length && (!lobState || lobState === "loading" || lobState === "idle");
-  const failed = live && !stats.length && lobState === "error";
+  const loading = !stats.length && (!lobState || lobState === "loading" || lobState === "idle");
+  const failed = !stats.length && lobState === "error";
 
   const totals = useMemo(() => {
     const names = new Set(stats.map((s) => s.lob.name));
@@ -161,15 +159,11 @@ export function LobsPage() {
       <SendEmailModal open={d?.kind === "email"} onClose={() => setDialog(null)} context={d?.kind === "email" ? { kind: "lob", id: d.lob.id } : undefined} defaultTo={d?.kind === "email" && d.lob.owner ? [d.lob.owner] : undefined} />
       {d?.kind === "ticket" && <LobTicketModal s={d.s} onClose={() => setDialog(null)} />}
       <ConfirmDialog open={d?.kind === "delete"} onClose={() => setDialog(null)} danger title={`Delete ${d?.kind === "delete" ? d.s.lob.name : ""}?`} confirmLabel="Delete line of business"
-        body={d?.kind !== "delete" ? "" : live ? <>The line of business is deactivated on the backend and no longer listed. Its {d.s.assets} assets, vulnerabilities, tickets and scan history are kept.</> : <>The {d.s.assets} assets in this line of business become <b>Unassigned</b>. Vulnerabilities, tickets and upload history are kept.</>}
+        body={d?.kind !== "delete" ? "" : <>The line of business is deactivated on the backend and no longer listed. Its {d.s.assets} assets, vulnerabilities, tickets and scan history are kept.</>}
         onConfirm={() => {
           if (d?.kind !== "delete") return;
           const { lob } = d.s;
-          if (live) { void liveDeleteLob(lob.id).then(() => toast(`${lob.name} deactivated`), (e) => toast(`${lob.name} not deleted: ${e instanceof Error ? e.message : String(e)}`, "alert")); return; }
-          lobsSlice.set((l) => l.filter((x) => x.id !== lob.id));
-          assetsSlice.set((l) => l.map((a) => (a.lob === lob.name ? { ...a, lob: "Unassigned" } : a)));
-          logActivity(`deleted line of business ${lob.name}`);
-          toast(`${lob.name} deleted`);
+          void liveDeleteLob(lob.id).then(() => toast(`${lob.name} deactivated`), (e) => toast(`${lob.name} not deleted: ${e instanceof Error ? e.message : String(e)}`, "alert")); return;
         }} />
     </div>
   );
@@ -268,9 +262,8 @@ export function LobModal({ initial, onClose, onCreated }: { initial?: Lob; onClo
   const toast = useToast();
   const [name, setName] = useState(initial?.name ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
-  const live = isLive();
   const me = sessionSlice.use();
-  const [owner, setOwner] = useState<string>(initial?.owner ?? (live ? me.userEmail : (peopleList()[0]?.[1] ?? "")));
+  const [owner, setOwner] = useState<string>(initial?.owner ?? (me.userEmail));
   const ownerOptions = useOwnerOptions(owner);
   const [color, setColor] = useState(initial?.color ?? PALETTE[lobs.length % PALETTE.length]);
   const [repo, setRepo] = useState(initial?.tenableRepository ?? "");
@@ -278,34 +271,13 @@ export function LobModal({ initial, onClose, onCreated }: { initial?: Lob; onClo
   const clash = lobs.some((l) => l.name.toLowerCase() === name.trim().toLowerCase() && l.id !== initial?.id);
   const save = () => {
     const n = name.trim();
-    if (isLive()) {
-      // The backend keeps name, description, owner and Tenable repository; the colour stays in this browser.
-      setBusy(true);
-      void liveSaveLob({ name: n, description: description.trim(), owner_email: owner || null, tenable_repository: repo.trim() || null }, initial?.id).then((l) => {
-        lobsSlice.set((list) => list.map((x) => (x.id === l.id ? { ...x, owner: l.owner_email ?? owner, color, tenableRepository: l.tenable_repository ?? (repo.trim() || undefined) } : x)));
-        toast(initial ? `${n} saved` : `${n} created. Upload a scan to populate it.`);
-        onClose(); if (!initial) onCreated?.(l.id);
-      }, (e) => toast(`${n} not saved: ${e instanceof Error ? e.message : String(e)}`, "alert")).finally(() => setBusy(false));
-      return;
-    }
-    if (initial) {
-      lobsSlice.set((l) => l.map((x) => (x.id === initial.id ? { ...x, name: n, description: description.trim(), owner, color, tenableRepository: repo.trim() || undefined } : x)));
-      if (n !== initial.name) {
-        assetsSlice.set((l) => l.map((a) => (a.lob === initial.name ? { ...a, lob: n } : a)));
-        vulnsSlice.set((l) => l.map((v) => (v.lob === initial.name ? { ...v, lob: n } : v)));
-        ticketsSlice.set((l) => l.map((t) => (t.lob === initial.name ? { ...t, lob: n } : t)));
-      }
-      logActivity(`updated line of business ${n}`);
-      toast(`${n} saved`);
-      onClose();
-    } else {
-      const id = "lob-" + (n.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || uid("x").slice(0, 8));
-      const finalId = lobs.some((l) => l.id === id) ? `${id}-${Date.now().toString(36).slice(-4)}` : id;
-      lobsSlice.set((l) => [...l, { id: finalId, name: n, description: description.trim(), owner, color, tenableRepository: repo.trim() || undefined, createdAt: new Date().toISOString() }]);
-      logActivity(`created line of business ${n}`, undefined, `/lobs/${finalId}`);
-      toast(`${n} created. Upload a scan or inventory to populate it.`);
-      onClose(); onCreated?.(finalId);
-    }
+    setBusy(true);
+    void liveSaveLob({ name: n, description: description.trim(), owner_email: owner || null, tenable_repository: repo.trim() || null }, initial?.id).then((l) => {
+      lobsSlice.set((list) => list.map((x) => (x.id === l.id ? { ...x, owner: l.owner_email ?? owner, color, tenableRepository: l.tenable_repository ?? (repo.trim() || undefined) } : x)));
+      toast(initial ? `${n} saved` : `${n} created. Upload a scan to populate it.`);
+      onClose(); if (!initial) onCreated?.(l.id);
+    }, (e) => toast(`${n} not saved: ${e instanceof Error ? e.message : String(e)}`, "alert")).finally(() => setBusy(false));
+    return;
   };
   return (
     <Modal open onClose={onClose} title={initial ? `Edit ${initial.name}` : "New line of business"}
@@ -318,7 +290,7 @@ export function LobModal({ initial, onClose, onCreated }: { initial?: Lob; onClo
         <Field label="Owner"><Select className="as-select" value={owner} onChange={setOwner} options={ownerOptions} ariaLabel="Owner" /></Field>
         <Field label="Tenable repository" hint="Optional: scans from this repository land here"><input className="input" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="e.g. core-repo" /></Field>
       </div>
-      <Field label="Accent colour" hint={live ? "Kept in this browser; used as a small marker only." : "Used as a small marker only."}>
+      <Field label="Accent colour" hint={"Kept in this browser; used as a small marker only."}>
         <div className="row wrap" style={{ gap: 6 }}>
           {[...new Set([...PALETTE, ...(initial?.color && !PALETTE.includes(initial.color) ? [initial.color] : [])])].map((c) => (
             <button key={c} type="button" className="as-swatch lob-swatch" aria-label={`Colour ${c}`} aria-pressed={c === color} style={{ ["--lob" as string]: c, outline: c === color ? "2px solid var(--ink)" : undefined }} onClick={() => setColor(c)} />

@@ -2,18 +2,13 @@ import { useMemo, useState } from "react";
 import { PageHeader, Field, useToast } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
 import { uid } from "../../data/store";
-import { findingsSlice, hostsSlice, logEa, hostIdFor, CATEGORIES, type EaFinding, type EaSev, type Category } from "../../data/easm";
+import { type EaSev } from "../../data/easm";
 import { easmFetch, reloadRemote } from "../../live/easm";
-import { useColl, useEaMode } from "./store";
+import { useColl } from "./store";
 import { EaFrame } from "./frame";
 import { ESelect, Sev, fmtN } from "./common";
 import { useSrv, OpsStats, Ago } from "./opsKit";
 
-/* ---------------------------------------------------------------- formats (server: IMPORT_FORMATS in backend/app/easm/server.py) */
-const DEMO_FORMATS = [
-  { key: "nessus-csv", label: "Nessus CSV" }, { key: "nessus-xml", label: "Nessus .nessus (XML)" }, { key: "openvas-csv", label: "OpenVAS / Greenbone CSV" },
-  { key: "qualys-csv", label: "Qualys CSV" }, { key: "generic-csv", label: "Other CSV (columns matched by name)" },
-];
 const HINT: Record<string, string> = {
   "nessus-csv": "Nessus CSV export (Host, Port, Name, Risk, CVE, CVSS, Plugin Output, Solution).",
   "nessus-xml": ".nessus XML export from Nessus or Tenable.",
@@ -75,16 +70,13 @@ export function parseImport(fmt: string, text: string): { rows: Parsed[]; info: 
     return { rows, info: all.length - rows.length };
   } catch (e) { return { rows: [], info: 0, error: e instanceof Error ? e.message : String(e) }; }
 }
-const CAT_FOR = (name: string): Category => /tls|ssl|cipher|crypt/i.test(name) ? "Weak cryptography" : /header|hsts|x-frame|csp/i.test(name) ? "Security headers" : /disclos|banner|version|leak/i.test(name) ? "Information disclosure" : /default|config|anonymous/i.test(name) ? "Misconfiguration" : CATEGORIES[0];
 
 /** The import panel: used by the Import page and by Scans → Import results. */
 export function ImportPanel() {
   const toast = useToast();
-  const mode = useEaMode();
-  const remote = mode === "remote";
   const targets = useColl("targets").rows;
-  const fm = useSrv<{ formats: { key: string; label: string }[] }>(remote ? "/import/formats" : null);
-  const formats = remote ? fm.data?.formats ?? [] : DEMO_FORMATS;
+  const fm = useSrv<{ formats: { key: string; label: string }[] }>("/import/formats");
+  const formats = fm.data?.formats ?? [];
   const [fmt, setFmt] = useState("nessus-csv");
   const [text, setText] = useState("");
   const [name, setName] = useState("");
@@ -106,29 +98,16 @@ export function ImportPanel() {
   const record = (r: Omit<ImportRun, "id" | "at">) => setRuns((l) => [{ ...r, id: uid("imp"), at: new Date().toISOString() }, ...l].slice(0, 20));
   const doImport = async () => {
     setBusy("file");
-    if (remote) {
-      const r = await easmFetch<{ ok?: boolean; hosts?: number; findings?: number; informational_skipped?: number; unreadable_rows?: number }>("/import/nessus", { method: "POST", body: { format: fmt, content: text, target_id: seed ? Number(seed) : undefined }, timeoutSec: 600 });
-      setBusy(null);
-      const label = formats.find((f) => f.key === fmt)?.label ?? fmt;
-      if (!r.ok) { record({ source: label, file: name || "pasted text", hosts: 0, findings: 0, ok: false, detail: r.error ?? "Import failed" }); return toast(r.error ?? "Import failed", "alert"); }
-      const d = r.data ?? {};
-      record({ source: label, file: name || "pasted text", hosts: d.hosts ?? 0, findings: d.findings ?? 0, skipped: d.informational_skipped, bad: d.unreadable_rows, ok: true, detail: "Imported" });
-      reloadRemote("findings", "hosts", "ports");
-      toast(`Imported ${fmtN(d.findings ?? 0)} finding(s) on ${fmtN(d.hosts ?? 0)} host(s)`, "check");
-      setText(""); setName("");
-      return;
-    }
-    const now = new Date().toISOString();
-    const hosts = hostsSlice.get();
-    const newHosts = [...new Set(parsed.rows.map((p) => p.ip))].filter((ip) => !hosts.some((h) => h.ip === ip && h.surface === "external"));
-    hostsSlice.set((l) => [...l, ...newHosts.map((ip) => ({ id: hostIdFor(ip), ip, targetId: seed, surface: "external" as const, hostname: "", os: "", up: true, firstSeen: now, lastSeen: now, risk: 40, asn: "", asnHolder: "", netname: "", country: "", org: "", watched: false, tags: ["imported"], attribution: "unverified" as const, intel: {}, role: "imported" }))]);
-    const engine = fmt.split("-")[0];
-    const added: EaFinding[] = parsed.rows.map((p) => ({ id: `f-imp-${uid()}`, hostId: hostIdFor(p.ip), ip: p.ip, port: p.port, vulnId: p.vulnId, name: p.name, severity: p.severity, cvss: p.cvss, epss: 0, kev: false, category: CAT_FOR(p.name), engines: [engine], verdict: "Active", status: "open", baselined: false, firstSeen: now, lastSeen: now, evidence: { matched: `${p.ip}${p.port ? ":" + p.port : ""}`, output: p.output }, remediation: p.solution || "See the scanner's solution text.", references: p.vulnId.startsWith("CVE-") ? [`https://nvd.nist.gov/vuln/detail/${p.vulnId}`] : [] }));
-    findingsSlice.set((l) => [...added, ...l]);
-    logEa("import", `${fmt}: ${added.length} findings`);
-    record({ source: DEMO_FORMATS.find((f) => f.key === fmt)?.label ?? fmt, file: name || "pasted text", hosts: hostsN, findings: added.length, skipped: parsed.info, ok: true, detail: "Imported (demo)" });
-    toast(`Imported ${added.length} finding(s)${newHosts.length ? ` and ${newHosts.length} new host(s)` : ""}`, "check");
-    setText(""); setName(""); setBusy(null);
+    const r = await easmFetch<{ ok?: boolean; hosts?: number; findings?: number; informational_skipped?: number; unreadable_rows?: number }>("/import/nessus", { method: "POST", body: { format: fmt, content: text, target_id: seed ? Number(seed) : undefined }, timeoutSec: 600 });
+    setBusy(null);
+    const label = formats.find((f) => f.key === fmt)?.label ?? fmt;
+    if (!r.ok) { record({ source: label, file: name || "pasted text", hosts: 0, findings: 0, ok: false, detail: r.error ?? "Import failed" }); return toast(r.error ?? "Import failed", "alert"); }
+    const d = r.data ?? {};
+    record({ source: label, file: name || "pasted text", hosts: d.hosts ?? 0, findings: d.findings ?? 0, skipped: d.informational_skipped, bad: d.unreadable_rows, ok: true, detail: "Imported" });
+    reloadRemote("findings", "hosts", "ports");
+    toast(`Imported ${fmtN(d.findings ?? 0)} finding(s) on ${fmtN(d.hosts ?? 0)} host(s)`, "check");
+    setText(""); setName("");
+    return;
   };
   const pullNessus = async () => {
     const list = ips.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
@@ -152,7 +131,7 @@ export function ImportPanel() {
       <div className="ea-grid-2-1">
         <div className="card"><div className="card-head"><h3>Import a scanner export</h3></div><div className="card-body col" style={{ gap: 12 }}>
           <div className="grid g2">
-            <Field label="Template">{remote && fm.loading && !formats.length ? <span className="small muted">Loading formats…</span> : <ESelect value={fmt} onChange={setFmt} options={formats.map((f) => ({ value: f.key, label: f.label }))} />}</Field>
+            <Field label="Template">{fm.loading && !formats.length ? <span className="small muted">Loading formats…</span> : <ESelect value={fmt} onChange={setFmt} options={formats.map((f) => ({ value: f.key, label: f.label }))} />}</Field>
             <Field label="Attach new hosts to seed" hint="Optional. Otherwise they land on the external surface."><ESelect value={seed} onChange={setSeed} placeholder="No seed" options={[{ value: "", label: "No seed" }, ...targets.map((t) => ({ value: t.id, label: `${t.label} (${t.value})` }))]} /></Field>
           </div>
           {fm.error && <div className="small" style={{ color: "var(--crit)" }}>Could not load the import formats: {fm.error}</div>}
@@ -166,15 +145,15 @@ export function ImportPanel() {
           {parsed.error && <div className="callout warn small"><Icon name="alert" size={14} /> {parsed.error}</div>}
           <div className="row wrap"><span className="small muted">{text.trim() ? `${fmtN(parsed.rows.length)} finding(s) on ${hostsN} host(s) in the preview. The server parses the file with the template you picked.` : "Nothing loaded yet."}</span><span className="spacer" />
             {text && <button className="btn" onClick={() => { setText(""); setName(""); }}>Clear</button>}
-            <button className="btn primary" disabled={!text.trim() || busy !== null || (!remote && !parsed.rows.length)} onClick={() => void doImport()}><Icon name="download" size={14} />{busy === "file" ? "Importing…" : "Import"}</button></div>
+            <button className="btn primary" disabled={!text.trim() || busy !== null || false} onClick={() => void doImport()}><Icon name="download" size={14} />{busy === "file" ? "Importing…" : "Import"}</button></div>
         </div></div>
         <div className="col" style={{ gap: 14, minWidth: 0 }}>
           <div className="card"><div className="card-head"><h3>Pull from the connected Nessus</h3></div><div className="card-body col" style={{ gap: 10 }}>
             <div className="small muted">Reads the completed scans in your Nessus and imports their hosts, ports and findings. No scan is launched. Works on editions that block API scan creation.</div>
-            {remote ? <>
+            <>
               <Field label="Limit to these addresses" hint="Optional. One per line or comma-separated. Empty imports every host from completed scans."><textarea className="textarea mono" rows={3} value={ips} onChange={(e) => setIps(e.target.value)} placeholder="203.0.113.5" /></Field>
               <div className="row"><span className="spacer" /><button className="btn" disabled={busy !== null} onClick={() => void pullNessus()}><Icon name="refresh" size={14} />{busy === "nessus" ? "Importing from Nessus…" : "Import from Nessus"}</button></div>
-            </> : <div className="callout info small"><Icon name="info" size={14} /> Available with the console backend and a configured Nessus connector.</div>}
+            </>
           </div></div>
           <div className="card"><div className="card-head"><h3>Preview</h3><span className="small muted">first 50 rows</span></div><div className="card-body" style={{ padding: 0 }}>
             {parsed.rows.length ? (

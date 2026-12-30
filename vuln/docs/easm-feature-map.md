@@ -6,11 +6,9 @@ and where it now lives in the console's **External ASM** area (`/easm`, files in
 
 How the area runs:
 
-- **Demo mode** (no server URL set): deterministic sample data for an example operator, scans simulated in the
-  browser (phases advance live while a page is open). A "Demo mode" strip on every page says so.
-- **Connected mode** (Settings → EASM server): lists read the real `/api/easm/*` routes with a per-call timeout
-  (default 15 s); actions call the matching POST/PUT/DELETE route and reload. Errors and timeouts are shown on the
-  page and in the red mode strip — sample data is never shown in its place.
+- There is no demo or sample-data mode: lists always read the real `/api/easm/*` routes, which the console backend
+  serves itself, with a per-call timeout (default 15 s); actions call the matching POST/PUT/DELETE route and reload.
+  Errors and timeouts are shown on the page and in the red strip; an empty list says what to add or scan.
 - Hosts are keyed by IP for external seeds and by (LOB, IP) for internal seeds. Console assets are matched by IP
   **within the host's LOB**; several matches are shown as *ambiguous*; nothing is ever merged by IP.
 

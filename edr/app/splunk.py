@@ -7,15 +7,13 @@ What the integration needs (Integrations page shows the same list):
   * the index filter to search (default `*`, or e.g. `index=wineventlog OR index=linux_secure OR index=firewall`)
 For a host (its hostnames and IPs) the console runs one fast metadata search over the last N days:
   | tstats latest(_time) AS last_seen count WHERE (<index filter>) (host="name" OR host="10.1.2.3") BY host index sourcetype
-and shows, per index / sourcetype, when the host last logged. Nothing is stored; each Asset 360 view asks Splunk live
-(sample data mode simulates it)."""
-import hashlib
+and shows, per index / sourcetype, when the host last logged. Nothing is stored; each Asset 360 view asks Splunk live."""
 import json
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from . import config, db
+from . import db
 
 router = APIRouter()
 KEYS = {"url": "splunk_url", "token": "splunk_token", "index": "splunk_index", "days": "splunk_days", "verify": "splunk_verify_ssl"}
@@ -59,20 +57,10 @@ def asset_splunk(hosts: str = "", ips: str = ""):
     terms = sorted({*names, *[db.norm_hostname(h) for h in names], *addrs})
     cfg = settings()
     if not terms:
-        return {"configured": bool(cfg["url"]) or config.DEMO, "rows": []}
+        return {"configured": bool(cfg["url"]), "rows": []}
     stored = _stored_hosts(terms, addrs)
     if stored is not None:  # synced by the Splunk automation: instant, no live search
         return stored
-    if config.DEMO:  # simulated: most hosts log to Windows / Linux indexes, some are silent
-        seed = int(hashlib.md5(",".join(terms).encode()).hexdigest(), 16)
-        if seed % 5 == 0:
-            return {"configured": True, "rows": [], "days": 7, "simulated": True}
-        now = datetime.now(timezone.utc)
-        idx = [("wineventlog", "WinEventLog:Security"), ("linux_secure", "linux_secure"), ("os", "syslog"), ("crowdstrike", "CrowdStrike:Event:Streams:JSON")]
-        rows = [{"host": names[0] if names else addrs[0], "index": i, "sourcetype": st, "count": (seed >> (k * 5)) % 5000 + 50,
-                 "last_seen": (now - timedelta(minutes=(seed >> (k * 3)) % (60 * 30))).strftime("%Y-%m-%dT%H:%M:%SZ")}
-                for k, (i, st) in enumerate(idx) if (seed >> k) % 3]
-        return {"configured": True, "rows": rows, "days": 7, "simulated": True}
     if not cfg["url"]:
         return {"configured": False, "rows": []}
     idx = cfg["index"] if cfg["index"].strip() not in ("", "*") else "index=*"
@@ -111,10 +99,6 @@ def _stored_hosts(terms, addrs):
 
 
 NOTABLE_INDEX = "notable"  # Splunk Enterprise Security notable events
-DEMO_RULES = [("Brute force access behaviour detected", "high", "Credential Access"),
-              ("Excessive failed logins", "medium", "Credential Access"), ("Unusual outbound traffic volume", "high", "Exfiltration"),
-              ("Windows security log cleared", "critical", "Defense Evasion"), ("New local admin account created", "high", "Persistence"),
-              ("Suspicious DNS query to rare domain", "medium", "Command and Control")]
 
 
 @router.get("/api/asset/splunk/detections")
@@ -128,7 +112,7 @@ def asset_splunk_detections(hosts: str = "", ips: str = "", date_from: str = Que
     d_to = date_to or now.strftime("%Y-%m-%d")
     cfg = settings()
     if not terms:
-        return {"configured": bool(cfg["url"]) or config.DEMO, "rows": []}
+        return {"configured": bool(cfg["url"]), "rows": []}
     try:  # synced notables (Splunk section) first
         with db.get_conn() as c:
             if c.execute("SELECT 1 FROM splunk_notables LIMIT 1").fetchone():
@@ -142,20 +126,6 @@ def asset_splunk_detections(hosts: str = "", ips: str = "", date_from: str = Que
                 return {"configured": True, "rows": rows, "stored": True}
     except Exception:  # noqa: BLE001
         pass
-    if config.DEMO:
-        seed = int(hashlib.md5(("n" + ",".join(terms)).encode()).hexdigest(), 16)
-        start = datetime.strptime(d_from, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-        span = max(1, int((datetime.strptime(d_to, "%Y-%m-%d").replace(tzinfo=timezone.utc) - start).total_seconds() // 60) + 1440)
-        rows = []
-        for k in range((seed % 4) if seed % 3 else 0):
-            rule, urg, cat = DEMO_RULES[(seed >> (k * 4)) % len(DEMO_RULES)]
-            t = start + timedelta(minutes=(seed >> (k * 7)) % span)
-            if t > now:
-                continue
-            rows.append({"created_at": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "name": rule, "severity": urg.title(), "category": cat,
-                         "src": addrs[0] if addrs and k % 2 else "", "dest": addrs[0] if addrs and not k % 2 else "",
-                         "host": names[0] if names else "", "status": ["New", "In Progress", "Closed"][k % 3]})
-        return {"configured": True, "rows": sorted(rows, key=lambda r: r["created_at"], reverse=True), "simulated": True}
     if not cfg["url"]:
         return {"configured": False, "rows": []}
     q = " OR ".join(f"{f}={_quote(t)}" for t in terms for f in ("dest", "src", "host", "dvc"))
@@ -194,7 +164,7 @@ def _search_window(cfg, spl, d_from, d_to):
 @router.get("/api/splunk/config")
 def splunk_config():
     cfg = settings()
-    return {"url": cfg["url"], "token_set": bool(cfg["token"]), "index": cfg["index"], "days": cfg["days"], "verify_ssl": cfg["verify"], "demo": config.DEMO}
+    return {"url": cfg["url"], "token_set": bool(cfg["token"]), "index": cfg["index"], "days": cfg["days"], "verify_ssl": cfg["verify"]}
 
 
 @router.put("/api/splunk/config")

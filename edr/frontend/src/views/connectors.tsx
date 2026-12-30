@@ -131,7 +131,7 @@ const CONNECTORS: Connector[] = [
 ];
 
 const STATUS: Record<string, (ov: any) => { tone: any; label: string; detail?: string }> = {
-  crowdstrike: (o) => o.demo ? { tone: "good", label: "Sample data" } : o.crowdstrike?.connected ? { tone: "good", label: "Connected" } : { tone: "warn", label: "Not configured" },
+  crowdstrike: (o) => o.crowdstrike?.connected ? { tone: "good", label: "Connected" } : { tone: "warn", label: "Not configured" },
   falcon_mcp: (o) => o.falcon_mcp?.connected ? { tone: "good", label: "Connected" } : o.falcon_mcp?.mode === "off" ? { tone: "neutral", label: "Off" } : { tone: "warn", label: "Not connected" },
   splunk: (o) => truthful(o.splunk),
   splunk_mcp: (o) => o.splunk_mcp?.connected ? { tone: "good", label: "Connected" } : o.splunk_mcp?.mode === "off" ? { tone: "neutral", label: "Off" } : { tone: "warn", label: "Not connected" },
@@ -140,21 +140,19 @@ const STATUS: Record<string, (ov: any) => { tone: any; label: string; detail?: s
     const t = o.tenable || {};
     const when = t.last_pull ? `Last pull ${String(t.last_pull).slice(0, 16).replace("T", " ")} UTC${t.last_pull_ok === false ? " — failed" : ""}` : t.detail;
     if (!t.configured) return { tone: "neutral", label: "Not configured" };
-    if (t.demo) return { tone: "good", label: "Sample data", detail: when };
     if (t.connected) return { tone: "good", label: "Connected", detail: when };
     if (t.last_pull_ok === false || t.last_test_ok === false) return { tone: "crit", label: t.last_pull ? "Pull failed" : "Test failed", detail: t.error || when };
     return { tone: "warn", label: "Configured", detail: "Saved — not tested yet" };
   },
   satellite: (o) => truthful(o.satellite),
-  virustotal: (o) => o.demo ? { tone: "good", label: "Sample data" } : o.virustotal?.connected ? { tone: "good", label: "Key saved" } : { tone: "neutral", label: "No key" },
-  seceon: (o) => o.seceon?.connected ? { tone: "good", label: o.seceon.detail === "Sample data" ? "Sample data" : "Connected" }
+  virustotal: (o) => o.virustotal?.connected ? { tone: "good", label: "Key saved" } : { tone: "neutral", label: "No key" },
+  seceon: (o) => o.seceon?.connected ? { tone: "good", label: "Connected" }
     : o.seceon?.api_configured ? { tone: "warn", label: "Configured" } : o.seceon?.webhook_ready ? { tone: "good", label: "Webhook ready" } : { tone: "neutral", label: "Not configured" },
 };
 
 /** Splunk, ServiceNow, Satellite: connected only after a successful test or sync (the overview keeps the newest result). */
 function truthful(x: any): { tone: any; label: string; detail?: string } {
   if (!x?.configured) return { tone: "neutral", label: "Not configured", detail: x?.detail };
-  if (x.detail === "Sample data") return { tone: "good", label: "Sample data" };
   const when = x.last_at ? `${x.last_kind === "sync" ? "Last sync" : "Last test"} ${fmtRel(x.last_at)}` : "";
   if (x.connected) return { tone: "good", label: "Connected", detail: [when, x.detail].filter(Boolean).join(" · ") };
   if (x.last_ok === false) return { tone: "crit", label: "Error", detail: [when, x.detail].filter(Boolean).join(" · ") };
@@ -162,7 +160,7 @@ function truthful(x: any): { tone: any; label: string; detail?: string } {
 }
 
 const METHOD_TONE: Record<Method, string> = { MCP: "bg-violet-soft text-violet-fg", API: "bg-accent-soft text-accent-fg", Webhook: "bg-good-soft text-good-fg" };
-const LIVE = ["Connected", "Configured", "Sample data", "Key saved", "Webhook ready", "Error", "Not tested", "Pull failed", "Test failed"];
+const LIVE = ["Connected", "Configured", "Key saved", "Webhook ready", "Error", "Not tested", "Pull failed", "Test failed"];
 
 export default function Connectors() {
   const [open, setOpen] = React.useState<Connector | null>(null);
@@ -294,7 +292,7 @@ function SeceonModal({ onClose }: { onClose: () => void }) {
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface-2 p-3 text-[12.5px]">
             <b>REST API</b>
             {cfg.api?.configured ? <Badge tone={cfg.api.last_pull_ok === false ? "crit" : "good"}>{cfg.api.last_pull ? `last pull ${fmtRel(cfg.api.last_pull)}` : "configured"}</Badge>
-              : cfg.api?.simulated ? <Badge tone="info">sample data</Badge> : <Badge>not configured</Badge>}
+              : <Badge>not configured</Badge>}
             {cfg.api?.last_webhook && <span className="text-muted">last webhook alert {fmtRel(cfg.api.last_webhook)}</span>}
             <Link href="/ndr/?tab=settings" className="ml-auto"><Button size="sm" variant="primary">API settings, test &amp; pull <ArrowUpRight /></Button></Link>
           </div>

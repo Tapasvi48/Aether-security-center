@@ -3,15 +3,14 @@
  * inventory exports (GET /export/{kind}, GET /exports, POST /exports/run, GET /exports/{name}), the live assessment
  * and run history (this console's runs plus the server's own report deliveries from GET /integrations/runs).
  */
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { PageHeader, Tabs, DataTable, Modal, Field, ConfirmDialog, Seg, Toggle, Spinner, SearchInput, useToast, copyText, type Column } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
 import { uid } from "../../data/store";
 import { personName, currentUser } from "../../data/core";
-import { reportsSlice, reportRunsSlice, logEa, isOpen, type ReportDef, type ReportRun, type EaSev } from "../../data/easm";
+import { reportsSlice, reportRunsSlice, logEa, type ReportDef, type ReportRun, type EaSev } from "../../data/easm";
 import { easmFetch, easmFileUrl } from "../../live/easm";
-import { useColl, useEaMode } from "./store";
 import { EaFrame } from "./frame";
 import { ESelect, EaMenu, CopyMenu, dateTime, cap, fmtN, SEV_COLOR } from "./common";
 import { runReport } from "./actions";
@@ -40,11 +39,10 @@ async function sendSummary(r?: ReportDef): Promise<{ ok: boolean; message: strin
 export function ReportsPage() {
   const [sp, setSp] = useSearchParams();
   const tab: Tab = TABS.find((t) => t === sp.get("tab")) ?? "library";
-  const remote = useEaMode() === "remote";
   const reports = reportsSlice.use();
   const runs = reportRunsSlice.use();
-  const srvRuns = useSrv<{ rows: SrvRun[] }>(remote ? "/integrations/runs?job=report&limit=50" : null);
-  const exportsList = useSrv<{ rows: SrvExport[]; dir?: string }>(remote ? "/exports" : null);
+  const srvRuns = useSrv<{ rows: SrvRun[] }>("/integrations/runs?job=report&limit=50");
+  const exportsList = useSrv<{ rows: SrvExport[]; dir?: string }>("/exports");
   const set = useServerSettings();
   const openId = sp.get("report");
   const rep = reports.find((r) => r.id === openId);
@@ -56,8 +54,8 @@ export function ReportsPage() {
       <OpsStats items={[
         { key: "defs", label: "Saved reports", value: reports.length, sub: `${reports.filter((r) => r.schedule !== "none").length} with a schedule`, icon: "file", active: tab === "library", onClick: () => go("library") },
         { key: "sum", label: "Summary report", value: set.report_enabled ? "Scheduled" : "On demand", sub: set.report_enabled ? `every ${Math.round(Number(set.report_hours || 168) / 24)} day(s)` : "not sent on its own", tone: set.report_enabled ? "good" : undefined, icon: "send", active: tab === "summary", onClick: () => go("summary") },
-        { key: "last", label: "Last delivery", value: lastDelivery ? (lastDelivery.ok ? "Delivered" : "Failed") : remote ? "None yet" : "—", sub: lastDelivery ? <Ago at={srvIso(lastDelivery.at)} /> : "server summary report", tone: lastDelivery ? (lastDelivery.ok ? "good" : "crit") : undefined, icon: "mail", active: tab === "history", onClick: () => go("history") },
-        { key: "exp", label: "Export files kept", value: remote ? fmtN(exportsList.data?.rows.length ?? 0) : "—", sub: set.export_enabled ? `scheduled every ${set.export_hours ?? 24} h` : "no schedule", icon: "download", active: tab === "exports", onClick: () => go("exports") },
+        { key: "last", label: "Last delivery", value: lastDelivery ? (lastDelivery.ok ? "Delivered" : "Failed") : "None yet", sub: lastDelivery ? <Ago at={srvIso(lastDelivery.at)} /> : "server summary report", tone: lastDelivery ? (lastDelivery.ok ? "good" : "crit") : undefined, icon: "mail", active: tab === "history", onClick: () => go("history") },
+        { key: "exp", label: "Export files kept", value: fmtN(exportsList.data?.rows.length ?? 0), sub: set.export_enabled ? `scheduled every ${set.export_hours ?? 24} h` : "no schedule", icon: "download", active: tab === "exports", onClick: () => go("exports") },
         { key: "runs", label: "Runs from this console", value: runs.length, sub: runs[0] ? <Ago at={runs[0].at} prefix="latest " /> : "none yet", icon: "activity" },
       ]} />
       <Tabs value={tab} onChange={go} tabs={[
@@ -79,7 +77,6 @@ export function ReportsPage() {
 /* ---------------------------------------------------------------- library */
 function Library({ onOpen }: { onOpen: (r: ReportDef) => void }) {
   const toast = useToast();
-  const remote = useEaMode() === "remote";
   const reports = reportsSlice.use();
   const runs = reportRunsSlice.use();
   const [edit, setEdit] = useState<ReportDef | "new" | null>(null);
@@ -91,7 +88,7 @@ function Library({ onOpen }: { onOpen: (r: ReportDef) => void }) {
   const generate = async (r: ReportDef) => { const o = await runReport(r, false); toast(o.message, o.ok ? "check" : "alert"); if (o.ok) onOpen(r); };
   const doSend = async (r: ReportDef) => {
     setBusy(r.id);
-    const o = remote ? await sendSummary(r) : await runReport(r, true);
+    const o = await sendSummary(r);
     setBusy(null);
     toast(o.message, o.ok ? "send" : "alert");
   };
@@ -104,7 +101,7 @@ function Library({ onOpen }: { onOpen: (r: ReportDef) => void }) {
         <CopyMenu what="report definitions" rows={() => shown.map((r) => ({ name: r.name, type: KIND_LABEL[r.kind], format: r.format, scope: r.scope, schedule: r.schedule, recipients: r.recipients.join(" "), last_run: r.lastRun ?? "" }))} />
         <button className="btn sm primary" onClick={() => setEdit("new")}><Icon name="plus" size={13} />New report</button>
       </div>
-      {remote && <div className="small muted">Open a report to build it from today's data and print or save it. Send now delivers the server's summary report through the alert channels set up under Integrations; the server does not e-mail report definitions on their own schedule.</div>}
+      <div className="small muted">Open a report to build it from today's data and print or save it. Send now delivers the server's summary report through the alert channels set up under Integrations; the server does not e-mail report definitions on their own schedule.</div>
       <div className="ea-reports">
         {shown.map((r) => {
           const last = runs.find((x) => x.reportId === r.id);
@@ -117,7 +114,7 @@ function Library({ onOpen }: { onOpen: (r: ReportDef) => void }) {
                   <EaMenu items={[
                     { label: "Open preview", icon: "eye", onClick: () => onOpen(r) },
                     { label: "Generate now", icon: "play", onClick: () => void generate(r) },
-                    { label: remote ? "Send summary now" : "Send now", icon: "send", onClick: () => setSend(r), disabled: !remote && !r.recipients.length },
+                    { label: "Send summary now", icon: "send", onClick: () => setSend(r), disabled: false },
                     { label: "Edit", icon: "pencil", onClick: () => setEdit(r) },
                     { label: "Duplicate", icon: "copy", onClick: () => { reportsSlice.set((l) => [...l, { ...r, id: uid("rp"), name: `${r.name} (copy)`, createdBy: currentUser(), lastRun: undefined }]); toast("Report duplicated", "copy"); } },
                     { sep: true, label: "" },
@@ -133,7 +130,7 @@ function Library({ onOpen }: { onOpen: (r: ReportDef) => void }) {
                 </div>
                 <div className="row" style={{ gap: 6 }}>
                   <button className="btn sm" onClick={() => onOpen(r)}><Icon name="eye" size={13} />Preview</button>
-                  <button className="btn sm" disabled={busy === r.id || (!remote && !r.recipients.length)} title={!remote && !r.recipients.length ? "Add a recipient first" : ""} onClick={() => setSend(r)}><Icon name="send" size={13} />{busy === r.id ? "Sending…" : remote ? "Send summary" : "Send now"}</button>
+                  <button className="btn sm" disabled={busy === r.id || false} title={""} onClick={() => setSend(r)}><Icon name="send" size={13} />{busy === r.id ? "Sending…" : "Send summary"}</button>
                 </div>
               </div>
             </section>
@@ -142,8 +139,8 @@ function Library({ onOpen }: { onOpen: (r: ReportDef) => void }) {
         {!shown.length && <div className="card"><div className="ea-empty-sm">{reports.length ? "No report matches." : "No saved reports. The live assessment and the summary report are always available."}</div></div>}
       </div>
       {edit && <ReportModal report={edit === "new" ? null : edit} onClose={() => setEdit(null)} />}
-      <ConfirmDialog open={!!send} title={remote ? "Send the summary report now?" : `Send “${send?.name}” now?`} confirmLabel="Send" onClose={() => setSend(null)}
-        body={remote ? <>Delivers the server's summary of the last {send?.kind === "delta" ? "7 days" : "reporting period"} through every alert channel that is switched on (webhook, Teams, Splunk). It goes to those channels, not to the recipients listed on this definition.</> : <>Sends to {send?.recipients.join(", ")}.</>}
+      <ConfirmDialog open={!!send} title={"Send the summary report now?"} confirmLabel="Send" onClose={() => setSend(null)}
+        body={<>Delivers the server's summary of the last {send?.kind === "delta" ? "7 days" : "reporting period"} through every alert channel that is switched on (webhook, Teams, Splunk). It goes to those channels, not to the recipients listed on this definition.</>}
         onConfirm={() => { if (send) void doSend(send); }} />
       <ConfirmDialog open={!!del} danger title="Delete report?" confirmLabel="Delete" body={`“${del?.name}” is removed for everyone on your team. Its run history in this console is removed too.`} onClose={() => setDel(null)}
         onConfirm={() => { if (!del) return; reportsSlice.set((l) => l.filter((x) => x.id !== del.id)); reportRunsSlice.set((l) => l.filter((x) => x.reportId !== del.id)); logEa("Deleted report", del.name); toast("Report deleted", "trash"); }} />
@@ -194,25 +191,13 @@ function SevBars({ by, title }: { by: Record<string, number>; title: string }) {
   );
 }
 
-function demoReport(hours: number, d: { hosts: { up: boolean; ip: string; hostname: string; risk: number; id: string }[]; ports: { hostId: string }[]; findings: { severity: EaSev; firstSeen: string; status: string; hostId: string }[]; changes: { at: string; kind: string }[]; scans: { startedAt: string }[]; targets: { enabled: boolean }[] }): SrvReport {
-  const since = new Date(Date.now() - hours * 3600e3).toISOString();
-  const count = <T,>(l: T[], key: (x: T) => string) => l.reduce<Record<string, number>>((m, x) => { const k = key(x); m[k] = (m[k] ?? 0) + 1; return m; }, {});
-  const open = d.findings.filter((f) => isOpen(f as never));
-  return { period_hours: hours, since, generated: new Date().toISOString(), seeds: d.targets.filter((t) => t.enabled).length, hosts_up: d.hosts.filter((h) => h.up).length, open_ports: d.ports.length,
-    open_findings: count(open, (f) => f.severity), new_findings: count(d.findings.filter((f) => f.firstSeen >= since), (f) => f.severity), changes: count(d.changes.filter((c) => c.at >= since), (c) => c.kind),
-    open_alerts: 0, scans: d.scans.filter((s) => s.startedAt >= since).length, tickets_opened: 0,
-    top_hosts: [...d.hosts].filter((h) => h.up).sort((a, b) => b.risk - a.risk).slice(0, 5).map((h) => ({ ip: h.ip, hostname: h.hostname, risk: h.risk, open_ports: d.ports.filter((p) => p.hostId === h.id).length })) };
-}
 
 function Summary() {
   const toast = useToast();
-  const remote = useEaMode() === "remote";
   const set = useServerSettings();
   const [hours, setHours] = useState(String(set.report_hours || 168));
-  const prev = useSrv<{ report: SrvReport; text: string }>(remote ? `/report/preview?hours=${hours}` : null);
-  const hosts = useColl("hosts").rows, ports = useColl("ports").rows, findings = useColl("findings").rows, changes = useColl("changes").rows, scans = useColl("scans").rows, targets = useColl("targets").rows;
-  const demo = useMemo(() => (remote ? undefined : demoReport(Number(hours), { hosts, ports, findings, changes, scans, targets })), [remote, hours, hosts, ports, findings, changes, scans, targets]);
-  const rep = remote ? prev.data?.report : demo;
+  const prev = useSrv<{ report: SrvReport; text: string }>(`/report/preview?hours=${hours}`);
+  const rep = prev.data?.report;
   const [ask, setAsk] = useState(false);
   const [sending, setSending] = useState(false);
   const total = (m?: Record<string, number>) => Object.values(m ?? {}).reduce((a, b) => a + b, 0);
@@ -224,11 +209,11 @@ function Summary() {
         <Field label="Every"><ESelect size="sm" value={String(set.report_hours || 168)} onChange={(v) => void saveSched({ report_hours: Number(v) })} options={[{ value: "24", label: "Day" }, { value: "168", label: "Week" }, { value: "336", label: "Two weeks" }, { value: "720", label: "30 days" }]} /></Field>
         <span className="spacer" />
         <Seg size="sm" value={hours} onChange={setHours} options={[{ value: "24", label: "24 h" }, { value: "168", label: "7 days" }, { value: "720", label: "30 days" }]} />
-        {remote && <button className="btn sm" onClick={() => void prev.reload()}><Icon name="refresh" size={13} />Refresh</button>}
+        <button className="btn sm" onClick={() => void prev.reload()}><Icon name="refresh" size={13} />Refresh</button>
         <button className="btn sm" disabled={!prev.data?.text} onClick={() => { void copyText(prev.data?.text ?? ""); toast("Summary text copied", "copy"); }}><Icon name="copy" size={13} />Copy text</button>
-        <button className="btn sm primary" disabled={!remote || sending} title={remote ? "" : "Needs the console backend"} onClick={() => setAsk(true)}><Icon name="send" size={13} />{sending ? "Sending…" : "Send now"}</button>
+        <button className="btn sm primary" disabled={sending} title={""} onClick={() => setAsk(true)}><Icon name="send" size={13} />{sending ? "Sending…" : "Send now"}</button>
       </div></div>
-      {remote && prev.error && <div className="callout warn small"><Icon name="alert" size={14} /> The summary did not load: {prev.error}</div>}
+      {prev.error && <div className="callout warn small"><Icon name="alert" size={14} /> The summary did not load: {prev.error}</div>}
       {!rep ? <div className="ea-empty-sm">{prev.loading ? <><Spinner size="sm" /> Building the summary…</> : "No summary yet."}</div> : (
         <>
           <OpsStats items={[
@@ -252,8 +237,7 @@ function Summary() {
               <tbody>{rep.top_hosts.map((h) => <tr key={h.ip}><td className="mono">{h.ip}</td><td className="small ellipsis" style={{ maxWidth: 280 }}>{h.hostname || "—"}</td><td><span className="row" style={{ gap: 6 }}><span className="ea-sevbars" style={{ width: 120 }}><span className="b"><span style={{ width: `${Math.min(100, h.risk)}%`, background: h.risk >= 80 ? "var(--crit)" : h.risk >= 60 ? "var(--high)" : h.risk >= 40 ? "var(--med)" : "var(--low)" }} /></span></span><b className="mono small">{h.risk}</b></span></td><td className="mono" style={{ textAlign: "right" }}>{h.open_ports}</td></tr>)}
                 {!rep.top_hosts.length && <tr><td colSpan={4} className="muted small">No live hosts.</td></tr>}</tbody></table>
           </div></div>
-          {remote && prev.data?.text && <div className="card"><div className="card-head"><h3>Message text</h3><span className="small muted">exactly what the channels receive</span></div><div className="card-body"><pre className="ea-rep-pre">{prev.data.text}</pre></div></div>}
-          {!remote && <div className="small muted">Demo workspace: the summary is built from sample data. With the console backend it is built by the server and can be sent through the alert channels.</div>}
+          {prev.data?.text && <div className="card"><div className="card-head"><h3>Message text</h3><span className="small muted">exactly what the channels receive</span></div><div className="card-body"><pre className="ea-rep-pre">{prev.data.text}</pre></div></div>}
         </>
       )}
       <ConfirmDialog open={ask} title="Send the summary report now?" confirmLabel="Send" onClose={() => setAsk(false)}
@@ -272,9 +256,7 @@ const KINDS: { kind: "vulns" | "hosts" | "ports" | "web"; label: string; what: s
 ];
 function Exports({ list, dir, loading, error, reload }: { list: SrvExport[]; dir?: string; loading: boolean; error?: string; reload: () => Promise<void> }) {
   const toast = useToast();
-  const remote = useEaMode() === "remote";
   const set = useServerSettings();
-  const hosts = useColl("hosts").rows, ports = useColl("ports").rows, findings = useColl("findings").rows, web = useColl("web").rows;
   const [fmt, setFmt] = useState<"csv" | "json" | "both">((["csv", "json", "both"].includes(String(set.export_format)) ? set.export_format : "csv") as "csv" | "json" | "both");
   const [running, setRunning] = useState(false);
   const [q, setQ] = useState("");
@@ -287,7 +269,6 @@ function Exports({ list, dir, loading, error, reload }: { list: SrvExport[]; dir
     void reload();
   };
   const saveSched = async (c: Record<string, string | number | boolean>) => { const r = await saveServerSettings(c); toast(r.ok ? "Export schedule saved" : r.message, r.ok ? "check" : "alert"); };
-  const demoRows = { vulns: findings, hosts, ports, web } as Record<string, unknown[]>;
   const cols: Column<SrvExport>[] = [
     { key: "name", header: "File", sort: (e) => e.name, render: (e) => <span className="mono small">{e.name}</span> },
     { key: "size", header: "Size", align: "right", sort: (e) => e.size, render: (e) => <span className="mono small">{fmtBytes(e.size)}</span> },
@@ -297,16 +278,15 @@ function Exports({ list, dir, loading, error, reload }: { list: SrvExport[]; dir
   const files = list.filter((e) => !q || e.name.toLowerCase().includes(q.toLowerCase()));
   return (
     <div className="col" style={{ gap: 12 }}>
-      <div className="card"><div className="card-head"><h3>Download now</h3><span className="small muted">{remote ? "built by the server from the current inventory" : "sample data from this workspace"}</span></div>
+      <div className="card"><div className="card-head"><h3>Download now</h3><span className="small muted">{"built by the server from the current inventory"}</span></div>
         <div className="card-body" style={{ padding: 0 }}><table className="tbl"><tbody>
           {KINDS.map((k) => <tr key={k.kind}><td><b className="small">{k.label}</b><div className="xs muted">{k.what}</div></td>
-            <td style={{ textAlign: "right" }}>{remote ? <span className="row" style={{ gap: 6, justifyContent: "flex-end" }}>
+            <td style={{ textAlign: "right" }}><span className="row" style={{ gap: 6, justifyContent: "flex-end" }}>
               <a className="btn sm" href={easmFileUrl(`/export/${k.kind}?fmt=csv`)} target="_blank" rel="noreferrer"><Icon name="download" size={12} />CSV</a>
               <a className="btn sm" href={easmFileUrl(`/export/${k.kind}?fmt=json`)} target="_blank" rel="noreferrer"><Icon name="download" size={12} />JSON</a>
-            </span> : <CopyMenu what={k.label.toLowerCase()} rows={() => (demoRows[k.kind] as Record<string, unknown>[]).map((r) => Object.fromEntries(Object.entries(r).map(([a, b]) => [a, typeof b === "object" ? JSON.stringify(b) : b])))} />}</td></tr>)}
+            </span></td></tr>)}
         </tbody></table></div></div>
-      {remote && (
-        <div className="card">
+      <div className="card">
           <div className="card-head" style={{ flexWrap: "wrap", gap: 10 }}>
             <h3>Scheduled exports on the server</h3>
             <span className="row small" style={{ gap: 6 }}><Toggle on={!!set.export_enabled} label="Scheduled export" onChange={(v) => void saveSched({ export_enabled: v })} />Write on a schedule</span>
@@ -322,7 +302,6 @@ function Exports({ list, dir, loading, error, reload }: { list: SrvExport[]; dir
             <DataTable rows={files} columns={cols} rowKey={(e) => e.name} initialSort={{ key: "at", dir: "desc" }} dense empty={<div className="ea-empty-sm">No export files yet. Write one now or switch on the schedule.</div>} />
           </div>
         </div>
-      )}
     </div>
   );
 }

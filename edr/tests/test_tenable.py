@@ -18,12 +18,11 @@ import requests
 
 ROOT = Path(__file__).resolve().parent.parent
 _TMP = tempfile.mkdtemp(prefix="edr-tenable-test-")
-os.environ.setdefault("DEMO", "1")
 os.environ.setdefault("DB_PATH", str(Path(_TMP) / "unused.db"))
-os.environ.setdefault("DEMO_DB_PATH", str(Path(_TMP) / "demo.db"))
 sys.path.insert(0, str(ROOT))
 
 from app import config, db, tenable as tn  # noqa: E402
+from tests import sample_data  # noqa: E402
 
 _N = [0]
 NOW = int(time.time())
@@ -61,9 +60,8 @@ class TenableCase(unittest.TestCase):
     """Each test gets its own fresh database (config.DB_PATH pointed at it for the test only)."""
     def setUp(self):
         _N[0] += 1
-        self._saved = (config.DB_PATH, config.DEMO)
+        self._saved = config.DB_PATH
         config.DB_PATH = Path(_TMP) / f"tenable{_N[0]}.db"
-        config.DEMO = False
         db.init_db()
         tn.STATUS["running"] = False
         with db.get_conn() as c:
@@ -83,7 +81,7 @@ class TenableCase(unittest.TestCase):
         return "ip_num" in {r[1] for r in c.execute("PRAGMA table_info(inventory_current)")}
 
     def tearDown(self):
-        config.DB_PATH, config.DEMO = self._saved
+        config.DB_PATH = self._saved
 
     def configure(self, platform, **extra):
         tn.save_config({"platform": platform, "url": "https://tenable.test", "access_key": "AK", "secret_key": "SK", "verify_ssl": True,
@@ -433,15 +431,17 @@ class Nessus(TenableCase):
             self.assertEqual(db.one(c, "SELECT severity FROM vuln_findings WHERE plugin_id='97833'")["severity"], "Critical")
 
 
-class Demo(TenableCase):
+class SampleSecurityCenter(TenableCase):
+    """A simulated Security Center client (tests/sample_data.py): a pull made three hours ago, two results finished since."""
     def test_sample_data_has_two_new_results(self):
         with db.get_conn() as c:
             for i in range(30):
                 c.execute("INSERT INTO inventory_current(lob_id, item_key, ip, node_name, live) VALUES (1, ?, ?, ?, 'Live')",
-                          (f"d{i}", f"10.20.0.{i + 1}", f"demo-{i}"))
-            self.assertTrue(tn.seed_demo(c))
+                          (f"d{i}", f"10.20.0.{i + 1}", f"node-{i}"))
+            t0 = sample_data.seed_tenable(c)
+            self.assertTrue(t0)
             k = tn.cfg(db.get_settings(c))
-            cl = tn.DemoClient(c, db.get_settings(c)["tenable_demo_t0"])
+            cl = sample_data.SampleTenableClient(c, t0)
             new, _ = tn.pick_new(c, cl.results(), k["first_pull"])
         self.assertEqual(len(new), 2)
 

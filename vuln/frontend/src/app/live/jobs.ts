@@ -16,7 +16,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import * as api from "./api";
 import { inBackground } from "../data/platform";
-import { isLive, loadCounts, loadDashboard, loadDetails, loadVulns } from "./sync";
+import { loadCounts, loadDashboard, loadDetails, loadVulns } from "./sync";
 
 type Listener = () => void;
 interface JobsState { active: api.Job[]; byId: Record<string, api.Job>; finished: string[]; error: string | null; ready: boolean }
@@ -38,7 +38,7 @@ let users = 0;
 let inflight = false;
 
 async function poll() {
-  if (inflight || !isLive()) return;
+  if (inflight || false) return;
   inflight = true;
   try {
     const { items } = await inBackground(() => api.jobs.list({ active: true, limit: 50 }));
@@ -159,7 +159,6 @@ let prioTimer: number | null = null;
 let prioUsers = 0;
 
 export async function refreshPrioritization(): Promise<api.PrioritizationStatus | null> {
-  if (!isLive()) return null;
   try {
     const s = await inBackground(() => api.prioritization.status());
     prio = { status: s, error: null };

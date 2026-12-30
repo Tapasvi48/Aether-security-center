@@ -5,9 +5,8 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Ticket } from "../data/core";
 import { assetsSlice, casesSlice, ousSlice, usersSlice, vulnsSlice, workflowsSlice } from "../data/core";
-import { createTicket } from "../data/remediation";
 import { usePartnerOrgs } from "../data/partners";
-import { isLive, liveCreateTicket } from "../live/writes";
+import { liveCreateTicket } from "../live/writes";
 import { Modal, useToast } from "../ui/kit";
 import { BrandIcon } from "../ui/brands";
 import { RichTextEditor } from "../pages/remediation/RichText";
@@ -74,7 +73,6 @@ export function CreateTicketModal(p: CreateTicketProps) {
 
   if (!open || !prefill) return null;
   const people = users.filter((u) => u.active && u.role !== "oem" && u.role !== "msp");
-  const live = isLive();
   const orgName = org.replace(/\s*\((OEM|MSP)\)$/, "");
   const submitLive = async () => {
     setBusy(true); setError("");
@@ -91,11 +89,7 @@ export function CreateTicketModal(p: CreateTicketProps) {
   };
   const submit = () => {
     if (!title.trim()) return;
-    if (live) { void submitLive(); return; }
-    const t = createTicket({ workflowId, title, descriptionHtml: html, assignee: assignee || undefined, organization: org || undefined, caseId: prefill.caseId, vulnIds: prefill.vulnIds, assetIds: prefill.assetIds });
-    toast(`${t.id} created in ${workflows.find((w) => w.id === workflowId)?.name ?? "the workflow"}${org ? ` and shared with ${org}` : ""}`, "ticket");
-    onCreated?.(t);
-    onClose();
+    void submitLive(); return;
   };
   return (
     <Modal open={open} onClose={onClose} title="Create ticket"
@@ -107,7 +101,7 @@ export function CreateTicketModal(p: CreateTicketProps) {
         </select>
       </div>
       {error && <div className="lv-status error" role="alert"><span className="lv-status-msg"><b>Ticket not created.</b> {error}</span></div>}
-      {live && prefill.vulnIds.length === 0 && <div className="lv-status"><span className="lv-status-msg">Backend tickets are raised for vulnerabilities: open this from a vulnerability or a selection in the queue.</span></div>}
+      {prefill.vulnIds.length === 0 && <div className="lv-status"><span className="lv-status-msg">Backend tickets are raised for vulnerabilities: open this from a vulnerability or a selection in the queue.</span></div>}
       <div className="field">
         <label htmlFor="ct-title">Title</label>
         <input id="ct-title" className="input lg" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="What needs to be fixed?" />

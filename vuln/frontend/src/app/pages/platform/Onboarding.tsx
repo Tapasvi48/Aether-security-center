@@ -1,5 +1,5 @@
 import { useNavigate } from "react-router-dom";
-import { PageHeader, Card, Callout, useToast, cx } from "../../ui/kit";
+import { PageHeader, Card, useToast, cx } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
 import { onboardingSlice, completeStep } from "../../shell/onboarding";
 import { startTour } from "../../shell/Tour";
@@ -97,9 +97,6 @@ export function OnboardingPage() {
         </div>
       </div>
 
-      <Callout tone="info" icon="info" title="This workspace runs on sample data">
-        Assets, findings, tickets and alerts are a realistic demo telecom estate, and everything you change is saved in this browser. To start over, open your account menu (the avatar at the bottom of the left rail) and choose <b>Reset demo data</b>.
-      </Callout>
     </div>
   );
 }

@@ -123,7 +123,7 @@ export function Attachments({ ticketId, by, canAdd = true }: { ticketId: string;
           onDrop={(e) => { e.preventDefault(); setDragOver(false); add(e.dataTransfer.files); }}>
           <Icon name="upload" size={18} />
           <span><b>Choose files</b> or drop them here</span>
-          <span className="faint xs">Advisories, release notes, change plans, evidence. Only the file name and size are kept in this demo.</span>
+          <span className="faint xs">Advisories, release notes, change plans, evidence. Only the file name and size are kept, in this browser.</span>
           <input ref={input} type="file" multiple hidden onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
         </label>
       )}

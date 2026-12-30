@@ -538,7 +538,7 @@ function DetectionsSection({ agents, ips, names }: { agents: any[]; ips: string[
   const busy = cs.isFetching || sp.isFetching || nd.isFetching;
   const note: Record<string, React.ReactNode> = {
     cs: !agents.length ? "No CrowdStrike agent on this host." : cs.data?.fetched_at ? `fetched ${fmtRel(cs.data.fetched_at)} (Alerts API, every sync)` : "",
-    splunk: sp.data && !sp.data.configured ? <>Splunk not connected — <Link className="text-accent-fg hover:underline" href="/connectors/">Integrations</Link></> : sp.data?.error || (sp.data?.simulated ? "sample data: simulated" : "Splunk ES notable events"),
+    splunk: sp.data && !sp.data.configured ? <>Splunk not connected — <Link className="text-accent-fg hover:underline" href="/connectors/">Integrations</Link></> : sp.data?.error || "Splunk ES notable events",
     ndr: nd.data && !nd.data.configured ? <>No Seceon alerts received yet — <Link className="text-accent-fg hover:underline" href="/connectors/">set up the webhook or upload an export</Link></> : "Seceon NDR network detections (this host as source or destination)",
   };
   return (
@@ -753,7 +753,6 @@ function SplunkPanel({ names, ips }: { names: string[]; ips: string[] }) {
       <div className="flex items-center gap-2 text-[13px]">
         {data.rows.length ? <Badge tone="good">Logging</Badge> : <Badge tone="crit">No logs</Badge>}
         <span className="text-fg-2">{data.rows.length ? `${data.rows.length} index / sourcetype${data.rows.length > 1 ? "s" : ""} in the last ${data.days} days` : `Splunk has no event from this host in the last ${data.days} days — a blind spot during an incident.`}</span>
-        {data.simulated && <span className="ml-auto text-[11.5px] text-muted">sample data: simulated</span>}
       </div>
       {data.rows.length > 0 && <SimpleTable rows={data.rows} columns={[
         { key: "index", label: "Index", render: (x: any) => <b>{x.index}</b> }, { key: "sourcetype", label: "Sourcetype" }, { key: "host", label: "Host value" },
@@ -1378,7 +1377,7 @@ function TenableSection({ s }: { s: any }) {
   return (
     <Card>
       <CardHeader title={<span className="inline-flex items-center gap-2"><ScanLine className="size-4" /> Tenable
-        <SevCounts c={c.critical || 0} h={c.high || 0} m={c.medium || 0} l={c.low || 0} />{t.simulated && <Badge tone="neutral">sample data</Badge>}</span>}
+        <SevCounts c={c.critical || 0} h={c.high || 0} m={c.medium || 0} l={c.low || 0} /></span>}
         hint={t.last_scan ? <>last scan <b>{t.last_scan.name || "–"}</b>{t.last_scan.finished_at ? <> · {fmtDt(t.last_scan.finished_at)}</> : null}{t.last_scan.scanner ? ` · ${t.last_scan.scanner}` : ""}</> : "no Tenable scan has covered this asset"} />
       {facts.length > 0 && (
         <dl className="grid gap-x-6 gap-y-1 px-4 pb-3 text-[12.5px] sm:grid-cols-2 xl:grid-cols-3">

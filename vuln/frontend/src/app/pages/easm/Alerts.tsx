@@ -8,14 +8,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { PageHeader, DataTable, Tabs, SearchInput, Modal, Field, Toggle, ConfirmDialog, Drawer, PageLoading, FilterChip, useToast, type Column } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { uid } from "../../data/store";
-import { rulesSlice, exposurePoliciesSlice, channelsSlice, settingsSlice, SETTINGS, SEV_RANK, SEVS, logEa, type EaAlert, type EaChannel, type EaSev, type SettingDef } from "../../data/easm";
-import { isRemote, easmFetch } from "../../live/easm";
-import { useColl, useEaMode } from "./store";
+import { rulesSlice, exposurePoliciesSlice, settingsSlice, SETTINGS, SEV_RANK, SEVS, type EaAlert, type EaChannel, type SettingDef } from "../../data/easm";
+import { easmFetch } from "../../live/easm";
+import { useColl } from "./store";
 import { EaFrame } from "./frame";
 import { BrandIcon } from "../../ui/brands";
 import { Sev, ESelect, EaMenu, CopyMenu, ChipX, agoShort, dateTime, openHost, cap, IpLink, Cell, fmtN, SEV_COLOR } from "./common";
-import { setAlertStatus, ackAllAlerts, testChannel, saveSettings, deliveryFor } from "./actions";
+import { setAlertStatus, ackAllAlerts, saveSettings } from "./actions";
 import { kindMeta } from "./Changes";
 import { RulesTab, PoliciesTab } from "./alerting";
 import { SettingRow } from "./Settings";
@@ -28,15 +27,14 @@ const ADMIN_ONLY = "Only an admin can view or change alert channels and delivery
 
 /** Server settings for the channel and delivery tabs (remote only). GET /settings; a 403 means the role can't read them. */
 function useServerSettings() {
-  const remote = useEaMode() === "remote";
-  const [st, setSt] = useState<{ s: Record<string, unknown> | null; loading: boolean; error?: string; denied?: boolean }>({ s: null, loading: remote });
+  const [st, setSt] = useState<{ s: Record<string, unknown> | null; loading: boolean; error?: string; denied?: boolean }>({ s: null, loading: true });
   const load = useCallback(async () => {
     setSt((x) => ({ ...x, loading: true, error: undefined }));
     const r = await easmFetch<Record<string, unknown>>("/settings");
     if (r.ok && r.data) setSt({ s: r.data, loading: false });
     else setSt({ s: null, loading: false, error: r.error ?? "Could not load settings", denied: r.status === 403 });
   }, []);
-  useEffect(() => { if (remote) void load(); }, [remote, load]);
+  useEffect(() => { void load(); }, [true, load]);
   /** PUT /settings with the changed keys only; the server answers with the full (masked) settings. */
   const save = async (patch: Record<string, string>): Promise<{ ok: boolean; message: string }> => {
     const r = await easmFetch<Record<string, unknown>>("/settings", { method: "PUT", body: patch });
@@ -44,17 +42,15 @@ function useServerSettings() {
     if (r.data) setSt({ s: r.data, loading: false });
     return { ok: true, message: "Saved on the server" };
   };
-  return { remote, ...st, reload: load, save };
+  return { remote: true, ...st, reload: load, save };
 }
 
 export function AlertsPage() {
   const [sp, setSp] = useSearchParams();
   const tab = ((["alerts", "rules", "policies", "channels", "delivery"] as Tab[]).find((t) => t === sp.get("tab")) ?? "alerts") as Tab;
   const alerts = useColl("alerts").rows;
-  const channels = channelsSlice.use();
   const rules = rulesSlice.use();
   const pols = exposurePoliciesSlice.use();
-  const remote = useEaMode() === "remote";
   return (
     <EaFrame wide>
       <PageHeader title="Alerts & policies" crumbs={[{ label: "External ASM", to: "/easm" }, { label: "Alerts" }]} />
@@ -62,13 +58,13 @@ export function AlertsPage() {
         { value: "alerts", label: "Alerts", count: alerts.filter((a) => a.status === "open").length },
         { value: "rules", label: "Alert rules", count: rules.filter((r) => r.enabled).length },
         { value: "policies", label: "Exposure policies", count: pols.filter((p) => p.enabled).length },
-        { value: "channels", label: "Channels", count: remote ? undefined : channels.length },
+        { value: "channels", label: "Channels", count: undefined },
         { value: "delivery", label: "Delivery & jobs" },
       ]} />
       {tab === "alerts" && <AlertList />}
       {tab === "rules" && <><div className="small muted">Rules are console settings shared with your team and saved as you change them.</div><RulesTab /></>}
       {tab === "policies" && <PoliciesTab />}
-      {tab === "channels" && (remote ? <ServerChannels /> : <Channels />)}
+      {tab === "channels" && (<ServerChannels />)}
       {tab === "delivery" && <Delivery />}
     </EaFrame>
   );
@@ -281,74 +277,7 @@ function ServerChannelModal({ ch, s, onClose, onSave }: { ch: SrvChannel; s: Rec
   );
 }
 
-/* ---------------------------------------------------------------- channels: console (demo) */
-function Channels() {
-  const toast = useToast();
-  const channels = channelsSlice.use();
-  const [edit, setEdit] = useState<EaChannel | "new" | null>(null);
-  const [del, setDel] = useState<EaChannel | null>(null);
-  const [testing, setTesting] = useState<string | null>(null);
-  const test = async (c: EaChannel) => { setTesting(c.id); const r = await testChannel(c); setTesting(null); toast(r.message, r.ok ? "send" : "alert"); };
-  return (
-    <>
-      <div className="row"><span className="small muted">Alerts at or above a channel's minimum severity are pushed to it as they are raised. Test sends a clearly labelled sample alert.</span><span className="spacer" /><button className="btn primary" onClick={() => setEdit("new")}><Icon name="plus" size={15} />Add channel</button></div>
-      {!channels.length && <div className="card"><div className="ea-empty-sm">No channel yet. Alerts stay in the console until you add one.</div></div>}
-      <div className="ea-nodes">
-        {channels.map((c) => (
-          <div key={c.id} className="card ea-node">
-            <div className="row">
-              <span className="ea-node-ic">{c.kind === "webhook" ? <Icon name="link" size={18} /> : <BrandIcon name={c.kind === "splunk" ? "Splunk" : "Microsoft Teams"} size={20} />}</span>
-              <div className="grow minw0"><b className="ellipsis" style={{ display: "block" }}>{c.name}</b><span className="small muted">{KIND_LABEL[c.kind]}</span></div>
-              <Toggle on={c.enabled} label="Enabled" onChange={(v) => { channelsSlice.set((l) => l.map((x) => (x.id === c.id ? { ...x, enabled: v } : x))); toast(v ? `${c.name} switched on` : `${c.name} paused`); }} />
-              <EaMenu items={[{ label: "Edit", icon: "pencil", onClick: () => setEdit(c) }, { label: "Delete", icon: "trash", danger: true, onClick: () => setDel(c) }]} />
-            </div>
-            <div className="ea-kv">
-              <span>Endpoint</span><b className="mono small ellipsis" title={c.url}>{c.url || "—"}</b>
-              <span>Minimum severity</span><b>{cap(c.minSeverity)}</b>
-              {c.kind === "splunk" && <><span>Index / sourcetype</span><b className="mono small">{c.index || "main"} / {c.sourcetype || "easm:alert"}</b><span>Token</span><b>{c.token ? "set (hidden)" : <span style={{ color: "var(--crit)" }}>missing</span>}</b></>}
-              <span>Verify TLS</span><b>{c.verifyTls ? "Yes" : <span style={{ color: "var(--high)" }}>No</span>}</b>
-              <span>Last test</span><b>{c.lastTest ? <span style={{ color: c.lastTest.ok ? "var(--low)" : "var(--crit)" }}>{c.lastTest.ok ? "OK" : "Failed"} · {agoShort(c.lastTest.at)}</span> : "never"}</b>
-            </div>
-            {c.lastTest && !c.lastTest.ok && <div className="small" style={{ color: "var(--crit)" }}>{c.lastTest.detail}</div>}
-            <div className="row"><button className="btn sm" disabled={testing === c.id} onClick={() => void test(c)}><Icon name="send" size={13} />{testing === c.id ? "Sending…" : "Send test"}</button><span className="small muted">Critical alerts go to {deliveryFor("critical").length} channel(s)</span></div>
-          </div>
-        ))}
-      </div>
-      {edit && <ChannelModal ch={edit === "new" ? null : edit} onClose={() => setEdit(null)} />}
-      <ConfirmDialog open={!!del} title="Delete channel?" danger confirmLabel="Delete channel" onClose={() => setDel(null)} body={`${del?.name} stops receiving alerts. Past delivery records stay on the alerts.`} onConfirm={() => { if (!del) return; channelsSlice.set((l) => l.filter((x) => x.id !== del.id)); logEa("channel.delete", del.name); toast("Channel deleted", "trash"); }} />
-    </>
-  );
-}
 
-function ChannelModal({ ch, onClose }: { ch: EaChannel | null; onClose: () => void }) {
-  const toast = useToast();
-  const [c, setC] = useState<EaChannel>(ch ?? { id: `chn-${uid().slice(0, 6)}`, kind: "webhook", name: "", url: "", enabled: true, minSeverity: "high", verifyTls: true });
-  const set = <K extends keyof EaChannel>(k: K, v: EaChannel[K]) => setC((x) => ({ ...x, [k]: v }));
-  const err = !c.name.trim() ? "Name the channel" : !/^https:\/\/[^\s/]+/i.test(c.url) ? "The endpoint must be an https:// URL" : c.kind === "splunk" && !c.token ? "Splunk HEC needs a token" : null;
-  const save = () => {
-    channelsSlice.set((l) => (ch ? l.map((x) => (x.id === c.id ? c : x)) : [...l, c]));
-    logEa(ch ? "channel.update" : "channel.create", c.name); toast(ch ? "Channel saved" : "Channel added. Send a test to check it.", "check"); onClose();
-  };
-  return (
-    <Modal open onClose={onClose} title={ch ? `Edit ${ch.name}` : "Add alert channel"} footer={<><div className="spacer" /><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!!err} onClick={save}>Save channel</button></>}>
-      <div className="grid g2">
-        <Field label="Type"><ESelect value={c.kind} disabled={!!ch} onChange={(v) => set("kind", v as EaChannel["kind"])} options={(Object.keys(KIND_LABEL) as EaChannel["kind"][]).map((k) => ({ value: k, label: KIND_LABEL[k] }))} /></Field>
-        <Field label="Name"><input className="input" value={c.name} onChange={(e) => set("name", e.target.value)} placeholder="SecOps webhook" /></Field>
-      </div>
-      <Field label={c.kind === "splunk" ? "HEC endpoint" : c.kind === "teams" ? "Teams incoming webhook URL" : "Webhook URL"} hint={c.url && err?.includes("https") ? err : c.kind === "splunk" ? "e.g. https://splunk.example:8088/services/collector/event" : undefined}>
-        <input className="input mono" value={c.url} onChange={(e) => set("url", e.target.value.trim())} placeholder="https://" /></Field>
-      {c.kind === "splunk" && <div className="grid g2">
-        <Field label="HEC token" hint="Stored with the channel; never shown again."><input className="input mono" type="password" autoComplete="off" value={c.token ?? ""} onChange={(e) => set("token", e.target.value.trim())} /></Field>
-        <Field label="Index"><input className="input mono" value={c.index ?? ""} onChange={(e) => set("index", e.target.value)} placeholder="main" /></Field>
-        <Field label="Sourcetype"><input className="input mono" value={c.sourcetype ?? ""} onChange={(e) => set("sourcetype", e.target.value)} placeholder="easm:alert" /></Field>
-      </div>}
-      <div className="grid g2">
-        <Field label="Minimum severity"><ESelect value={c.minSeverity} onChange={(v) => set("minSeverity", v as EaSev)} options={SEVS.map((s) => ({ value: s, label: cap(s) }))} /></Field>
-        <Field label="Options"><div className="col" style={{ gap: 6 }}><div className="row"><Toggle on={c.verifyTls} onChange={(v) => set("verifyTls", v)} label="Verify TLS" /><span className="small">Verify the endpoint's certificate</span></div><div className="row"><Toggle on={c.enabled} onChange={(v) => set("enabled", v)} label="Enabled" /><span className="small">Enabled</span></div></div></Field>
-      </div>
-    </Modal>
-  );
-}
 
 /* ---------------------------------------------------------------- delivery & jobs */
 /** Server values are strings; the setting rows want booleans and numbers. */
@@ -379,15 +308,10 @@ function Delivery() {
   };
   const run = async (what: "report" | "export" | "siem" | "tickets") => {
     setRunning(what);
-    if (isRemote()) {
-      const path = what === "report" ? "/report/send" : what === "export" ? "/exports/run" : what === "siem" ? "/siem/push" : "/tickets/sync";
-      const r = await easmFetch<{ detail?: string; message?: string }>(path, { method: "POST" });
-      setRunning(null);
-      return toast(r.ok ? r.data?.detail ?? r.data?.message ?? "Done on the server" : r.error ?? "Failed", r.ok ? "check" : "alert");
-    }
+    const path = what === "report" ? "/report/send" : what === "export" ? "/exports/run" : what === "siem" ? "/siem/push" : "/tickets/sync";
+    const r = await easmFetch<{ detail?: string; message?: string }>(path, { method: "POST" });
     setRunning(null);
-    const msg = { report: `Summary report sent to ${deliveryFor("info").length} channel(s) (demo)`, export: "Inventory export written on the server (demo)", siem: local.siem_splunk_enabled ? "Pushed changes and findings to Splunk HEC (demo)" : "Switch on the Splunk push first", tickets: "Ticket states synced (demo)" }[what];
-    logEa(`run.${what}`, "manual"); toast(msg, "check");
+    return toast(r.ok ? r.data?.detail ?? r.data?.message ?? "Done on the server" : r.error ?? "Failed", r.ok ? "check" : "alert");
   };
   const denied = ss.remote && !ss.s && !ss.loading;
   return (

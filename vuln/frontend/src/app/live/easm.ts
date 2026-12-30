@@ -20,9 +20,7 @@ import {
 /* ---------------------------------------------------------------- connection */
 export interface EasmStatus { lastCheck?: { at: string; ok: boolean; detail: string; user?: string; role?: string; version?: string; scanMode?: string; hidden?: string[] }; lastSync?: string }
 export const easmConnSlice = createSlice<EasmStatus>("easm4.status", () => ({}), { persist: false, live: "shared" });
-/** Console in demo mode (no backend): sample data. */
-export const easmSampleSlice = createSlice<boolean>("easm3.sample", () => false, { persist: false, live: "shared" });
-/** The console API the EASM routes live on ("" in demo mode). */
+/** The console API the EASM routes live on. */
 export const easmBase = () => backendBase();
 export const isRemote = () => !!easmBase();
 /** Address of a file the EASM API serves (screenshots), usable in <img src> / <a href>: carries the session token. */
@@ -35,7 +33,6 @@ export function easmFileUrl(path: string) {
 
 export interface EaResult<T = unknown> { ok: boolean; status: number; data?: T; error?: string; ms?: number }
 export async function easmFetch<T = unknown>(path: string, init: { method?: string; body?: unknown; background?: boolean; timeoutSec?: number } = {}): Promise<EaResult<T>> {
-  if (!easmBase()) return { ok: false, status: 0, error: "Demo mode: connect the console backend to use External ASM" };
   const r = await backendFetch<T>("/api/easm" + path, { method: init.method, body: init.body, background: init.background, timeoutSec: init.timeoutSec });
   if (r.ok) return { ok: true, status: r.status, data: r.data, ms: r.ms };
   const error = r.status === 403 ? "Your console role can't do this in External ASM (an admin can)" : r.error;

@@ -1,13 +1,12 @@
 """Alerts: one feed of recent alerts from CrowdStrike (Alerts API, stored on each sync), Seceon NDR (webhook / upload,
-stored) and Splunk Enterprise Security notable events (asked live, cached for a minute; simulated in sample mode).
+stored) and Splunk Enterprise Security notable events (asked live, cached for a minute).
 Each alert is linked to the asset it concerns (hostname / agent / IP -> the asset registry: name, LOB, internet exposure)."""
-import hashlib
 import time
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Query, Request
 
-from . import config, db, splunk
+from . import db, splunk
 from .exporter import xlsx_response
 
 router = APIRouter()
@@ -28,23 +27,7 @@ def _splunk_rows(d_from, d_to):
         return hit[1], hit[2]
     cfg = splunk.settings()
     rows, err = [], None
-    if config.DEMO:
-        with db.get_conn() as c:
-            hosts = db.rows(c, "SELECT hostname, connection_ip FROM hosts WHERE console_state='active' ORDER BY aid LIMIT 400")
-        start = datetime.strptime(d_from, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-        span = max(1, (datetime.strptime(d_to, "%Y-%m-%d").replace(tzinfo=timezone.utc) - start).days + 1)
-        now = datetime.now(timezone.utc)
-        for k in range(min(400, span * 9)):
-            h = int(hashlib.md5(f"{d_from}{k}".encode()).hexdigest(), 16)
-            host = hosts[h % len(hosts)] if hosts else {"hostname": "", "connection_ip": ""}
-            rule, urg, cat = splunk.DEMO_RULES[(h >> 5) % len(splunk.DEMO_RULES)]
-            t = start + timedelta(minutes=(h >> 11) % (span * 1440))
-            if t > now:
-                continue
-            rows.append({"created_at": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "name": rule, "severity": urg.title(), "category": cat,
-                         "src": "", "dest": host["connection_ip"], "host": host["hostname"], "status": ["New", "In Progress", "Closed"][(h >> 3) % 3],
-                         "owner": ["", "Rahul Verma", "Neha Kapoor", "Vikram Rao"][(h >> 7) % 4]})
-    elif not cfg["url"]:
+    if not cfg["url"]:
         err = "Splunk is not connected"
     else:
         spl = ('search index=notable | eval t=strftime(_time, "%Y-%m-%dT%H:%M:%SZ") '
@@ -129,7 +112,7 @@ def alerts(request: Request, date_from: str = Query("", alias="from"), date_to: 
             "summary": {"total": len(allr), "by_source": by_src, "by_severity": by_sev,
                         "open": sum(1 for r in allr if not any(w in str(r["status"] or "").lower() for w in ("closed", "resolved"))),
                         "exposed": sum(1 for r in allr if r["exposed"]), "crit_high": sum(1 for r in allr if r["severity"] in ("Critical", "High"))},
-            "by_day": sorted(by_day.values(), key=lambda x: x["day"]), "splunk_error": sp_err, "demo": config.DEMO}
+            "by_day": sorted(by_day.values(), key=lambda x: x["day"]), "splunk_error": sp_err}
 
 
 @router.get("/api/alerts/export")
@@ -156,25 +139,22 @@ def alerts_status():
         n = db.one(c, "SELECT COUNT(*) n, MAX(created_at) newest, MAX(received_at) received FROM ndr_alerts")
     cfg = splunk.settings()
     cs_ok = falcon.is_configured()
-    cs_reason = (None if d["n"] else "CrowdStrike is not connected (Sync & settings)" if not cs_ok and not config.DEMO
-                 else "No sync has run yet" if not run and not config.DEMO
+    cs_reason = (None if d["n"] else "CrowdStrike is not connected (Sync & settings)" if not cs_ok
+                 else "No sync has run yet" if not run
                  else f"Last sync: {step['message']}" if step and step["level"] in ("warn", "warning", "error")
-                 else "The last sync fetched no alerts: the console had none in the window, or the API client lacks Alerts: Read" if not config.DEMO else None)
-    return {"crowdstrike": {"configured": cs_ok or config.DEMO, "stored": d["n"] or 0, "newest": d["newest"], "fetched_at": d["fetched"],
+                 else "The last sync fetched no alerts: the console had none in the window, or the API client lacks Alerts: Read")
+    return {"crowdstrike": {"configured": cs_ok, "stored": d["n"] or 0, "newest": d["newest"], "fetched_at": d["fetched"],
                             "last_step": step, "last_sync": run, "reason": cs_reason},
-            "splunk": {"configured": bool(cfg["url"]) or config.DEMO, "reason": None if cfg["url"] or config.DEMO else "Splunk is not connected (Integrations)"},
-            "ndr": {"configured": bool(db.get_settings().get("seceon_webhook_token")) or (n["n"] or 0) > 0 or config.DEMO, "stored": n["n"] or 0,
+            "splunk": {"configured": bool(cfg["url"]), "reason": None if cfg["url"] else "Splunk is not connected (Integrations)"},
+            "ndr": {"configured": bool(db.get_settings().get("seceon_webhook_token")) or (n["n"] or 0) > 0, "stored": n["n"] or 0,
                     "newest": n["newest"], "received_at": n["received"],
-                    "reason": None if n["n"] else "No Seceon alert received yet: set up the webhook or upload an export (Integrations)"},
-            "demo": config.DEMO}
+                    "reason": None if n["n"] else "No Seceon alert received yet: set up the webhook or upload an export (Integrations)"}}
 
 
 @router.post("/api/alerts/fetch")
 def alerts_fetch():
     """Pull CrowdStrike alerts now (no full sync) and say exactly what happened."""
     from . import detections, falcon
-    if config.DEMO:
-        return {"ok": True, "message": "Sample data mode: alerts are simulated, nothing to fetch"}
     if not falcon.is_configured():
         return {"ok": False, "message": "CrowdStrike is not connected: add the API client under Sync & settings"}
     days = int(db.get_settings().get("detections_days") or 30)

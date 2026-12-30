@@ -12,7 +12,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { Icon } from "../../ui/icons";
 import { Badge, Callout, PageLoading, Progress, Spinner, Toggle, useToast } from "../../ui/kit";
-import { isLive } from "../../live/sync";
 import { useLiveSession, LiveBadge } from "../../live/ui";
 import * as api from "../../live/api";
 import { inBackground } from "../../data/platform";
@@ -52,34 +51,6 @@ function feedState(f: IntelFeedStatus, intervalHours: number): { tone: string; l
   return { tone: "low", label: "OK" };
 }
 
-/* ------------------------------------------------------------------ demo sample */
-const iso = (msAgo: number, now: number) => new Date(now - msAgo).toISOString();
-export function demoIntelStatus(now = Date.now()): IntelStatus {
-  const started = now - 5 * HOUR - 12 * 60_000;
-  return {
-    offline: false,
-    interval_hours: 24,
-    next_run_at: new Date(started + 24 * HOUR).toISOString(),
-    job: {
-      status: "complete", trigger: "scheduled", phase: "Done", started_at: iso(now - started, now),
-      finished_at: iso(now - started - 6 * 60_000 - 41_000, now), updated_at: iso(now - started - 6 * 60_000 - 41_000, now),
-      error: null, open_cves: 1912,
-      summary: { open_cves: 1912, kev_changed: ["CVE-2026-20127", "CVE-2026-1340"], epss_changed: 23, nvd_changed: 11, cves_changed: 36, vulns_rescored: 58 },
-    },
-    feeds: [
-      { feed: "cisa_kev", label: "CISA KEV catalog", description: "Known exploited vulnerabilities (whole catalog)",
-        last_attempt_at: iso(5 * HOUR + 12 * 60_000, now), last_success_at: iso(5 * HOUR + 12 * 60_000 - 2_400, now), age_hours: 5.2,
-        last_error: null, ok: true, item_count: 1486, cached_count: 1486, cves_changed: 2, vulns_rescored: 9, duration_seconds: 2.4 },
-      { feed: "epss", label: "FIRST EPSS", description: "Exploit prediction score of every CVE on an open vulnerability",
-        last_attempt_at: iso(5 * HOUR + 11 * 60_000, now), last_success_at: iso(5 * HOUR + 10 * 60_000, now), age_hours: 5.17,
-        last_error: null, ok: true, item_count: 1874, cached_count: 2390, cves_changed: 23, vulns_rescored: 41, duration_seconds: 38.6 },
-      { feed: "nvd", label: "NVD CVSS", description: "CVSS base score for CVEs that still have none",
-        last_attempt_at: iso(5 * HOUR + 10 * 60_000, now), last_success_at: iso(5 * HOUR + 4 * 60_000, now), age_hours: 5.07,
-        last_error: "128 CVE(s) still without CVSS are left for the next run (NVD rate limit)", ok: true, item_count: 50,
-        cached_count: 2207, cves_changed: 11, vulns_rescored: 12, duration_seconds: 352.0 },
-    ],
-  };
-}
 
 /** Demo refresh: walks the same phases as the backend job, then marks every feed fresh. */
 function summaryText(job: IntelRefreshJob): string {
@@ -95,34 +66,23 @@ function summaryText(job: IntelRefreshJob): string {
   return `${parts.join(" · ")} — ${fmtNum(s.vulns_rescored ?? 0)} open vulnerabilit${s.vulns_rescored === 1 ? "y" : "ies"} rescored`;
 }
 
-/* ------------------------------------------------------------------ new vulnerabilities */
-export function demoNewCveStatus(now = Date.now()): NewCveStatus {
-  return {
-    pending_cves: 14, running: false, refresh_running: false, offline: false,
-    last_run_at: iso(3 * HOUR + 20 * 60_000, now), last_success_at: iso(3 * HOUR + 19 * 60_000, now), last_result: "ok",
-    last_error: null, last_warning: null, last_cves: 31, last_cves_changed: 27,
-  };
-}
 
 /**
  * "Sync new vulnerabilities": CVEs on open vulnerabilities that have no EPSS / CVSS / KEV data yet
  * (new scan imports, new advisories for estate products, CVEs a case watches). Ingestion enriches
  * them right away and the intel scheduler picks up stragglers; this card shows what is pending and
- * runs it now. Live: GET /api/intel/new-cves/status, POST /api/intel/new-cves. Demo: simulated.
+ * runs it now. Live: GET /api/intel/new-cves/status, POST /api/intel/new-cves.
  */
 function NewCveSync({ admin, now }: { admin: boolean; now: number }) {
-  const live = isLive();
   const toast = useToast();
-  const [st, setSt] = useState<NewCveStatus | null>(() => (live ? null : demoNewCveStatus()));
+  const [st, setSt] = useState<NewCveStatus | null>(() => (null));
   const [err, setErr] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const runningRef = useRef(false);
   runningRef.current = !!st?.running;
   const was = useRef(false);
-  const demoTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    if (!live) return () => window.clearTimeout(demoTimer.current);
     let alive = true;
     let timer: number | undefined;
     let first = true;
@@ -134,29 +94,19 @@ function NewCveSync({ admin, now }: { admin: boolean; now: number }) {
     };
     void tick();
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [live]);
+  }, []);
 
   useEffect(() => {
     if (!st) return;
-    if (was.current && !st.running && live) {
+    if (was.current && !st.running) {
       if (st.last_result === "failed") toast(`New-vulnerability sync failed: ${st.last_error ?? "unknown error"}`, "alert");
       else toast(`New vulnerabilities synced: ${fmtNum(st.last_cves)} CVE${st.last_cves === 1 ? "" : "s"}, ${fmtNum(st.last_cves_changed)} with new intel`, "checkCircle");
     }
     was.current = st.running;
-  }, [st, live, toast]);
+  }, [st, true, toast]);
 
   const run = async () => {
     if (!st) return;
-    if (!live) {
-      const pending = st.pending_cves;
-      setSt({ ...st, running: true });
-      demoTimer.current = window.setTimeout(() => {
-        const at = new Date().toISOString();
-        setSt((s) => (s ? { ...s, running: false, pending_cves: 0, last_run_at: at, last_success_at: at, last_result: "ok", last_error: null, last_cves: pending, last_cves_changed: Math.max(0, pending - 3) } : s));
-        toast(`New vulnerabilities synced: ${pending} CVE${pending === 1 ? "" : "s"}, ${Math.max(0, pending - 3)} with new intel`, "checkCircle");
-      }, 2500);
-      return;
-    }
     setStarting(true);
     try {
       const r = await api.newCves.run();
@@ -216,27 +166,8 @@ const SYNC_SOURCES: [string, string, string][] = [
   ["new_cves", "New CVE lookup", "EPSS and NVD for CVEs a scan just brought in"],
   ["rescore", "Rescore", "Open vulnerabilities whose intel changed"],
 ];
-const DEMO_SYNC_RESULT: Record<string, [SyncAllSource["status"], string, number | null]> = {
-  crowdstrike_hosts: ["success", "4,812 sensor hosts, 4,377 assets have a sensor", 4812],
-  crowdstrike_cves: ["success", "1,204 CVEs looked up, 1,188 rated", 1188],
-  cisa_kev: ["success", "1,402 entries, 3 new", 1402],
-  epss: ["success", "2,315 CVEs scored", 2315],
-  nvd: ["success", "212 records updated", 212],
-  exploit_refs: ["success", "38 CVEs with new exploit references", 38],
-  vulncheck_kev: ["skipped", "No VulnCheck API token saved", null],
-  new_cves: ["success", "Every open CVE already has its intel", 0],
-  rescore: ["success", "164 open vulnerabilities rescored", 164],
-};
 function syncRows(status: SyncAllSource["status"] = "pending"): SyncAllSource[] {
   return SYNC_SOURCES.map(([key, label, description]) => ({ key, label, description, status, message: null, items: null, finished_at: null }));
-}
-export function demoSyncAll(now = Date.now()): SyncAllState {
-  const at = new Date(now - 3 * HOUR).toISOString();
-  return {
-    status: "complete", started_at: new Date(now - 3 * HOUR - 240_000).toISOString(), finished_at: at, phase: "Done",
-    counts: { success: 8, skipped: 1, warning: 0, failed: 0 },
-    sources: syncRows().map((r) => { const [st, m, n] = DEMO_SYNC_RESULT[r.key]; return { ...r, status: st, message: m, items: n, finished_at: at }; }),
-  };
 }
 const SYNC_TONE: Record<SyncAllSource["status"], string | undefined> = { success: "low", warning: "med", failed: "crit", skipped: undefined, pending: undefined, running: "accent" };
 const SYNC_LABEL: Record<SyncAllSource["status"], string> = { success: "Success", warning: "Warning", failed: "Failed", skipped: "Skipped", pending: "Waiting", running: "Running" };
@@ -245,19 +176,16 @@ const SYNC_LABEL: Record<SyncAllSource["status"], string> = { success: "Success"
  *  lookup and the rescore), with a result row for each. Live: POST /api/intel/sync-all, polled
  *  at /api/intel/sync-all/status. Results stay in the cache tables the scores read. */
 function SyncAllSection({ admin, now, offline, onDone }: { admin: boolean; now: number; offline: boolean; onDone: () => void }) {
-  const live = isLive();
   const toast = useToast();
-  const [st, setSt] = useState<SyncAllState | null>(() => (live ? null : demoSyncAll()));
+  const [st, setSt] = useState<SyncAllState | null>(() => (null));
   const [err, setErr] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const running = st?.status === "running";
   const runningRef = useRef(running);
   runningRef.current = running;
   const was = useRef(false);
-  const demoTimers = useRef<number[]>([]);
 
   useEffect(() => {
-    if (!live) return () => demoTimers.current.forEach((t) => window.clearTimeout(t));
     let alive = true;
     let timer: number | undefined;
     let first = true;
@@ -268,7 +196,7 @@ function SyncAllSection({ admin, now, offline, onDone }: { admin: boolean; now: 
     };
     void tick();
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [live]);
+  }, []);
 
   useEffect(() => {
     if (!st) return;
@@ -282,21 +210,6 @@ function SyncAllSection({ admin, now, offline, onDone }: { admin: boolean; now: 
   }, [st, running, toast, onDone]);
 
   const start = async () => {
-    if (!live) {
-      const rows = syncRows();
-      setSt({ status: "running", started_at: new Date().toISOString(), phase: "Starting", sources: rows });
-      SYNC_SOURCES.forEach(([key, label], i) => {
-        demoTimers.current.push(window.setTimeout(() => setSt((s) => {
-          if (!s) return s;
-          const at = new Date().toISOString();
-          const sources = s.sources.map((r, j) => j === i ? { ...r, status: DEMO_SYNC_RESULT[key][0], message: DEMO_SYNC_RESULT[key][1], items: DEMO_SYNC_RESULT[key][2], finished_at: at }
-            : j === i + 1 ? { ...r, status: "running" as const } : r);
-          const last = i === SYNC_SOURCES.length - 1;
-          return last ? { ...demoSyncAll(Date.now() + 3 * HOUR), started_at: s.started_at } : { ...s, phase: SYNC_SOURCES[i + 1]?.[1] ?? label, sources };
-        }), 450 * (i + 1)));
-      });
-      return;
-    }
     setStarting(true);
     try { setSt(await api.intel.syncAll()); }
     catch (e) { toast(msg(e), "alert"); }
@@ -363,12 +276,6 @@ function SyncAllSection({ admin, now, offline, onDone }: { admin: boolean; now: 
   );
 }
 
-/**
- * Vendor advisory sources (CSAF, OSV, GitHub, MSRC, PSIRT RSS): each syncs on its own interval,
- * daily by default, run by the same scheduler as the intel refresh. New advisories that touch the
- * estate show up in Vulnerabilities → New this week. Live: GET /api/advisories/sources.
- */
-const DEMO_ADV_SOURCES: [string, string, number][] = [["crowdstrike", "CrowdStrike Spotlight remediations", 1], ["csaf", "CSAF providers (Cisco, Nokia, Red Hat, Siemens)", 5], ["osv", "OSV.dev", 3], ["ghsa", "GitHub advisories", 4], ["msrc", "Microsoft MSRC", 6], ["rss", "PSIRT RSS (Ericsson, Juniper, Fortinet)", 2]];
 function AdvisoryEditor({ source, onClose, onSaved }: {
   source: api.AdvisorySourceStatus; onClose: () => void; onSaved: () => void;
 }) {
@@ -447,12 +354,8 @@ export function shortFeedError(text: string): { line: string; cert: boolean } {
 export interface AdvisorySummary { master: boolean; on: number; total: number; failing: number; advisories: number; phase: string }
 
 function AdvisorySources({ admin, now, onSummary }: { admin: boolean; now: number; onSummary?: (s: AdvisorySummary) => void }) {
-  const live = isLive();
   const toast = useToast();
-  const [rows, setRows] = useState<api.AdvisorySourceStatus[] | null>(() => (live ? null : DEMO_ADV_SOURCES.map(([source, label, h]) => ({
-    source, feed: source, label, enabled: source !== "osv", interval_hours: 24, last_attempt_at: new Date(now - h * HOUR).toISOString(), last_success_at: new Date(now - h * HOUR).toISOString(),
-    last_error: null, ok: true, item_count: 0, next_run_at: new Date(now + (24 - h) * HOUR).toISOString(), advisories: h * 37,
-  }))));
+  const [rows, setRows] = useState<api.AdvisorySourceStatus[] | null>(() => (null));
   const [master, setMaster] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -465,7 +368,6 @@ function AdvisorySources({ admin, now, onSummary }: { admin: boolean; now: numbe
   const [gh, setGh] = useState<api.ApiKeyStatus | null>(null);
   const [ghDraft, setGhDraft] = useState("");
   useEffect(() => {
-    if (!live) return;
     let alive = true;
     let timer: number | undefined;
     let first = true;
@@ -491,7 +393,7 @@ function AdvisorySources({ admin, now, onSummary }: { admin: boolean; now: numbe
     };
     void poll();
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [live, refresh]);
+  }, [refresh]);
   const ordered = rows ? [...rows].sort((a, b) => ADV_ORDER.indexOf(a.source) - ADV_ORDER.indexOf(b.source)) : null;
   useEffect(() => {
     if (!rows || !onSummary) return;
@@ -503,12 +405,10 @@ function AdvisorySources({ admin, now, onSummary }: { admin: boolean; now: numbe
   }, [rows, master, phase, onSummary]);
 
   const sync = async () => {
-    if (!live) { toast("Demo data: advisories are seeded, nothing to sync", "info"); return; }
     setBusy(true);
     try { await api.advisories.sync(); setPhase("Queued"); setRefresh((x) => x + 1); toast("Advisory sync started", "refresh"); } catch (e) { toast(msg(e), "alert"); } finally { setBusy(false); }
   };
   const flip = async (r: api.AdvisorySourceStatus, on: boolean) => {
-    if (!live) { setRows((l) => l?.map((x) => (x.source === r.source ? { ...x, enabled: on } : x)) ?? l); return; }
     setToggling(r.source);
     try {
       await api.advisories.updateSource(r.source, { enabled: on });
@@ -517,7 +417,6 @@ function AdvisorySources({ admin, now, onSummary }: { admin: boolean; now: numbe
     } catch (e) { toast(msg(e), "alert"); } finally { setToggling(null); setRefresh((x) => x + 1); }
   };
   const flipMaster = async (on: boolean) => {
-    if (!live) { setMaster(on); return; }
     setToggling("*");
     try { await api.advisories.putSettings({ master_enabled: on }); setMaster(on); toast(on ? "Vendor advisories turned on" : "Vendor advisories turned off. Nothing syncs until you turn them on.", "checkCircle"); }
     catch (e) { toast(msg(e), "alert"); } finally { setToggling(null); setRefresh((x) => x + 1); }
@@ -561,14 +460,14 @@ function AdvisorySources({ admin, now, onSummary }: { admin: boolean; now: numbe
                       <div className="row" style={{ gap: 6 }}><span className="strong">{r.label}</span>{r.needs_network === false && <Badge tone="low">Local</Badge>}</div>
                       <div className="small muted">{info.text}</div>
                     </div>
-                    {admin && live ? <Toggle on={r.enabled} label={`${r.label} on`} onChange={(v) => { if (!toggling) void flip(r, v); }} /> : !live ? <Toggle on={r.enabled} label={`${r.label} on`} onChange={(v) => void flip(r, v)} /> : null}
+                    {admin && true ? <Toggle on={r.enabled} label={`${r.label} on`} onChange={(v) => { if (!toggling) void flip(r, v); }} /> : null}
                   </div>
                   <div className="if-src-meta">
                     {!r.enabled ? <Badge>Off</Badge> : r.configured === false ? <Badge>Needs setup</Badge> : !r.last_attempt_at ? <Badge>Not synced yet</Badge> : failed ? <Badge tone="crit">Failed</Badge> : r.last_error ? <Badge tone="med">Partial</Badge> : <Badge tone="low">OK</Badge>}
                     <span><b>{(r.advisories ?? 0).toLocaleString()}</b> advisories</span>
                     <span>{r.last_success_at ? `synced ${relTime(r.last_success_at, now)}` : "never synced"}</span>
                     {r.enabled && r.configured !== false && <span>{!r.interval_hours ? "manual" : r.interval_hours === 24 ? "daily" : `every ${r.interval_hours} h`}</span>}
-                    {live && admin && <button className="btn ghost sm" style={{ marginLeft: "auto" }} disabled={!!editing || busy || !!phase} onClick={() => setEditing(r)} aria-label={`Configure ${r.label}`}><Icon name="settings" size={12} /> Settings</button>}
+                    {admin && <button className="btn ghost sm" style={{ marginLeft: "auto" }} disabled={!!editing || busy || !!phase} onClick={() => setEditing(r)} aria-label={`Configure ${r.label}`}><Icon name="settings" size={12} /> Settings</button>}
                   </div>
                   {e && r.enabled && <div className={"small " + (r.ok ? "muted" : "")} style={{ color: r.ok ? undefined : "var(--crit)" }}><Icon name={e.cert ? "lock" : "alert"} size={12} /> {e.line}</div>}
                 </div>
@@ -577,7 +476,7 @@ function AdvisorySources({ admin, now, onSummary }: { admin: boolean; now: numbe
           </div>
         )}
       </Section>
-      {live && admin && (
+      {admin && (
         <Section title="GitHub token" icon="key" sub="Optional. Raises GitHub's rate limit for the GitHub advisories source. Stored on the backend and never shown again.">
           <div className="row wrap" style={{ gap: 8 }}>
             <input className="input" type="password" autoComplete="off" placeholder={gh?.configured ? `Stored (${gh.hint ?? "hidden"}). Type to replace` : "Paste a GitHub token"} value={ghDraft} onChange={(e) => setGhDraft(e.target.value)} style={{ width: 320 }} aria-label="GitHub token" />
@@ -592,26 +491,23 @@ function AdvisorySources({ admin, now, onSummary }: { admin: boolean; now: numbe
 
 /** API keys for the prioritization feeds: stored masked on the backend, never shown again. */
 function IntelKeys({ admin }: { admin: boolean }) {
-  const live = isLive();
   const toast = useToast();
   const [keys, setKeys] = useState<{ nvd_key?: api.ApiKeyStatus | null; vulncheck_key: api.ApiKeyStatus; greynoise_key: api.ApiKeyStatus } | null>(
-    () => (live ? null : { nvd_key: { configured: false }, vulncheck_key: { configured: false }, greynoise_key: { configured: false } }));
+    () => (null));
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [err, setErr] = useState<string | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   useEffect(() => {
-    if (!live) return;
     let alive = true;
     api.intel.keys().then((k) => { if (alive) setKeys(k); }).catch((e) => { if (alive) setErr(msg(e)); });
     return () => { alive = false; };
-  }, [live]);
+  }, []);
   const ROWS: { id: "nvd" | "vulncheck" | "greynoise"; label: string; help: string }[] = [
     { id: "nvd", label: "NVD API key", help: "Raises NVD's limit from 5 to 50 requests per 30 seconds, so CVSS for new CVEs arrives about ten times faster. Free from nvd.nist.gov." },
     { id: "vulncheck", label: "VulnCheck API key", help: "Adds VulnCheck KEV: exploited CVEs that CISA's list does not have yet." },
     { id: "greynoise", label: "GreyNoise API key", help: "Adds whether a CVE is being scanned for or exploited on the internet right now." },
   ];
   const save = async (id: string, clear = false) => {
-    if (!live) { toast("Demo data: keys are not stored", "info"); return; }
     setSaving(id);
     try {
       const r = await api.intel.setKeys(clear ? { [`clear_${id}_api_key`]: true } : { [`${id}_api_key`]: (draft[id] ?? "").trim() });
@@ -647,11 +543,10 @@ function IntelKeys({ admin }: { admin: boolean }) {
 
 /* ------------------------------------------------------------------ page */
 export function IntelFeedsPage() {
-  const live = isLive();
   const session = useLiveSession();
-  const admin = !live || session?.user?.role === "admin";
+  const admin = session?.user?.role === "admin";
   const toast = useToast();
-  const [status, setStatus] = useState<IntelStatus | null>(() => (live ? null : demoIntelStatus()));
+  const [status, setStatus] = useState<IntelStatus | null>(() => (null));
   const [loadError, setLoadError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [interval, setIntervalDraft] = useState<string>("");
@@ -664,11 +559,10 @@ export function IntelFeedsPage() {
   const testSource = (id: string) => setTestReq((r) => ({ id, n: (r?.n ?? 0) + 1 }));
   const [params] = useSearchParams();
   const toAdvisories = params.get("half") === "advisories";
-  const reload = useCallback(() => { if (live) void api.intel.status().then(setStatus).catch(() => undefined); }, [live]);
+  const reload = useCallback(() => { void api.intel.status().then(setStatus).catch(() => undefined); }, []);
 
   // Live: poll the status - every 2 s while a refresh runs, every 30 s otherwise.
   useEffect(() => {
-    if (!live) return;
     let alive = true;
     let timer: number | undefined;
     let first = true;
@@ -687,7 +581,7 @@ export function IntelFeedsPage() {
     };
     void tick();
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [live]);
+  }, []);
 
   // Ages tick on their own; the demo refresh is cancelled when leaving the page.
   useEffect(() => { const t = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(t); }, []);
@@ -696,21 +590,16 @@ export function IntelFeedsPage() {
   // A live refresh that finishes while the page is open is announced once.
   useEffect(() => {
     if (!status) return;
-    if (wasRunning.current && !running && live) {
+    if (wasRunning.current && !running) {
       if (status.job.status === "complete") toast(`Threat intel refreshed: ${summaryText(status.job)}`, "checkCircle");
       else if (status.job.status === "failed") toast(`Threat intel refresh failed: ${status.job.error ?? "unknown error"}`, "alert");
     }
     wasRunning.current = running;
-  }, [running, status, live, toast]);
+  }, [running, status, true, toast]);
 
   const saveInterval = async () => {
     const hours = Number(interval);
     if (!Number.isFinite(hours) || hours < 0 || hours > 168) { toast("Enter 0 to 168 hours (0 turns the schedule off).", "alert"); return; }
-    if (!live) {
-      setStatus((s) => (s ? { ...s, interval_hours: hours, next_run_at: hours > 0 && s.job.started_at ? new Date(new Date(s.job.started_at).getTime() + hours * HOUR).toISOString() : null } : s));
-      toast(hours > 0 ? `Feeds refresh every ${hours} h` : "Scheduled refresh turned off", "checkCircle");
-      return;
-    }
     setSavingInterval(true);
     try {
       await api.intel.setInterval(hours);
@@ -843,9 +732,8 @@ export function IntelFeedsPage() {
  * live apart from the prioritization sources.
  */
 export function AdvisorySourcesPage() {
-  const live = isLive();
   const session = useLiveSession();
-  const admin = !live || session?.user?.role === "admin";
+  const admin = session?.user?.role === "admin";
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const t = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(t); }, []);
   return (

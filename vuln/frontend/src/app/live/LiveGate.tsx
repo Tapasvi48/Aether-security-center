@@ -1,12 +1,11 @@
 /**
- * Live mode sign-in. Decides what the console shows once a backend is configured: first-run setup
+ * Sign-in. Decides what the console shows: first-run setup
  * (the backend says setup_required), sign-in (local, Active Directory or the Aether Portal), a forced password
  * change, the partner portal only (OEM / MSP accounts), or the full console. Signs out on a 401.
- * With no backend configured none of this renders: the console stays on demo data.
  */
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Mark, Icon } from "../ui/icons";
-import { backendBase, backendSlice, setBackendToken, SIGNED_OUT_EVENT } from "../data/platform";
+import { backendBase, setBackendToken, SIGNED_OUT_EVENT } from "../data/platform";
 import * as api from "./api";
 import { applyUser, clearLive, loadAll } from "./sync";
 import "./live.css";
@@ -59,9 +58,6 @@ function AuthCard({ title, sub, children }: { title: string; sub: ReactNode; chi
         <p className="lv-auth-sub">{sub}</p>
         {children}
       </div>
-      <button className="lv-auth-demo" onClick={() => { backendSlice.set((b) => ({ ...b, baseUrl: "", forceDemo: true })); window.location.reload(); }}>
-        Use the demo instead (no backend)
-      </button>
     </div>
   );
 }

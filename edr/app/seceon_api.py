@@ -16,13 +16,11 @@ REST API guide of the installed version). Field names are mapped leniently by al
 so a different spelling of a field usually needs no change.
 
 Alerts pulled over the API go to the same ndr_alerts table as the webhook / upload ones and are de-duplicated with them by
-Seceon's alert id. Nothing is ever sent anywhere except the Seceon URL configured here. Sample-data mode (DEMO=1, Seceon not
-configured) simulates every dataset, matched to the sample inventory plus unknown devices."""
+Seceon's alert id. Nothing is ever sent anywhere except the Seceon URL configured here."""
 import hashlib
 import ipaddress
 import json
 import os
-import random
 import re
 import threading
 import time
@@ -273,16 +271,12 @@ def configured(c=None):
     return bool(c["url"]) and _has_auth(c)
 
 
-def simulated(c=None):
-    return config.DEMO and not configured(c)
-
-
 def public_config():
     """The API settings for the browser: secrets reported as *_set booleans, never their values."""
     c, st = cfg(), state()
     out = {k: v for k, v in c.items() if k not in ("api_key", "token", "password", "client_secret", "datasets")}
     out.update(api_key_set=bool(c["api_key"]), token_set=bool(c["token"]), password_set=bool(c["password"]),
-               client_secret_set=bool(c["client_secret"]), configured=configured(c), simulated=simulated(c), demo=config.DEMO,
+               client_secret_set=bool(c["client_secret"]), configured=configured(c),
                datasets=[{"key": k, **{f: d[f] for f in ("label", "enabled", "path", "default_path", "list_path", "since_param", "params")}}
                          for k, d in c["datasets"].items()],
                last_pull=st.get("sync_at"), last_pull_ok=st.get("sync_ok"), last_test=st.get("test_at"), last_test_ok=st.get("test_ok"),
@@ -908,7 +902,6 @@ def run_sync(full=False, trigger="manual", wait=False):
 
 def _worker(full, trigger):
     c = cfg()
-    sim = simulated(c)
     st = state()
     errs, ok, upd = [], True, {}
     with db.get_conn() as d:
@@ -917,14 +910,9 @@ def _worker(full, trigger):
         known = known_ips(d)
     client, dead = None, None
     try:
-        if not sim:
-            client = Client(c)
+        client = Client(c)
     except SeceonError as e:
         dead = str(e)
-    rng = random.Random(int(time.time() // 60))
-    if sim:
-        with db.get_conn() as d:
-            pool = demo_pool(d)
     for ds in ORDER:
         d_cfg = c["datasets"][ds]
         if not d_cfg["enabled"]:
@@ -936,11 +924,8 @@ def _worker(full, trigger):
         t0, started = time.time(), now()
         _set(ds, status="running")
         try:
-            if sim:
-                items, pages, trunc = DEMO_FNS[ds](rng, *pool), 1, False
-            else:
-                since = _since(ds, st, c, full)
-                items, pages, trunc = client.fetch(d_cfg, since)
+            since = _since(ds, st, c, full)
+            items, pages, trunc = client.fetch(d_cfg, since)
             with db.get_conn() as d:
                 ensure(d)
                 n = STORE[ds](d, items, known)
@@ -971,7 +956,7 @@ def _worker(full, trigger):
         _set("trend", status="done", detail="daily counts saved")
     if client is not None:
         upd["requests"] = client.requests
-    msg = "; ".join(errs) if errs else ("Seceon sync complete (sample data)" if sim else "Seceon sync complete")
+    msg = "; ".join(errs) if errs else "Seceon sync complete"
     upd.update(sync_at=db.now_iso(), sync_ok=ok, sync_message=msg[:500])
     remember(upd)
     with db.get_conn() as d:
@@ -1015,13 +1000,10 @@ def start_scheduler():
 
 
 def _prep(c):
-    """Before a read: sample data on a sample database that has none yet; re-match when the asset registry was rebuilt."""
+    """Before a read: re-match when the asset registry was rebuilt."""
     ensure(c)
     from . import mirror
     if mirror.is_mirror():
-        return
-    if config.DEMO and not configured() and c.execute("SELECT 1 FROM seceon_runs LIMIT 1").fetchone() is None:
-        seed_demo(c)
         return
     if c.execute("SELECT 1 FROM seceon_assets LIMIT 1").fetchone() is None:
         return
@@ -1032,10 +1014,9 @@ def _prep(c):
 
 
 # ------------------------------------------------------------------ connector hub
-def hub_status(s=None, demo=None):
+def hub_status(s=None):
     """The Seceon entry of the Connectors overview: connected when the API test passed or a pull succeeded recently, or a webhook
     alert arrived in the last day."""
-    demo = config.DEMO if demo is None else demo
     c, st = cfg(), state()
     recent = iso(now() - timedelta(hours=24))
     pull_window = iso(now() - timedelta(minutes=max(60, 3 * (c["minutes"] or 15))))
@@ -1043,10 +1024,8 @@ def hub_status(s=None, demo=None):
                                 or bool(st.get("sync_ok") and (st.get("sync_at") or "") >= pull_window))
     hook_ok = bool(st.get("webhook_at") and st["webhook_at"] >= recent)
     token = bool((s or db.get_settings()).get("seceon_webhook_token"))
-    connected = api_ok or hook_ok or demo
-    if demo and not configured(c):
-        detail = "Sample data"
-    elif api_ok:
+    connected = api_ok or hook_ok
+    if api_ok:
         detail = f"API · last pull {(st.get('sync_at') or st.get('test_at') or '')[:16].replace('T', ' ')} UTC"
     elif configured(c):
         detail = "API configured · last pull failed" if st.get("sync_at") and not st.get("sync_ok") else "API configured · not pulled yet"
@@ -1054,7 +1033,7 @@ def hub_status(s=None, demo=None):
         detail = f"Webhook · last alert {st['webhook_at'][:16].replace('T', ' ')} UTC"
     else:
         detail = "Webhook ready" if token else "Not configured"
-    return {"configured": configured(c) or token or demo, "connected": connected, "detail": detail, "api_configured": configured(c),
+    return {"configured": configured(c) or token, "connected": connected, "detail": detail, "api_configured": configured(c),
             "webhook_ready": token, "last_pull": st.get("sync_at"), "last_pull_ok": st.get("sync_ok"), "last_test": st.get("test_at"),
             "last_test_ok": st.get("test_ok"), "last_webhook": st.get("webhook_at")}
 
@@ -1140,9 +1119,6 @@ def seceon_test(data: dict = Body(default={})):
     """Authenticate and read one record of every switched-on dataset: which endpoints answer, how many records, which field
     names the first record has (to check the mapping)."""
     c = cfg()
-    if simulated(c):
-        return {"ok": True, "simulated": True, "detail": "Sample data: Seceon is simulated (set the URL and credentials to connect)",
-                "checks": [{"dataset": k, "label": d["label"], "ok": True, "detail": "simulated"} for k, d in c["datasets"].items() if d["enabled"]]}
     try:
         cl = Client(c)
     except SeceonError as e:
@@ -1177,7 +1153,7 @@ def seceon_test(data: dict = Body(default={})):
 @router.post("/api/seceon/sync")
 def seceon_sync(data: dict = Body(default={})):
     c = cfg()
-    if not configured(c) and not config.DEMO:
+    if not configured(c):
         raise HTTPException(400, "Connect Seceon first: URL and credentials (Seceon NDR → Settings)")
     if not run_sync(full=bool((data or {}).get("full")), trigger="manual"):
         return {"ok": False, "message": "A Seceon pull is already running"}
@@ -1194,7 +1170,7 @@ def seceon_sync_status():
     if configured(c) and c["minutes"]:
         base = st.get("sync_at")
         nxt = iso(datetime.strptime(base, ISO).replace(tzinfo=timezone.utc) + timedelta(minutes=c["minutes"])) if base else db.now_iso()
-    return {**STATUS, "configured": configured(c), "simulated": simulated(c), "demo": config.DEMO, "minutes": c["minutes"],
+    return {**STATUS, "configured": configured(c), "minutes": c["minutes"],
             "last": {k: st.get(k) for k in ("sync_at", "sync_ok", "sync_message", "test_at", "test_ok", "webhook_at", "requests")
                      } | {f"{k}_ok": st.get(f"{k}_ok") for k in ORDER},
             "next": nxt, "runs": runs}
@@ -1550,7 +1526,7 @@ def seceon_summary():
     cov = {}
     for r in daily:
         cov.setdefault(r["day"], {"day": r["day"]})[r["metric"]] = r["n"]
-    return {"configured": configured(c), "simulated": simulated(c), "demo": config.DEMO, "minutes": c["minutes"],
+    return {"configured": configured(c), "minutes": c["minutes"],
             "last_pull": st.get("sync_at"), "last_pull_ok": st.get("sync_ok"), "last_message": st.get("sync_message"),
             "last_webhook": st.get("webhook_at"), "hub": hub_status(),
             "alerts": {"by_severity": sev, "open_7d": open_alerts, "trend": [trend[k] for k in sorted(trend)], "newest": last_alert[0],
@@ -1596,164 +1572,7 @@ def asset_context(c, ips, hosts, d_from, upto):
             "nedr_risk": max((r["risk_score"] for r in nedr if r["risk_score"] is not None), default=None)}
 
 
-# ------------------------------------------------------------------ sample data (DEMO=1, Seceon not configured)
-_EXT = [f"203.0.113.{i}" for i in range(200, 250)] + [f"192.0.2.{i}" for i in range(10, 60)]
-_ALERT_TYPES = [("Outbound C2 beaconing", "High", "Command and Control", "T1071"), ("SMB brute force", "Medium", "Credential Access", "T1110"),
-                ("Port scan from internal host", "Low", "Discovery", "T1046"), ("Data exfiltration over DNS", "Critical", "Exfiltration", "T1048"),
-                ("Connection to known malicious IP", "High", "Command and Control", "T1071"),
-                ("Lateral movement over RDP", "High", "Lateral Movement", "T1021"), ("Anomalous SSH login volume", "Medium", "Credential Access", "T1110"),
-                ("TOR exit node communication", "High", "Command and Control", "T1090"), ("Large upload to rare destination", "High", "Exfiltration", "T1567"),
-                ("Cleartext credentials on the wire", "Medium", "Credential Access", "T1040")]
-
-
-def demo_pool(c):
-    """Internal IPs (and names) of the sample inventory the simulated Seceon data is built on."""
-    ips = [r[0] for r in c.execute("SELECT ip FROM asset_registry WHERE ip LIKE '10.%' OR ip LIKE '172.16.%' ORDER BY ip")]
-    if not ips:
-        ips = [r[0] for r in c.execute("SELECT ip FROM inventory_current WHERE ip LIKE '10.%' ORDER BY ip")]
-    names = {r[0]: r[1] for r in c.execute("SELECT ip, name FROM asset_registry WHERE ip LIKE '10.%'")}
-    if not names:
-        names = {r[0]: r[1] for r in c.execute("SELECT ip, node_name FROM inventory_current WHERE ip LIKE '10.%'")}
-    return sorted(set(ips)) or [f"10.10.0.{i}" for i in range(10, 60)], names
-
-
-def _ago(rng, days):
-    return now() - timedelta(seconds=rng.uniform(0, days * 86400))
-
-
-def demo_alerts(rng, ips, names):
-    out = []
-    for k in range(90):
-        name, sev, tactic, tech = rng.choice(_ALERT_TYPES)
-        ip = rng.choice(ips) if rng.random() < 0.85 else f"10.99.{rng.randrange(1, 20)}.{rng.randrange(2, 250)}"
-        ext = rng.choice(_EXT)
-        lateral = tactic in ("Lateral Movement", "Credential Access", "Discovery")
-        peer = rng.choice(ips) if lateral else ext
-        out.append({"alertId": f"NDR-{rng.randrange(10**6, 10**7)}" if k % 3 else f"NDR-demo-{k}", "detectedAt": iso(_ago(rng, 14)),
-                    "severity": sev.lower(), "alertName": name, "mitre": {"tactic": tactic, "technique": tech},
-                    "source": {"ip": ip}, "sourceIp": ip, "destinationIp": peer, "status": rng.choice(["Open", "Open", "In Progress", "Closed"]),
-                    "description": f"{name}: {ip} → {peer}"})
-    return out
-
-
-def demo_incidents(rng, ips, names):
-    owners = ["Priya Sharma", "Arjun Mehta", "Wei Chen", "", ""]
-    out = []
-    for k in range(24):
-        name, sev, tactic, tech = rng.choice(_ALERT_TYPES)
-        involved = rng.sample(ips, min(len(ips), rng.randrange(1, 5)))
-        created = _ago(rng, 20)
-        out.append({"caseId": f"INC-{2400 + k}", "title": f"{name} — {len(involved)} host{'s' * (len(involved) > 1)}", "priority": sev,
-                    "state": rng.choice(["Open", "Open", "Investigating", "Closed", "Resolved"]), "assignee": rng.choice(owners),
-                    "killChainPhase": tactic, "techniqueId": tech, "createdAt": iso(created),
-                    "updatedAt": iso(min(now(), created + timedelta(hours=rng.uniform(1, 72)))),
-                    "alertCount": rng.randrange(2, 40), "affectedAssets": [{"ip": ip} for ip in involved] + [{"ip": rng.choice(_EXT)}],
-                    "description": f"Correlated {tactic.lower()} activity across {len(involved)} internal hosts."})
-    return out
-
-
-def demo_assets(rng, ips, names):
-    types = ["Server", "Workstation", "Network Device", "Printer", "IoT", "VoIP Phone", "Hypervisor"]
-    out = []
-    seen = rng.sample(ips, int(len(ips) * 0.82))
-    for ip in seen:
-        out.append({"ipAddress": ip, "hostName": names.get(ip, ""), "macAddress": "00:50:56:%02x:%02x:%02x" % (rng.randrange(256), rng.randrange(256), rng.randrange(256)),
-                    "osName": rng.choice(["Windows Server 2019", "RHEL 8", "Ubuntu 22.04", "Windows 10", "Cisco IOS", ""]),
-                    "deviceType": rng.choice(types[:3]), "riskScore": round(rng.uniform(5, 95), 1),
-                    "firstSeen": iso(_ago(rng, 200) - timedelta(days=30)),
-                    "lastSeen": iso(_ago(rng, 1) if rng.random() < 0.85 else _ago(rng, 40) - timedelta(days=8)), "zone": "DC-" + ip.split(".")[1]})
-    for k in range(70):   # devices on the network that no inventory lists
-        ip = f"10.99.{k // 20 + 1}.{k % 200 + 20}"
-        out.append({"ipAddress": ip, "hostName": rng.choice(["", "", f"unknown-{k:03d}", f"DESKTOP-{rng.randrange(1000, 9999)}"]),
-                    "macAddress": "3c:22:fb:%02x:%02x:%02x" % (rng.randrange(256), rng.randrange(256), rng.randrange(256)),
-                    "osName": rng.choice(["Windows 11", "Android", "Linux", "Embedded", ""]), "deviceType": rng.choice(types),
-                    "riskScore": round(rng.uniform(10, 99), 1), "firstSeen": iso(_ago(rng, 30)), "lastSeen": iso(_ago(rng, 2)),
-                    "vendor": rng.choice(["HP", "Dell", "Hikvision", "Cisco", "Raspberry Pi", "Apple"]), "zone": "Office-LAN"})
-    return out
-
-
-def demo_indicators(rng, ips, names):
-    out = []
-    kinds = ["Botnet C2", "Malware download", "Phishing", "TOR exit node", "Crypto mining pool", "Scanner"]
-    for k, ext in enumerate(rng.sample(_EXT, 40)):
-        out.append({"indicator": ext, "indicatorType": "ip", "threatType": rng.choice(kinds), "confidence": rng.choice(["high", "medium", "low"]),
-                    "severity": rng.choice(["High", "Medium", "Critical", "Low"]), "feed": rng.choice(["Seceon TI", "Abuse feed", "OTX"]),
-                    "firstSeen": iso(_ago(rng, 60)), "lastSeen": iso(_ago(rng, 7)), "hitCount": rng.randrange(1, 400),
-                    "internalIps": rng.sample(ips, rng.randrange(0, 4)) if k % 3 else []})
-    for k in range(25):
-        dom = f"{rng.choice(['update', 'cdn', 'login', 'files', 'sync'])}-{rng.randrange(100, 999)}.{rng.choice(['example', 'test', 'invalid'])}"
-        out.append({"ioc": dom, "type": "domain", "category": rng.choice(kinds), "confidence": "medium", "severity": rng.choice(["High", "Medium"]),
-                    "source": "Seceon TI", "lastSeen": iso(_ago(rng, 10)), "hits": rng.randrange(1, 90),
-                    "victims": [{"ip": ip} for ip in rng.sample(ips, rng.randrange(0, 3))]})
-    return out
-
-
-def demo_flows(rng, ips, names):
-    out = []
-    for _ in range(80):
-        src = rng.choice(ips)
-        if rng.random() < 0.6:
-            dst, port = rng.choice(_EXT), rng.choice(["443", "443", "80", "53", "22", "8443", "3389"])
-        else:
-            dst, port = rng.choice(ips), rng.choice(["445", "3389", "1433", "22", "389", "88"])
-        bo = int(rng.lognormvariate(17, 1.6))
-        out.append({"srcIp": src, "dstIp": dst, "bytesOut": bo, "bytesIn": int(bo * rng.uniform(0.05, 2)), "sessions": rng.randrange(1, 900),
-                    "packets": rng.randrange(100, 10**6), "dstPort": port, "protocol": "TCP" if port not in ("53",) else "UDP",
-                    "country": rng.choice(["", "US", "NL", "DE", "SG", "RU", "CN"]) if dst in _EXT else ""})
-    return out
-
-
-def demo_collectors(rng, ips=None, names=None):
-    out = []
-    for name, ip, typ in (("NDR-COLL-MUM-01", "10.40.0.5", "Flow collector"), ("NDR-COLL-MUM-02", "10.40.0.6", "Flow collector"),
-                          ("NDR-COLL-BLR-01", "10.40.1.5", "Flow collector"), ("LOG-COLL-DC-01", "10.40.0.9", "Log collector"),
-                          ("SENSOR-DMZ-01", "10.40.2.4", "Packet sensor")):
-        st = "Healthy" if rng.random() > 0.18 else rng.choice(["Degraded", "Disconnected"])
-        last = now() - timedelta(minutes=rng.uniform(0, 4) if st != "Disconnected" else rng.uniform(70, 300))
-        out.append({"collectorName": name, "ipAddress": ip, "collectorType": typ, "healthStatus": st,
-                    "eps": round(rng.uniform(800, 9000), 1) if st != "Disconnected" else 0, "lastEventTime": iso(last), "version": "9.4.2"})
-    return out
-
-
-DEMO_FNS = {"alerts": demo_alerts, "incidents": demo_incidents, "assets": demo_assets, "indicators": demo_indicators,
-            "flows": demo_flows, "collectors": demo_collectors}
 STORE = {"alerts": lambda d, items, known: store_alerts(d, items, "api"), "incidents": lambda d, items, known: store_incidents(d, items),
          "assets": store_assets, "indicators": lambda d, items, known: store_indicators(d, items),
          "flows": lambda d, items, known: store_flows(d, items, known), "collectors": lambda d, items, known: store_collectors(d, items)}
 
-
-def seed_demo(c):
-    """Sample data for every dataset (DEMO=1): history (flow snapshots, collector EPS, daily coverage) for the last two weeks, then
-    the latest pull. Runs inside the caller's connection."""
-    ensure(c)
-    if c.execute("SELECT 1 FROM seceon_runs LIMIT 1").fetchone() is not None:
-        return False
-    rng = random.Random(42)
-    known = known_ips(c)
-    ips, names = demo_pool(c)
-    store_alerts(c, demo_alerts(rng, ips, names), "api")
-    store_incidents(c, demo_incidents(rng, ips, names))
-    store_assets(c, demo_assets(rng, ips, names), known)
-    store_indicators(c, demo_indicators(rng, ips, names))
-    for h in range(13, -1, -1):   # one flow snapshot and collector reading per day back to 13 days ago
-        at = iso(now() - timedelta(days=h, minutes=rng.uniform(0, 30)))
-        store_flows(c, demo_flows(rng, ips, names), known, at=at)
-        store_collectors(c, demo_collectors(rng), at=at)
-    rematch(c)
-    g = gap_counts(c, 7)
-    for k in range(29, 0, -1):
-        day = (now() - timedelta(days=k)).strftime("%Y-%m-%d")
-        drift = 1 + (k / 60)
-        c.executemany("INSERT OR REPLACE INTO seceon_daily(day, metric, n) VALUES (?,?,?)",
-                      [(day, "nedr_assets", int(g["total"] / drift)), (day, "not_in_inventory", int(g["not_in_inventory"] * drift)),
-                       (day, "no_edr", int(g["no_edr"] * drift)), (day, "inventory_not_seen", int(g["inventory_not_seen"] * drift)),
-                       (day, "alerts_24h", rng.randrange(3, 14)), (day, "open_incidents", rng.randrange(6, 16))])
-    capture_daily(c, cfg())
-    stamp = db.now_iso()
-    c.execute("INSERT INTO seceon_runs(started_at, finished_at, status, trigger, steps, message) VALUES (?,?,?,?,?,?)",
-              (stamp, stamp, "ok", "sample", "[]", "Sample data loaded"))
-    sig = list(c.execute("SELECT COUNT(*), MAX(rowid) FROM asset_registry").fetchone())
-    cur = db.jloads(db.get_settings(c).get("seceon_state"), {}) or {}
-    cur.update(sync_at=stamp, sync_ok=True, sync_message="Sample data loaded", reg_sig=sig)
-    c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('seceon_state', ?)", (json.dumps(cur),))
-    return True

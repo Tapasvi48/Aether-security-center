@@ -28,7 +28,7 @@ export default function SettingsPage() {
     <div>
       <PageHeader title="Sync & settings" sub="Connect the CrowdStrike Falcon API, control automatic syncing and review what every sync fetched." />
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <Connection info={conn.data} running={st.running} demo={!!st.demo} />
+        <Connection info={conn.data} running={st.running} />
         <Card>
           <CardHeader title={<span className="flex items-center gap-2"><RefreshCw className="size-4" /> Sync</span>}
             right={<Button variant="primary" size="sm" disabled={!st.configured || st.running} onClick={startSync}>
@@ -42,7 +42,7 @@ export default function SettingsPage() {
             <PostureRefresh />
             {st.steps?.length ? <SyncProgress status={st} /> : (
               <div className="rounded-xl border border-dashed border-border-strong bg-surface-2/50 p-6 text-center text-[13px] text-muted">
-                {st.configured ? "Live progress of the next sync appears here." : st.demo ? "Sample data mode: CrowdStrike data is simulated, so there is no live sync to follow." : "Connect CrowdStrike to start the first sync."}
+                {st.configured ? "Live progress of the next sync appears here." : "Connect CrowdStrike to start the first sync."}
               </div>
             )}
           </div>
@@ -67,7 +67,7 @@ function Stat({ label, value }: { label: string; value: React.ReactNode }) {
   );
 }
 
-function Connection({ info, running, demo }: { info: any; running: boolean; demo?: boolean }) {
+function Connection({ info, running }: { info: any; running: boolean }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [f, setF] = React.useState({ client_id: info.client_id, client_secret: "", cloud: info.base_url in CLOUD_LABEL ? info.base_url : "custom", custom_url: info.base_url in CLOUD_LABEL ? "" : info.base_url, member_cid: info.member_cid });
@@ -101,7 +101,7 @@ function Connection({ info, running, demo }: { info: any; running: boolean; demo
   return (
     <Card>
       <CardHeader title={<span className="flex items-center gap-2"><PlugZap className="size-4" /> CrowdStrike connection</span>}
-        right={info.configured ? <Badge tone="good"><CheckCircle2 className="size-3" /> Connected{info.source === "env" ? " (.env)" : ""}</Badge> : demo ? <Badge tone="violet" title="Sample data mode: CrowdStrike data is simulated">Sample data</Badge> : <Badge tone="warn">Not connected</Badge>} />
+        right={info.configured ? <Badge tone="good"><CheckCircle2 className="size-3" /> Connected{info.source === "env" ? " (.env)" : ""}</Badge> : <Badge tone="warn">Not connected</Badge>} />
       <div className="space-y-3 px-4 pb-4">
         <Callout>
           In Falcon go to <b>Support and resources → API clients and keys</b>, create a client with the <b>Hosts: Read</b> scope, and paste the client ID and secret here. The secret is kept in the local database only and is never shown again.
@@ -318,7 +318,7 @@ export function SatelliteCard() {
     <Card className="mt-4">
       <CardHeader title={<span className="flex items-center gap-2"><PlugZap className="size-4" /> Red Hat Satellite</span>}
         hint={cfg.hosts ? `${cfg.hosts.toLocaleString()} hosts · packages, errata and MBSS compliance · last sync ${fmtDt(cfg.fetched_at)}` : "packages, errata (remediation available) and OpenSCAP MBSS compliance per Linux host, shown on Asset 360"}
-        right={<Button size="sm" variant="primary" disabled={cfg.demo || st.running || !cfg.url} onClick={sync}>
+        right={<Button size="sm" variant="primary" disabled={st.running || !cfg.url} onClick={sync}>
           <RefreshCw className={st.running ? "animate-spin" : ""} /> {st.running ? `Syncing ${st.done}/${st.total}` : "Sync now"}</Button>} />
       <div className="grid gap-3 px-4 pb-4 md:grid-cols-2 xl:grid-cols-4">
         <Field label="Satellite URL"><Input value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} placeholder="https://satellite.example.com" /></Field>
@@ -333,9 +333,8 @@ export function SatelliteCard() {
           </div>
         </div>
       </div>
-      {(test || st.error || st.message || cfg.demo) && (
+      {(test || st.error || st.message) && (
         <div className="border-t border-border px-4 py-2.5 text-[12.5px]">
-          {cfg.demo && <span className="text-muted">Sample data mode: Satellite data is simulated. </span>}
           {test && !test.running && <span className={test.ok ? "text-good-fg" : "text-crit-fg"}>{test.detail} </span>}
           {st.error ? <span className="text-crit-fg">Last sync failed: {st.error}</span> : st.message && !st.running ? <span className="text-fg-2">Last sync: {st.message}</span> : null}
         </div>

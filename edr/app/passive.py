@@ -5,8 +5,7 @@ Shodan. No API key is needed.
 Targets: a public IP is looked up as is. A private IP is looked up through the public / NAT IPs the console knows for it
 (inventory Public IP column, communication-matrix NAT, source NAT); without one it is skipped ("private, no public IP known").
 Results (latest per public IP) are stored in passive_results; open ports found there count as internet-exposure evidence
-("Passive scan"). Jobs run in the background, a few lookups at a time; sample-data mode simulates the answers."""
-import hashlib
+("Passive scan"). Jobs run in the background, a few lookups at a time."""
 import json
 import threading
 import time
@@ -15,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from .params import int_param
-from . import config, db
+from . import db
 from .exporter import xlsx_response
 
 router = APIRouter()
@@ -41,8 +40,6 @@ def _session():
 
 def _lookup(ip):
     """(status, data, error) for one public IP. status: ok | none (InternetDB has nothing) | error."""
-    if config.DEMO:
-        return _demo(ip)
     for attempt in range(6):
         try:
             r = _session().get(URL.format(ip=ip), timeout=12)
@@ -64,21 +61,6 @@ def _lookup(ip):
             return "error", None, f"HTTP {r.status_code}: {r.text[:200]}"
         return "ok", r.json(), None
     return "error", None, RATE_LIMITED
-
-
-def _demo(ip):
-    """Sample data: deterministic answers for the documentation ranges the sample uses."""
-    h = int(hashlib.md5(ip.encode()).hexdigest(), 16)
-    if h % 4 == 0:
-        return "none", {"ports": [], "vulns": [], "cpes": [], "hostnames": [], "tags": []}, None
-    pool = [22, 25, 53, 80, 443, 3389, 8080, 8443, 1723, 500, 4500, 161]
-    ports = sorted({pool[(h >> (k * 4)) % len(pool)] for k in range(1 + h % 4)})
-    cves = ["CVE-2023-48795", "CVE-2021-44228", "CVE-2022-3602", "CVE-2023-44487", "CVE-2024-6387", "CVE-2019-0708"]
-    vulns = sorted({cves[(h >> (k * 3)) % len(cves)] for k in range((h >> 9) % 3)})
-    cpes = [c for c, p in (("cpe:/a:openbsd:openssh", 22), ("cpe:/a:nginx:nginx", 443), ("cpe:/a:apache:http_server", 80),
-                           ("cpe:/o:microsoft:windows", 3389)) if p in ports]
-    return "ok", {"ports": ports, "vulns": vulns, "cpes": cpes, "hostnames": [f"host{h % 97}.example.net"] if h % 3 else [],
-                  "tags": ["cloud"] if h % 5 == 0 else []}, None
 
 
 def resolve_targets(c, items):
@@ -293,7 +275,7 @@ def passive_status():
                          SUM(status='error') errors, MAX(scanned_at) last FROM passive_results""")
     for j in jobs:
         j["skipped"] = db.jloads(j.get("skipped"), [])
-    return {"job": JOB, "jobs": jobs, "summary": {k: (v or 0) if k != "last" else v for k, v in s.items()}, "demo": config.DEMO}
+    return {"job": JOB, "jobs": jobs, "summary": {k: (v or 0) if k != "last" else v for k, v in s.items()}}
 
 
 FROM = """passive_results r LEFT JOIN ip_whois w ON w.ip=r.ip LEFT JOIN whois_nets n ON n.handle=w.handle
@@ -449,4 +431,4 @@ def asset_passive(ips: str = ""):
     with db.get_conn() as c:
         rows = [_row(r) for r in db.rows(c, f"SELECT * FROM passive_results WHERE ip IN ({ph}) OR asset_ip IN ({ph}) ORDER BY scanned_at DESC",
                                          ipl + ipl)]
-    return {"rows": rows, "demo": config.DEMO}
+    return {"rows": rows}

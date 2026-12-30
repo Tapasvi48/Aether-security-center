@@ -243,6 +243,9 @@ Old routes (`/easm/hosts`, `/services`, `/web`, `/certificates`, `/domains`, `/f
 
 ## 4. Modes
 
+> **Update (2026-12-30):** the demo / sample-data modes below were removed. The console always reads the real
+> `/api/easm/*` routes of its own backend; there is no "Explore sample data" switch any more.
+
 - **Demo** (console demo, no EASM URL): deterministic telecom-operator dataset (core network portals, OSS/BSS,
   roaming/interconnect, customer apps, cloud), scan simulator, everything writable in localStorage under new
   `easm3.*` keys so stale shapes from the first port never load.

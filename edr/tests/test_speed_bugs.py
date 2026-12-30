@@ -7,7 +7,6 @@ Runs on a throw-away copy of the sample database — the real database is never 
 import asyncio
 import io
 import os
-import shutil
 import sys
 import tempfile
 import time
@@ -18,9 +17,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 _TMP = tempfile.mkdtemp(prefix="edr-speedbugs-test-")
-os.environ.setdefault("DEMO", "1")
 os.environ.setdefault("DB_PATH", str(Path(_TMP) / "unused.db"))
-os.environ.setdefault("DEMO_DB_PATH", str(Path(_TMP) / "demo.db"))
 sys.path.insert(0, str(ROOT))
 
 from fastapi import HTTPException  # noqa: E402
@@ -33,14 +30,11 @@ _READY = []
 
 
 class Case(unittest.TestCase):
-    """Each test runs on this module's own copy of the sample database (data/demo.db)."""
+    """Each test runs on this module's own throw-away database."""
     def setUp(self):
         self._saved = config.DB_PATH
         config.DB_PATH = _DB
         if not _READY:
-            src = ROOT / "data" / "demo.db"
-            if src.exists():
-                shutil.copy(src, _DB)
             db.init_db()
             _READY.append(True)
         main._CACHE.clear()

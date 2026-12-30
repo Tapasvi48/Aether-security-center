@@ -1,6 +1,6 @@
 /**
  * The upload screen, in three steps, used by /vulnerabilities/imports, the LOB workspace's
- * "Imports & mapping" tab and /inventory/uploads, in live mode and in the demo:
+ * "Imports & mapping" tab and /inventory/uploads:
  *
  *   1 Choose file - drop zone, the file as a chip, the line of business, Scan / Inventory (detected
  *     from the headers).
@@ -11,25 +11,22 @@
  *   3 Import - what will be imported, the progress through the job's stages, then the counts and
  *     links to the vulnerabilities / assets.
  *
- * Live mode sends the file once, as soon as it is chosen (POST /api/imports/uploads, with real
+ * The file is sent once, as soon as it is chosen (POST /api/imports/uploads, with real
  * progress: bytes, speed, time left); the backend stores it and previews the stored copy, and the
- * mapping and the import refer to it by id - nothing is uploaded twice. The demo reads the file in
- * the browser (CSV, or the first sheet of an .xlsx) and simulates the import.
+ * mapping and the import refer to it by id - nothing is uploaded twice.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Card, Seg, Progress, Spinner, cx } from "../ui/kit";
 import { Icon } from "../ui/icons";
-import { lobsSlice, sessionSlice } from "../data/core";
 import {
   FieldMapper, FilePreview, INVENTORY_TEMPLATE, type TemplateField, SCAN_TEMPLATE, SCAN_ROW_KEYS, guessInventory, inventoryRequirements, scanRequirements, type FieldMapping,
 } from "../components/FieldMapper";
-import { liveDataSlice, isLive } from "./sync";
+import { liveDataSlice } from "./sync";
 import { useLiveSession } from "./ui";
 import * as api from "./api";
-import { readLocalTable, demoProfilesSlice } from "./localImport";
 import {
-  importJobsSlice, startScanImport, startInventoryImport, simulateImport, clearFinished, resumeJob, stageIndex, stageLabel, overallPct, hasPercent, isRunning,
+  importJobsSlice, startScanImport, startInventoryImport, clearFinished, resumeJob, stageIndex, stageLabel, overallPct, hasPercent, isRunning,
   elapsedSec, fmtElapsed, stageFile, uploadLine, stageDuration, SCAN_STAGES, INVENTORY_STAGES, type ImportJob,
 } from "./imports";
 import { useNow } from "./ImportIndicator";
@@ -45,7 +42,7 @@ const fmtSec = (s: number) => (s < 10 ? `${s.toFixed(1)} s` : s < 60 ? `${Math.r
 interface Staged { uploadId: string; uploadSec: number; startedAt: string }
 const clean = (m: FieldMapping) => Object.fromEntries(Object.entries(m).filter(([, v]) => v)) as FieldMapping;
 
-/** What the panel works from, live (backend preview) or demo (read in the browser). */
+/** What the panel works from: the backend's preview of the uploaded file. */
 interface Pv {
   format: string; columns: string[]; rows: string[][]; allRows?: string[][]; totalRows: number | null;
   sheets: string[]; sheet: string | null; headerRow: number | null; notes: string[]; encoding?: string | null; delimiter?: string | null;
@@ -79,28 +76,14 @@ function scanColumnMapping(rows: FieldMapping, extras: Record<string, string>): 
   for (const [f, c] of Object.entries(rows)) if (c) out[c] = f;
   return out;
 }
-/** A demo-read .nessus: one row per finding (host, plugin ID). */
-async function readNessus(file: File): Promise<{ columns: string[]; rows: string[][] }> {
-  const text = await file.text();
-  if (!/NessusClientData/.test(text.slice(0, 65536))) throw new Error("This is not a Nessus v2 export (.nessus): no NessusClientData_v2 element.");
-  const rows: string[][] = [];
-  for (const block of text.split("<ReportHost").slice(1)) {
-    const host = /name="([^"]*)"/.exec(block)?.[1] ?? "";
-    for (const m of block.matchAll(/pluginID="(\d+)"/g)) rows.push([host, m[1]!]);
-  }
-  return { columns: ["host", "plugin_id"], rows };
-}
 
 export function ImportPanel({ lobId: fixedLob, defaultKind = "auto", title = "Upload a scan or inventory", sub }: {
   lobId?: string; defaultKind?: Kind; title?: string; sub?: string;
 }) {
-  const live = isLive();
   const apiLobs = liveDataSlice.useSelect((d) => d.apiLobs) ?? [];
-  const demoLobs = lobsSlice.use();
-  const lobs: { id: string; name: string }[] = live ? apiLobs : demoLobs;
+  const lobs: { id: string; name: string }[] = apiLobs;
   const role = useLiveSession()?.user?.role;
-  const viewAs = sessionSlice.useSelect((s) => s.viewAs);
-  const canWrite = live ? role === "admin" || role === "analyst" : viewAs === "admin" || viewAs === "analyst";
+  const canWrite = role === "admin" || role === "analyst";
   const [lob, setLob] = useState(fixedLob ?? "");
   const [kind, setKind] = useState<Kind>(defaultKind);
   const [file, setFile] = useState<File | null>(null);
@@ -122,7 +105,6 @@ export function ImportPanel({ lobId: fixedLob, defaultKind = "auto", title = "Up
   const abort = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const reqSeq = useRef(0);
-  const demoProfiles = demoProfilesSlice.use();
   const [batch, setBatch] = useState<File[] | null>(null);
   useEffect(() => { if (fixedLob) setLob(fixedLob); }, [fixedLob]);
   /** Several files at once go to the queue; one file goes through the three steps. */
@@ -142,14 +124,13 @@ export function ImportPanel({ lobId: fixedLob, defaultKind = "auto", title = "Up
   const requirements = effKind === "inventory" ? inventoryRequirements(inv) : scanRequirements(scan, pv?.scanExtras);
   const lobName = useMemo(() => new Map(lobs.map((l) => [l.id, l.name])), [lobs]);
 
-  /** Profiles of the kind in use: the backend's, or the demo's saved in this browser. */
+  /** Saved profiles of the kind in use (the backend's). */
   useEffect(() => {
     if (!canWrite) return;
-    if (!live) { setProfiles(demoProfiles[effKind] ?? {}); return; }
     let off = false;
     api.imports.profiles(effKind).then((r) => { if (!off) setProfiles(r.profiles ?? {}); }).catch(() => { if (!off) setProfiles({}); });
     return () => { off = true; };
-  }, [effKind, canWrite, live, demoProfiles]);
+  }, [effKind, canWrite]);
 
   /** Applies a saved profile to the current preview; returns what it could not find in the file. */
   const profileInto = (p: api.ImportProfile, k: EffKind, cols: string[], extras: Record<string, string>): { inv?: FieldMapping; scan?: FieldMapping; extras?: Record<string, string>; missing: string[] } => {
@@ -164,28 +145,13 @@ export function ImportPanel({ lobId: fixedLob, defaultKind = "auto", title = "Up
     return { scan: s.rows, extras: { ...extras, ...s.extras }, missing: Object.keys(p.mapping ?? {}).filter((c) => !have.has(c)) };
   };
 
-  const readFile = async (f: File, o: { sheet?: string | null; headerRow?: number | null } = {}): Promise<Pv | null> => {
+  const readFile = async (_f: File, o: { sheet?: string | null; headerRow?: number | null } = {}): Promise<Pv | null> => {
     const my = ++reqSeq.current;
     setPreviewing(true); setError("");
     try {
       let next: Pv;
-      if (live) {
-        if (!staged) throw new Error("The file has not been uploaded yet.");
-        next = fromLive(await api.imports.preview({ uploadId: staged.uploadId }, { kind: "auto", sheet: o.sheet ?? undefined, headerRow: o.headerRow ?? undefined }));
-      } else {
-        const t = await readLocalTable(f);
-        const s = splitScan(Object.fromEntries(Object.entries(t.scan).map(([k, c]) => [c, k])));
-        next = { format: t.format, columns: t.columns, rows: t.rows.slice(0, 5), allRows: t.rows, totalRows: t.totalRows, sheets: [], sheet: null, headerRow: t.headerRow, notes: t.notes,
-          delimiter: t.delimiter, kindGuess: t.kindGuess, inv: t.inventory, invGuess: t.inventory, scan: s.rows, scanGuess: s.rows, scanExtras: {} };
-        // A saved mapping whose columns are all in this file is applied at once (as the backend does).
-        const fits = (p: api.ImportProfile, k: EffKind) => { const used = k === "inventory" ? Object.values(p.fields ?? {}).filter(Boolean) : Object.keys(p.mapping ?? {}); return used.length > 0 && used.every((c) => t.columns.includes(c)); };
-        for (const k of ["inventory", "scan"] as const) {
-          const hit = Object.entries(demoProfilesSlice.get()[k] ?? {}).filter(([, p]) => fits(p, k)).sort((a, b) => Object.keys(b[1].fields ?? b[1].mapping ?? {}).length - Object.keys(a[1].fields ?? a[1].mapping ?? {}).length)[0];
-          if (!hit) continue;
-          const r = profileInto(hit[1], k, t.columns, {});
-          if (k === "inventory") { next.inv = r.inv!; next.invProfile = hit[0]; } else { next.scan = r.scan!; next.scanExtras = r.extras!; next.scanProfile = hit[0]; }
-        }
-      }
+      if (!staged) throw new Error("The file has not been uploaded yet.");
+      next = fromLive(await api.imports.preview({ uploadId: staged.uploadId }, { kind: "auto", sheet: o.sheet ?? undefined, headerRow: o.headerRow ?? undefined }));
       if (my !== reqSeq.current) return null;
       setPv(next); setSheet(next.sheet); setHeaderRow(next.headerRow);
       setInv({ ...next.inv }); setScan({ ...next.scan });
@@ -232,15 +198,14 @@ export function ImportPanel({ lobId: fixedLob, defaultKind = "auto", title = "Up
     if (!f) { if (input.current) input.current.value = ""; return; }
     const known = TABULAR.test(f.name) || /\.(nessus|xml)$/i.test(f.name);
     if (!known) { setError(`Unsupported file type for '${f.name}'. Use .csv, .xlsx or .nessus.`); return; }
-    if (live) void sendFile(f);
-    else if (TABULAR.test(f.name)) void readFile(f);
+    void sendFile(f);
   };
   const reset = () => { pick(null); setKind(defaultKind); };
 
   const applyProfile = async (name: string) => {
     const p = profiles[name];
     if (!p || !pv || !file) return;
-    const other = live && ((p.sheet && p.sheet !== sheet) || (p.header_row && p.header_row !== headerRow));
+    const other = ((p.sheet && p.sheet !== sheet) || (p.header_row && p.header_row !== headerRow));
     const base = other ? await readFile(file, { sheet: p.sheet ?? sheet, headerRow: p.header_row ?? headerRow }) : pv;
     if (!base) return;
     const r = profileInto(p, effKind, base.columns, base.scanExtras);
@@ -255,8 +220,7 @@ export function ImportPanel({ lobId: fixedLob, defaultKind = "auto", title = "Up
     if (sheet) body.sheet = sheet;
     if (headerRow) body.header_row = headerRow;
     try {
-      if (live) await api.imports.saveProfile(effKind, name, body);
-      else demoProfilesSlice.set((s) => ({ ...s, [effKind]: { ...(s[effKind] ?? {}), [name]: body } }));
+      await api.imports.saveProfile(effKind, name, body);
       setProfiles((x) => ({ ...x, [name]: body }));
       setProfileMsg(`Saved as "${name}". It is applied by itself to the next file with these columns.`);
       setProfileName("");
@@ -274,7 +238,7 @@ export function ImportPanel({ lobId: fixedLob, defaultKind = "auto", title = "Up
   const blocker = !file ? "Choose a file first."
     : error && !pv ? "Fix the file problem above."
       : previewing ? (sending ? "Uploading the file…" : "Reading the file…")
-        : live && !staged ? "The file has not been uploaded."
+        : !staged ? "The file has not been uploaded."
         : !lob ? "Pick the line of business."
           : nessus && kind === "inventory" ? "An inventory must be a CSV or Excel file."
             : tabular && !pv ? "The file could not be read."
@@ -284,14 +248,6 @@ export function ImportPanel({ lobId: fixedLob, defaultKind = "auto", title = "Up
     if (!file || !lobObj || blocker) return;
     setSubmitting(true); setError("");
     try {
-      if (!live) {
-        let table: { columns: string[]; rows: string[][]; format: "csv" | "xlsx" | "nessus" };
-        let map: FieldMapping;
-        if (nessus) { const t = await readNessus(file); table = { ...t, format: "nessus" }; map = { host: "host", plugin_id: "plugin_id" }; }
-        else { table = { columns: pv!.columns, rows: pv!.allRows ?? pv!.rows, format: pv!.format === "xlsx" ? "xlsx" : "csv" }; map = clean(value); }
-        setJobKey(simulateImport(file, lobObj, effKind, table, map).key);
-        return;
-      }
       const opts: api.ImportOptions = !tabular ? { uploadId: staged?.uploadId } : effKind === "inventory"
         ? { fields: clean(inv), sheet, headerRow, uploadId: staged?.uploadId }
         : { mapping: scanColumnMapping(scan, pv!.scanExtras), sheet, headerRow, uploadId: staged?.uploadId };
@@ -387,7 +343,7 @@ export function ImportPanel({ lobId: fixedLob, defaultKind = "auto", title = "Up
           <section className={cx("imp-step", stepOn === 2 ? "on" : stepOn > 2 ? "done" : "off")} aria-labelledby="imp-s2">
             <div className="imp-step-head"><span className="t" id="imp-s2"><span className="n">2</span>Map fields</span>
               <span className="d">{effKind === "inventory" ? "Pick the column of your file for each template field. Other columns are kept as asset attributes." : "Pick the column for each scan field. Other columns the scanner export is known to have are kept as detected."}
-                {live && <> <Link to="/configure/template-fields">Edit the {effKind} template</Link></>}</span></div>
+                <> <Link to="/configure/template-fields">Edit the {effKind} template</Link></></span></div>
             <div className="imp-step-body">
               {!file || (!pv && !nessus) ? <div className="imp-note"><Icon name="info" size={14} className="ico" />{previewing ? "Reading the file…" : "Choose a CSV or Excel file to map its columns."}</div>
                 : nessus ? <div className="imp-note"><Icon name="checkCircle" size={14} className="ico" />Nothing to map: a .nessus export carries its own fields.</div>
@@ -395,7 +351,7 @@ export function ImportPanel({ lobId: fixedLob, defaultKind = "auto", title = "Up
                     : pv && (
                       <>
                         <div className="imp-tools">
-                          {live && pv.sheets.length > 1 && (
+                          {pv.sheets.length > 1 && (
                             <div className="field">
                               <label htmlFor="imp-sheet">Sheet</label>
                               <select id="imp-sheet" className="select sm" value={sheet ?? ""} onChange={(e) => { setSheet(e.target.value); void readFile(file!, { sheet: e.target.value, headerRow: null }); }}>
@@ -403,14 +359,12 @@ export function ImportPanel({ lobId: fixedLob, defaultKind = "auto", title = "Up
                               </select>
                             </div>
                           )}
-                          {live && (
-                            <div className="field">
+                          <div className="field">
                               <label htmlFor="imp-hdr">Header row</label>
                               <input id="imp-hdr" className="input sm" type="number" min={1} style={{ width: 90 }} value={headerRow ?? ""} onChange={(e) => setHeaderRow(e.target.value ? Number(e.target.value) : null)}
                                 onBlur={() => { if (headerRow && headerRow !== pv.headerRow) void readFile(file!, { sheet, headerRow }); }}
                                 onKeyDown={(e) => { if (e.key === "Enter" && headerRow) void readFile(file!, { sheet, headerRow }); }} />
                             </div>
-                          )}
                           <div className="field">
                             <label htmlFor="imp-prof">Saved mapping</label>
                             <select id="imp-prof" className="select sm" style={{ minWidth: 200 }} value="" onChange={(e) => void applyProfile(e.target.value)} disabled={!Object.keys(profiles).length}
@@ -492,7 +446,7 @@ const waitForJob = (key: string, signal: AbortSignal) => new Promise<ImportJob |
 });
 /** What one file of the queue becomes before its import: uploaded (live) and read, its kind and
  *  mapping taken from the upload templates and saved mappings, or why it needs mapping by hand. */
-interface Prepared { file: File; kind: EffKind; opts?: api.ImportOptions; uploaded?: { uploadSec: number; startedAt: string }; demo?: { table: { columns: string[]; rows: string[][]; format: "csv" | "xlsx" | "nessus" }; map: FieldMapping }; needs?: string }
+interface Prepared { file: File; kind: EffKind; opts?: api.ImportOptions; uploaded?: { uploadSec: number; startedAt: string }; needs?: string }
 
 /**
  * The queue for several files chosen at once: each file is uploaded and mapped with the upload
@@ -504,7 +458,6 @@ function BatchImport({ files, lobs, fixedLob, defaultKind, onAdd, onClose, onMap
   files: File[]; lobs: { id: string; name: string }[]; fixedLob?: string; defaultKind: Kind;
   onAdd: (f: File[]) => void; onClose: () => void; onMapOne: (f: File) => void;
 }) {
-  const live = isLive();
   const [lob, setLob] = useState(fixedLob ?? "");
   const [kind, setKind] = useState<Kind>(defaultKind);
   const [items, setItems] = useState<BatchItem[]>(() => files.map((file) => ({ file, state: "waiting" })));
@@ -522,16 +475,6 @@ function BatchImport({ files, lobs, fixedLob, defaultKind, onAdd, onClose, onMap
     const tabular = TABULAR.test(file.name);
     if (!tabular && !/\.(nessus|xml)$/i.test(file.name)) return { file, kind: "scan", needs: `Unsupported file type for '${file.name}'. Use .csv, .xlsx or .nessus.` };
     if (!tabular && kind === "inventory") return { file, kind: "inventory", needs: "An inventory must be a CSV or Excel file." };
-    if (!live) {
-      if (!tabular) { const t = await readNessus(file); return { file, kind: "scan", demo: { table: { ...t, format: "nessus" }, map: { host: "host", plugin_id: "plugin_id" } } }; }
-      const t = await readLocalTable(file);
-      const k: EffKind = kind === "auto" ? t.kindGuess : kind;
-      const sc = splitScan(Object.fromEntries(Object.entries(t.scan).map(([f, c]) => [c, f])));
-      const map = k === "inventory" ? t.inventory : sc.rows;
-      const req = k === "inventory" ? inventoryRequirements(map) : scanRequirements(map, sc.extras);
-      const miss = req.find((r) => !r.met);
-      return { file, kind: k, needs: miss?.message, demo: { table: { columns: t.columns, rows: t.rows, format: t.format === "xlsx" ? "xlsx" : "csv" }, map: clean(map) } };
-    }
     const { staged: up, uploadSec } = await stageFile(file, lob, kind, {}, signal);
     const uploaded = { uploadSec, startedAt: new Date(Date.now() - uploadSec * 1000).toISOString() };
     if (!tabular) return { file, kind: "scan", opts: { uploadId: up.upload_id }, uploaded };
@@ -567,9 +510,7 @@ function BatchImport({ files, lobs, fixedLob, defaultKind, onAdd, onClose, onMap
       if (ready.needs) { set(ready.file, { state: "needs", kind: ready.kind, note: ready.needs }); continue; }
       set(ready.file, { state: "importing", kind: ready.kind });
       try {
-        const j = !live
-          ? simulateImport(ready.file, lobObj, ready.kind, ready.demo!.table, ready.demo!.map)
-          : ready.kind === "inventory"
+        const j = ready.kind === "inventory"
             ? await startInventoryImport(ready.file, lobObj.id, ready.opts, ready.uploaded)
             : await startScanImport(ready.file, lobObj.id, ready.opts, ready.uploaded);
         set(ready.file, { jobKey: j.key });
@@ -733,8 +674,8 @@ export function JobCard({ job, lobName, compact }: { job: ImportJob; lobName?: s
             <div><span className="v">{(stats.missing_ids ?? 0).toLocaleString()}</span><span className="k">missing identifiers</span></div>
             <div><span className="v">{(stats.ambiguous_rows ?? 0).toLocaleString()}</span><span className="k">kept for review</span></div>
           </>}
-          <div><span className="v">{(job.matched ?? 0).toLocaleString()}</span><span className="k">{job.key.startsWith("demo-") ? "matched assets" : "rows linked to scanned hosts"}</span></div>
-          <div><span className="v">{Math.max(0, (job.unmatched ?? 0) - (stats?.missing_ids ?? 0)).toLocaleString()}</span><span className="k">{job.key.startsWith("demo-") ? "not in this LOB yet" : stats?.distinct_assets != null ? "rows linked to unscanned hosts" : "rows without a scan match"}</span></div>
+          <div><span className="v">{(job.matched ?? 0).toLocaleString()}</span><span className="k">rows linked to scanned hosts</span></div>
+          <div><span className="v">{Math.max(0, (job.unmatched ?? 0) - (stats?.missing_ids ?? 0)).toLocaleString()}</span><span className="k">{stats?.distinct_assets != null ? "rows linked to unscanned hosts" : "rows without a scan match"}</span></div>
         </div>
       ) : <div className="small muted">{job.note}</div>)}
       {job.phase === "done" && job.note && job.status === "complete" && <div className="imp-note"><Icon name="info" size={14} className="ico" />{job.note}</div>}

@@ -85,11 +85,3 @@ The Connectors page Tenable card shows the real state (Connected / Pull failed /
 
 The older `PUT /api/connectors/tenable` and `POST /api/connectors/tenable/test` still work (they call the same code).
 Write endpoints follow the console's roles (viewers and the read-only VM copy cannot change settings or start a pull).
-
-## Sample data
-
-With `DEMO=1` the console simulates a Tenable Security Center: four scan results were seen by a pull three hours ago
-(their hosts and findings are in the Tenable view; VA keeps the uploaded sample Nessus scans), two more finished after it
-and one is running. The next pull (Sync now, or the scheduler) finds the two new results and imports them into
-Vulnerabilities as VA jobs. The simulated assets are the sample inventory IPs plus a few unknown ones; some inventory
-assets are never scanned and one scan is older than 30 days, so every view has something to show.

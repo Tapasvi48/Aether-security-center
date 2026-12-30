@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { assetsSlice, logActivity, sessionSlice, vulnsSlice, type Asset } from "../../data/core";
 import { critLabel, nodeTypePolicySlice, nodeTypesSlice } from "../../data/governance";
-import { backendSlice } from "../../data/platform";
+import { backendBase, backendSlice } from "../../data/platform";
 import {
   DOMAINS, GATE_ITEMS, NF_CATALOG, NODE_CRIT_SOURCE_LABEL, PLANE_LABEL, PLANE_TONE, SOURCE_LABEL, STATES, evalGate, inventoryNodesSlice, isIpv4, nfOf,
   nodeCriticality, nodeEvent, oemRequestsSlice, patchNode, raiseChange, stateOf, vrfFor,
@@ -180,7 +180,7 @@ export function InterfaceModal({ node, iface, open, onClose }: { node: NetworkNo
 export function TransitionModal({ node, to, open, onClose, ctx }: { node: NetworkNode; to: LifecycleState | null; open: boolean; onClose: () => void; ctx: InvCtx }) {
   const me = useMe();
   const toast = useToast();
-  const backend = backendSlice.useSelect((b) => b.baseUrl.trim());
+  const backend = backendSlice.useSelect(() => backendBase());
   const [note, setNote] = useState("");
   const [type, setType] = useState<ChangeRequest["type"]>("Normal");
   const [override, setOverride] = useState(false);
@@ -219,7 +219,7 @@ export function TransitionModal({ node, to, open, onClose, ctx }: { node: Networ
   return (
     <Modal open={open} onClose={onClose} title={`Move to ${stateOf(to).label}`} size="wide"
       footer={<>
-        <span className="muted small">{backend ? <>Raises the change in ServiceNow through {backend}</> : <>Demo mode: the ServiceNow change request is simulated</>}</span>
+        <span className="muted small"><>Raises the change in ServiceNow through {backend}</></span>
         <div className="spacer" />
         {err ? <button className="btn primary" onClick={onClose}>Close</button> : <>
           <button className="btn" onClick={onClose}>Cancel</button>

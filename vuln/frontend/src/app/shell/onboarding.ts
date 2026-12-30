@@ -17,8 +17,8 @@ const seedOnboarding = (): Onboarding => ({
     { id: "tour", title: "Take the product tour", body: "Two minutes on how raw findings become a to-do list.", to: "/vulnerabilities", done: false, cta: "Start the tour" },
   ],
 });
-/** Live mode: nothing done yet (the demo marks the first steps as done). */
-export const onboardingSlice = createSlice<Onboarding>("onboarding", seedOnboarding, { live: () => { const o = seedOnboarding(); return { ...o, steps: o.steps.map((x) => ({ ...x, done: false })) }; } });
+/** Live mode: nothing done yet. */
+export const onboardingSlice = createSlice<Onboarding>("onboarding", () => { const o = seedOnboarding(); return { ...o, steps: o.steps.map((x) => ({ ...x, done: false })) }; }, { live: () => { const o = seedOnboarding(); return { ...o, steps: o.steps.map((x) => ({ ...x, done: false })) }; } });
 export function completeStep(id: string) {
   onboardingSlice.set((s) => ({ ...s, steps: s.steps.map((x) => (x.id === id ? { ...x, done: true } : x)) }));
 }

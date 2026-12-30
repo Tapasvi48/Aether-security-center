@@ -12,9 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 _TMP = tempfile.mkdtemp(prefix="edr-socops-test-")
-os.environ["DEMO"] = "1"
 os.environ["DB_PATH"] = str(Path(_TMP) / "unused.db")
-os.environ["DEMO_DB_PATH"] = str(Path(_TMP) / "demo.db")
 sys.path.insert(0, str(ROOT))
 
 from app import config, db, splunk_ops as ops, splunk_sync as ss  # noqa: E402

@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { ago, lobsSlice, logActivity, sessionSlice, usersSlice, type Role, type User } from "../../data/core";
 import { authSettingsSlice, type AuthSettings } from "../../data/settings";
-import { isLiveMode, patch, remove, uid, upsert } from "../../data/store";
+import { patch, remove, uid, upsert } from "../../data/store";
 import { consoleUrl } from "../../data/notifications";
 import { Icon } from "../../ui/icons";
 import { Avatar, Badge, ConfirmDialog, DataTable, Field, FilterChip, Menu, Modal, SearchInput, Seg, Select, Toggle, copyText, cx, toCsv, useToast, type Column } from "../../ui/kit";
@@ -129,7 +129,7 @@ function UserModal({ user, lobs, onClose }: { user?: User; lobs: string[]; onClo
       footer={<><span className="spacer" /><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!valid} onClick={save}>{user ? "Save" : "Send invitation"}</button></>}>
       <div className="grid g2">
         <Field label="Full name"><input className="input" autoFocus value={d.name} onChange={(e) => setD({ ...d, name: e.target.value })} placeholder="Jordan Lee" /></Field>
-        <Field label="Email" hint={dup ? "A user with this email already exists." : undefined}><input className="input" type="email" value={d.email} disabled={!!user} onChange={(e) => setD({ ...d, email: e.target.value })} placeholder={isLiveMode() ? "name@company.com" : "jordan.lee@telecomsec.io"} /></Field>
+        <Field label="Email" hint={dup ? "A user with this email already exists." : undefined}><input className="input" type="email" value={d.email} disabled={!!user} onChange={(e) => setD({ ...d, email: e.target.value })} placeholder={"name@company.com"} /></Field>
       </div>
       <Field label="Role">
         <div className="col" style={{ gap: 6 }}>

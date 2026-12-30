@@ -6,13 +6,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { assetsSlice, ago, fmtDate, lobsSlice, logActivity, personName, riskPct, STATUS_LABEL, ticketsSlice, type Asset, type ScoredVuln, type Severity, type Ticket } from "../../data/core";
+import { assetsSlice, ago, fmtDate, lobsSlice, personName, riskPct, STATUS_LABEL, ticketsSlice, type ScoredVuln, type Severity, type Ticket } from "../../data/core";
 import { closedBetween, filterExposures, getExposures, mttr, trend } from "../../data/history";
 import { NOW } from "../../data/rng";
 import { contactsSlice, contactTypesSlice } from "../../data/governance";
-import { inventoryMappingsSlice, uploadsSlice, type InventoryMapping, type UploadRecord } from "../../data/assets";
+import { uploadsSlice } from "../../data/assets";
 import { Icon } from "../../ui/icons";
-import { Avatar, ConfirmDialog, copyText, CvssPill, DataTable, EmptyState, FilterChip, Kpi, Menu, PageHeader, PageLoading, Progress, SearchInput, Seg, Select, SeverityBadge, Tabs, toCsv, useToast, type Column } from "../../ui/kit";
+import { Avatar, ConfirmDialog, copyText, CvssPill, DataTable, EmptyState, FilterChip, Kpi, Menu, PageHeader, PageLoading, Progress, SearchInput, Seg, SeverityBadge, Tabs, toCsv, useToast, type Column } from "../../ui/kit";
 import { AssetDrawer } from "../../components/AssetDrawer";
 import { LiveAssets } from "../../live/LiveAssets";
 import { FieldValuesPanel } from "../../live/InventoryFields";
@@ -23,15 +23,13 @@ import { CreateTicketModal } from "../../components/CreateTicketModal";
 import { SendEmailModal } from "../../components/SendEmailModal";
 import { BrandIcon, hasBrand } from "../../ui/brands";
 import { useEntities } from "./model";
-import { columnsFor, EdrPill, RiskScore, VulnCounts } from "./cells";
+import { EdrPill, RiskScore, VulnCounts } from "./cells";
 import { LobModal, LobTicketModal } from "./Lobs";
 import { exportCsv, exportMessage, SEVS, slaDays, summaryRow, ticketSeed, useLobStats, type LobStats } from "./lob/model";
 import { AssignOwnerModal, ExportMenu, HeatTable, LobMark, MixBar, RiskPill, SEV_VAR, StatCell } from "./lob/ui";
 import { LiveBadge, LocalOnly } from "../../live/ui";
-import { isLive, liveDataSlice, liveStatusSlice } from "../../live/sync";
+import { liveDataSlice, liveStatusSlice } from "../../live/sync";
 import { LiveLobMapping, LiveLobUploads } from "../../live/LobImports";
-import { ImportPanel } from "../../live/ImportPanel";
-import { FieldMapper, FilePreview, INVENTORY_TEMPLATE, guessInventory, inventoryRequirements, type FieldMapping } from "../../components/FieldMapper";
 import { liveDeleteLob } from "../../live/writes";
 import * as liveApi from "../../live/api";
 import { TicketStatusBadge, Priority, TICKET_TONE } from "../remediation/shared";
@@ -46,7 +44,7 @@ const DAY = 86_400_000;
 function readTab(raw: string | null): { tab: TabKey; view?: ImportView } {
   if (raw === "uploads" || raw === "mapping") return { tab: "imports", view: raw };
   // The summary reads the backend: in demo mode the link opens the overview.
-  return { tab: TABS.includes(raw as TabKey) && (raw !== "summary" || isLive()) ? (raw as TabKey) : "overview" };
+  return { tab: TABS.includes(raw as TabKey) && (raw !== "summary" || true) ? (raw as TabKey) : "overview" };
 }
 
 export function LobWorkspace() {
@@ -65,7 +63,7 @@ export function LobWorkspace() {
   const contacts = contactsSlice.use();
 
   if (!s) {
-    const loading = isLive() && (!status.lobs || status.lobs.state === "loading" || status.lobs.state === "idle");
+    const loading = (!status.lobs || status.lobs.state === "loading" || status.lobs.state === "idle");
     return (
       <div className="page"><PageHeader title="Line of business" back={{ label: "Lines of business", to: "/lobs" }} />
         <div className="card">{loading
@@ -88,7 +86,6 @@ export function LobWorkspace() {
     const [msg, icon] = exportMessage(await exportCsv(`${s.lob.name}-${label}`, rows), rows.length, label);
     toast(msg, icon);
   };
-  const live = isLive();
   const ownerName = s.lob.owner ? personName(s.lob.owner) : "";
   const policy = s.slaPolicy;
   return (
@@ -108,7 +105,7 @@ export function LobWorkspace() {
           { label: "Upload scan or inventory", icon: "upload", onClick: () => setTab("imports", { view: "uploads" }) },
           { label: "Open in asset explorer", icon: "compass", onClick: () => nav(`/assets?lob=${encodeURIComponent(s.lob.name)}`) },
           { label: "Open in vulnerabilities", icon: "bug", onClick: () => nav(`/vulnerabilities?lob=${encodeURIComponent(s.lob.id)}&status=unresolved`) },
-          ...(live ? [{ label: "Prioritize pending vulnerabilities here", icon: "target", onClick: () => void runPrioritization("pending", s.lob.id).then(() => toast(`Prioritizing the waiting vulnerabilities of ${s.lob.name}`, "checkCircle"), (e) => toast(e instanceof Error ? e.message : String(e), "alert")) }] : []),
+          ...([{ label: "Prioritize pending vulnerabilities here", icon: "target", onClick: () => void runPrioritization("pending", s.lob.id).then(() => toast(`Prioritizing the waiting vulnerabilities of ${s.lob.name}`, "checkCircle"), (e) => toast(e instanceof Error ? e.message : String(e), "alert")) }]),
           { sep: true, label: "" },
           { label: "Delete line of business", icon: "trash", danger: true, onClick: () => setDialog("delete") },
         ]} />
@@ -146,14 +143,14 @@ export function LobWorkspace() {
         { value: "overview", label: "Overview" },
         { value: "risks", label: "Top risks", count: s.top.length },
         { value: "vulnerabilities", label: "Vulnerabilities", count: s.open.length },
-        ...(live ? [{ value: "summary" as TabKey, label: "Summary by" }] : []),
+        ...([{ value: "summary" as TabKey, label: "Summary by" }]),
         { value: "assets", label: "Assets", count: s.assets },
         { value: "remediation", label: "Remediation & SLA", count: s.overdue || undefined },
         { value: "tickets", label: "Tickets", count: s.openTickets || undefined },
         { value: "contacts", label: "Contacts", count: lobContacts.length },
         { value: "imports", label: "Imports & mapping", count: lobUploads.length || undefined },
       ]} />
-      {live && tab === "contacts" && (
+      {tab === "contacts" && (
         <div className="row wrap" style={{ gap: 8, margin: "-4px 0 0" }}>
           <LocalOnly what="Contacts" />
           
@@ -162,7 +159,7 @@ export function LobWorkspace() {
       {tab === "overview" && <Overview s={s} stats={stats} onTab={setTab} />}
       {tab === "risks" && <TopRisksTab key={params.get("focus") ?? ""} s={s} initialFocus={(params.get("focus") as "Critical" | "High" | null) ?? "both"} />}
       {tab === "vulnerabilities" && <VulnsTab key={params.get("more") ?? ""} s={s} initialMore={params.get("more") ? [params.get("more")!] : []} />}
-      {tab === "summary" && live && <SummaryBy lob={{ id: s.lob.id, name: s.lob.name }} defaultGroupBy="node_type" />}
+      {tab === "summary" && true && <SummaryBy lob={{ id: s.lob.id, name: s.lob.name }} defaultGroupBy="node_type" />}
       {tab === "assets" && <AssetsTab s={s} />}
       {tab === "remediation" && <RemediationTab s={s} onTicket={() => setDialog("ticket")} onEmail={() => setDialog("email")} />}
       {tab === "tickets" && <TicketsTab s={s} onCreate={() => setDialog("ticket")} canCreate={seed.vulnIds.length > 0} />}
@@ -174,15 +171,10 @@ export function LobWorkspace() {
       {dialog === "ticket" && <LobTicketModal s={s} onClose={() => setDialog(null)} />}
       <SendEmailModal open={dialog === "email"} onClose={() => setDialog(null)} context={{ kind: "lob", id: s.lob.id }} defaultTo={[...new Set([s.lob.owner, ...lobContacts.filter((c) => c.isPrimary).map((c) => c.email)].filter(Boolean))]} />
       <ConfirmDialog open={dialog === "delete"} onClose={() => setDialog(null)} danger title={`Delete ${s.lob.name}?`} confirmLabel="Delete line of business"
-        body={live ? <>The line of business is deactivated on the backend and no longer listed. Its {s.assets} assets, vulnerabilities, tickets and scan history are kept.</> : <>The {s.assets} assets in this line of business become <b>Unassigned</b>. Vulnerabilities, tickets and upload history are kept.</>}
+        body={<>The line of business is deactivated on the backend and no longer listed. Its {s.assets} assets, vulnerabilities, tickets and scan history are kept.</>}
         onConfirm={() => {
           const { lob } = s;
-          if (live) { void liveDeleteLob(lob.id).then(() => { toast(`${lob.name} deactivated`); nav("/lobs"); }, (e) => toast(`${lob.name} not deleted: ${e instanceof Error ? e.message : String(e)}`, "alert")); return; }
-          lobsSlice.set((l) => l.filter((x) => x.id !== lob.id));
-          assetsSlice.set((l) => l.map((a) => (a.lob === lob.name ? { ...a, lob: "Unassigned" } : a)));
-          logActivity(`deleted line of business ${lob.name}`);
-          toast(`${lob.name} deleted`);
-          nav("/lobs");
+          void liveDeleteLob(lob.id).then(() => { toast(`${lob.name} deactivated`); nav("/lobs"); }, (e) => toast(`${lob.name} not deleted: ${e instanceof Error ? e.message : String(e)}`, "alert")); return;
         }} />
     </div>
   );
@@ -195,56 +187,8 @@ const TT = {
 };
 const AX = { tickLine: false, axisLine: false, tick: { fill: "var(--ink-3)", fontSize: 11 } } as const;
 
-/** Open exposures (vulnerability on an asset of this LOB) grouped by an asset property, split by severity. */
-function useBreakdown(s: LobStats, prop: "oem" | "nodeType") {
-  return useMemo(() => {
-    const byId = new Map(assetsSlice.get().map((a) => [a.id, a]));
-    const m = new Map<string, { name: string; Critical: number; High: number; Other: number; total: number }>();
-    for (const v of s.open) for (const id of v.assetIds) {
-      if (!s.assetIds.has(id)) continue;
-      const a = byId.get(id); if (!a || a.class !== "UnifiedDevice") continue;
-      const k = a[prop] ?? "Unknown";
-      const row = m.get(k) ?? { name: k, Critical: 0, High: 0, Other: 0, total: 0 };
-      if (v.severity === "Critical") row.Critical++; else if (v.severity === "High") row.High++; else row.Other++;
-      row.total++; m.set(k, row);
-    }
-    return [...m.values()].sort((a, b) => b.Critical * 1000 + b.High * 10 + b.total / 100 - (a.Critical * 1000 + a.High * 10 + a.total / 100)).slice(0, 8);
-  }, [s, prop]);
-}
 
-function BrandTick({ x, y, payload }: { x?: number; y?: number; payload?: { value: string } }) {
-  const v = String(payload?.value ?? "");
-  const brand = hasBrand(v);
-  const max = brand ? 12 : 15;
-  return (
-    <g transform={`translate(${x ?? 0},${y ?? 0})`}>
-      <title>{v}</title>
-      <text x={-4} y={0} dy={4} textAnchor="end" fontSize={11.5} style={{ fill: "var(--ink-3)" }}>{v.length > max ? v.slice(0, max - 1) + "…" : v}</text>
-      {brand && <g transform="translate(-112,-7)"><BrandIcon name={v} size={14} /></g>}
-    </g>
-  );
-}
 
-function BreakdownChart({ data, brands }: { data: { name: string; Critical: number; High: number; Other: number }[]; brands?: boolean }) {
-  if (!data.length) return <EmptyState icon="checkCircle" title="No open exposures" />;
-  return (
-    <div style={{ height: Math.max(180, data.length * 30 + 40) }}>
-      <ResponsiveContainer>
-        <BarChart data={data} layout="vertical" margin={{ top: 0, right: 12, left: 0, bottom: 0 }} barCategoryGap={6}>
-          <CartesianGrid horizontal={false} stroke="var(--line)" />
-          <XAxis type="number" allowDecimals={false} {...AX} />
-          {brands
-            ? <YAxis type="category" dataKey="name" width={118} {...AX} tick={<BrandTick />} />
-            : <YAxis type="category" dataKey="name" width={110} {...AX} tickFormatter={(v: string) => (v.length > 15 ? v.slice(0, 14) + "…" : v)} />}
-          <Tooltip {...TT} />
-          <Bar dataKey="Critical" stackId="s" fill={SEV_FILL.Critical} maxBarSize={18} />
-          <Bar dataKey="High" stackId="s" fill={SEV_FILL.High} maxBarSize={18} />
-          <Bar dataKey="Other" name="Medium / low" stackId="s" fill="var(--surface-3)" radius={[0, 4, 4, 0]} maxBarSize={18} />
-        </BarChart>
-      </ResponsiveContainer>
-    </div>
-  );
-}
 
 function useTrendData(s: LobStats) {
   const assets = assetsSlice.use();
@@ -540,103 +484,14 @@ function VulnsTab({ s, initialMore }: { s: LobStats; initialMore: string[] }) {
   );
 }
 
-/* ------------------------------------------------------------------ assets */
-interface GroupRow { key: string; devices: number; edr: number; Critical: number; High: number; open: number }
-function useGroups(s: LobStats, prop: "nodeType" | "oem", assets: Asset[]): GroupRow[] {
-  return useMemo(() => {
-    const m = new Map<string, GroupRow>();
-    const keyOf = (a: Asset) => (prop === "nodeType" ? a.nodeType ?? a.kind : a.oem || "Unknown");
-    const row = (k: string) => { let r = m.get(k); if (!r) { r = { key: k, devices: 0, edr: 0, Critical: 0, High: 0, open: 0 }; m.set(k, r); } return r; };
-    const byId = new Map<string, Asset>();
-    for (const a of assets) if (s.assetIds.has(a.id) && a.class === "UnifiedDevice") { byId.set(a.id, a); const r = row(keyOf(a)); r.devices++; if (a.edrInstalled) r.edr++; }
-    for (const v of s.open) for (const id of v.assetIds) {
-      const a = byId.get(id); if (!a) continue;
-      const r = row(keyOf(a)); r.open++;
-      if (v.severity === "Critical") r.Critical++; else if (v.severity === "High") r.High++;
-    }
-    return [...m.values()].sort((a, b) => b.Critical - a.Critical || b.High - a.High || b.devices - a.devices);
-  }, [s, prop, assets]);
-}
 
 function AssetsTab({ s }: { s: LobStats }) {
-  const g = useEntities();
-  const toast = useToast();
-  const allAssets = assetsSlice.use();
-  const [by, setBy] = useState<"nodeType" | "oem">("nodeType");
-  const [q, setQ] = useState("");
-  const [cls, setCls] = useState<string[]>([]);
-  const [env, setEnv] = useState<string[]>([]);
-  const [nt, setNt] = useState<string[]>([]);
-  const [oem, setOem] = useState<string[]>([]);
-  const [edr, setEdr] = useState<string[]>([]);
-  const [hostT, setHostT] = useState<string[]>([]);
-  const [assetId, setAssetId] = useState<string | null>(null);
-  const groups = useGroups(s, by, allAssets);
-  const chart = useBreakdown(s, by);
-  const base = g.records.filter((r) => s.assetIds.has(r.id));
-  const opts = (k: string) => { const m = new Map<string, number>(); for (const r of base) if (r[k] !== undefined && r[k] !== null && r[k] !== "") m.set(String(r[k]), (m.get(String(r[k])) ?? 0) + 1); return [...m.entries()].sort((a, b) => b[1] - a[1]).map(([value, count]) => ({ value, label: value, count })); };
-  const rows = base.filter((r) => (!q || `${r.displayName} ${r.ip ?? ""} ${r.email ?? ""} ${r.osVersion ?? ""} ${r.nodeType ?? ""} ${r.oem ?? ""}`.toLowerCase().includes(q.toLowerCase()))
-    && (!cls.length || cls.includes(r._class)) && (!env.length || env.includes(String(r.environment))) && (!nt.length || nt.includes(String(r.nodeType))) && (!oem.length || oem.includes(String(r.oem)))
-    && (!hostT.length || hostT.includes(String(r.hostType))) && (!edr.length || edr.includes(r.edrInstalled === undefined ? "na" : r.edrInstalled ? "yes" : "no")));
-  const keys = ["displayName", "nodeType", "oem", "edrInstalled", "hostType", "openVulnCount", "topVuln", "maxRisk", "ip", "osVersion", "environment", "criticality", "lastSeen"];
-  const pick = (k: string) => { if (by === "nodeType") { setNt(nt.length === 1 && nt[0] === k ? [] : [k]); setOem([]); } else { setOem(oem.length === 1 && oem[0] === k ? [] : [k]); setNt([]); } };
-  const active = by === "nodeType" ? nt : oem;
   const [refresh, setRefresh] = useState(0);
   const [pickNt, setPickNt] = useState<{ value: string; seq: number } | null>(null);
-  if (isLive()) {
-    // The backend's own values (every asset, not the ones held in the browser), correctable in place.
-    return (
-      <>
-        <FieldValuesPanel lobId={s.lob.id} lobName={s.lob.name} onChanged={() => setRefresh((n) => n + 1)} onPickNodeType={(v) => setPickNt((p) => ({ value: v, seq: (p?.seq ?? 0) + 1 }))} />
-        <LiveAssets lob={s.lob.name} title="Every asset in this line of business" refreshKey={refresh} nodeType={pickNt} />
-      </>
-    );
-  }
-  const csv = () => rows.map((r) => ({ name: r.displayName, class: r._class, node_type: r.nodeType ?? "", oem: r.oem ?? "", edr: r.edrInstalled ? r.edrProduct ?? "yes" : r.edrInstalled === false ? "none" : "", host_type: r.hostType ?? "", ip: r.ip ?? "", os: r.osVersion ?? "", criticality: r.criticality, open_vulns: r.openVulnCount ?? "", critical_vulns: r.criticalVulnCount ?? "", risk_100: r.maxRisk !== undefined ? Math.round(Number(r.maxRisk)) : "" }));
   return (
     <>
-      <section className="card">
-        <div className="card-head">
-          <div className="grow"><h3>Devices by {by === "nodeType" ? "node type" : "OEM"}</h3><div className="sub">Open critical and high · click a row to filter</div></div>
-          <Seg size="sm" value={by} onChange={setBy} options={[{ value: "nodeType", label: "Node type" }, { value: "oem", label: "OEM" }]} />
-        </div>
-        <div className="card-body lob-ws-cols tight">
-          {groups.length ? (
-            <div className="lob-group" role="table" aria-label={`Devices by ${by === "nodeType" ? "node type" : "OEM"}`}>
-              <div className="lob-group-row head" role="row"><span role="columnheader">{by === "nodeType" ? "Node type" : "OEM"}</span><span role="columnheader">Devices</span><span role="columnheader">Critical</span><span role="columnheader">High</span><span role="columnheader">EDR</span></div>
-              {groups.slice(0, 12).map((r) => (
-                <button type="button" role="row" key={r.key} className={`lob-group-row${active.includes(r.key) ? " on" : ""}`} onClick={() => pick(r.key)} aria-pressed={active.includes(r.key)}>
-                  <span className="row ellipsis" style={{ gap: 6 }} title={r.key}>{by === "oem" && hasBrand(r.key) && <BrandIcon name={r.key} size={15} />}<span className="ellipsis">{r.key}</span></span>
-                  <span className="mono">{r.devices}</span>
-                  <span className="mono" style={{ color: r.Critical ? "var(--crit)" : "var(--ink-4)" }}>{r.Critical}</span>
-                  <span className="mono" style={{ color: r.High ? "var(--high)" : "var(--ink-4)" }}>{r.High}</span>
-                  <span className="mono" style={{ color: r.devices && r.edr / r.devices < 0.5 ? "var(--crit)" : undefined }}>{r.devices ? `${Math.round((r.edr / r.devices) * 100)}%` : "—"}</span>
-                </button>
-              ))}
-              {groups.length > 12 && <div className="faint xs" style={{ padding: "6px 10px" }}>{groups.length - 12} more in the table filters</div>}
-            </div>
-          ) : <EmptyState icon="server" title="No devices yet" body="Upload an inventory or move devices into this line of business." />}
-          <BreakdownChart data={chart} brands={by === "oem"} />
-        </div>
-      </section>
-      {isLive() ? <LiveAssets lob={s.lob.name} title="Every asset in this line of business" /> : <div className="as-tblcard">
-        <DataTable rows={rows} columns={columnsFor(keys)} rowKey={(r) => r.id} onRowClick={(r) => setAssetId(r.id)} pageSize={25} initialSort={{ key: "maxRisk", dir: "desc" }}
-          toolbar={<>
-            <SearchInput value={q} onChange={setQ} placeholder="Search name, IP, OS, OEM" />
-            <FilterChip label="Node type" options={opts("nodeType")} selected={nt} onChange={setNt} searchable />
-            <FilterChip label="OEM" options={opts("oem")} selected={oem} onChange={setOem} searchable />
-            <FilterChip label="EDR" options={[{ value: "yes", label: "Installed", count: base.filter((r) => r.edrInstalled === true).length }, { value: "no", label: "Not installed", count: base.filter((r) => r.edrInstalled === false).length }]} selected={edr} onChange={setEdr} />
-            <FilterChip label="Host type" options={opts("hostType")} selected={hostT} onChange={setHostT} />
-            <FilterChip label="Class" options={[{ value: "UnifiedDevice", label: "UnifiedDevice", count: base.filter((r) => r._class === "UnifiedDevice").length }, { value: "UnifiedIdentity", label: "UnifiedIdentity", count: base.filter((r) => r._class === "UnifiedIdentity").length }]} selected={cls} onChange={setCls} />
-            <FilterChip label="Environment" options={["prod", "uat", "dev"]} selected={env} onChange={setEnv} />
-            <span className="spacer" />
-            <Link to={`/assets?lob=${encodeURIComponent(s.lob.name)}`} className="btn sm ghost"><Icon name="compass" size={14} /> Open in explorer</Link>
-            <button className="btn sm" disabled={!rows.length} onClick={async () => { const [msg, icon] = exportMessage(await exportCsv(`${s.lob.name}-assets`, csv()), rows.length, "assets"); toast(msg, icon); }}><Icon name="download" size={14} /> Export CSV</button>
-            <button className="btn sm ghost" disabled={!rows.length} onClick={async () => { const ok = await copyText(toCsv(csv())); toast(ok ? `Copied ${rows.length} assets as CSV` : "Clipboard is blocked here", ok ? "copy" : "alert"); }}><Icon name="copy" size={14} /> Copy</button>
-          </>}
-          empty={<EmptyState icon="server" title="No assets match" body={base.length ? "Clear a filter or the search." : "Upload an inventory, or move assets here from the asset drawer."} />} />
-      </div>}
-      <AssetDrawer assetId={assetId} onClose={() => setAssetId(null)} />
+      <FieldValuesPanel lobId={s.lob.id} lobName={s.lob.name} onChanged={() => setRefresh((n) => n + 1)} onPickNodeType={(v) => setPickNt((p) => ({ value: v, seq: (p?.seq ?? 0) + 1 }))} />
+      <LiveAssets lob={s.lob.name} title="Every asset in this line of business" refreshKey={refresh} nodeType={pickNt} />
     </>
   );
 }
@@ -644,19 +499,17 @@ function AssetsTab({ s }: { s: LobStats }) {
 /* ------------------------------------------------------------------ remediation & SLA */
 function RemediationTab({ s, onTicket, onEmail }: { s: LobStats; onTicket: () => void; onEmail: () => void }) {
   const toast = useToast();
-  const live = isLive();
   const [vulnId, setVulnId] = useState<string | null>(null);
   const [sel, setSel] = useState<string[]>([]);
   const [ticket, setTicket] = useState(false);
   const [backend, setBackend] = useState<{ state: "idle" | "loading" | "ok" | "error"; data?: liveApi.CisoOverview; error?: string }>({ state: "idle" });
   const [tick, setTick] = useState(0);
   useEffect(() => {
-    if (!live) return;
     let off = false;
     setBackend((b) => ({ ...b, state: "loading" }));
     liveApi.dashboard.ciso("node_type", s.lob.name).then((data) => { if (!off) setBackend({ state: "ok", data }); }, (e) => { if (!off) setBackend({ state: "error", error: e instanceof Error ? e.message : String(e) }); });
     return () => { off = true; };
-  }, [live, s.lob.name, tick]);
+  }, [s.lob.name, tick]);
 
   const now = Date.now();
   const hist = useMemo(() => filterExposures(getExposures(), { lob: [s.lob.name] }), [s.lob.name, s.vulns]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -715,10 +568,9 @@ function RemediationTab({ s, onTicket, onEmail }: { s: LobStats; onTicket: () =>
           </div>
         </section>
         <section className="card">
-          <div className="card-head"><div className="grow"><h3>Backend view</h3><div className="sub">{live ? "This line's numbers as the remediation dashboard counts them" : "Shown when the console is connected to the backend"}</div></div>{live && <LiveBadge />}</div>
+          <div className="card-head"><div className="grow"><h3>Backend view</h3><div className="sub">{"This line's numbers as the remediation dashboard counts them"}</div></div><LiveBadge /></div>
           <div className="card-body">
-            {!live ? <EmptyState icon="info" title="Demo data" body="In demo mode the figures on this tab are computed from the sample data. Connect a backend to compare them with the remediation dashboard." />
-              : backend.state === "loading" || backend.state === "idle" ? <div className="col" style={{ gap: 10 }}>{[0, 1, 2, 3].map((i) => <div key={i} className="lob-skel-line" />)}</div>
+            {backend.state === "loading" || backend.state === "idle" ? <div className="col" style={{ gap: 10 }}>{[0, 1, 2, 3].map((i) => <div key={i} className="lob-skel-line" />)}</div>
               : backend.state === "error" ? <EmptyState icon="alert" title="Could not load the dashboard numbers" body={backend.error} action={<button className="btn sm" onClick={() => setTick((t) => t + 1)}>Retry</button>} />
               : b && (
                 <div className="col" style={{ gap: 12 }}>
@@ -851,163 +703,19 @@ function ContactsTab({ s, onEmail, onOwner }: { s: LobStats; onEmail: () => void
 
 /* ------------------------------------------------------------------ imports */
 function ImportsTab({ s, view, onView, onMap, initialUpload }: { s: LobStats; view: ImportView; onView: (v: ImportView) => void; onMap: (id: string) => void; initialUpload?: string }) {
-  const live = isLive();
   const v: ImportView = view === "scans" ? "uploads" : view;
   return (
     <>
       <div className="row wrap" style={{ gap: 10 }}>
         <Seg size="sm" value={v} onChange={onView} options={[{ value: "uploads", label: "Uploads" }, { value: "mapping", label: "Inventory mapping" }]} />
         <span className="muted small grow">{v === "uploads" ? "Scan results and asset inventories for this line of business" : "Which column of the inventory file each template field takes"}</span>
-        {live && <Link to="/vulnerabilities/imports" className="btn sm ghost"><Icon name="upload" size={14} /> All scan imports</Link>}
+        <Link to="/vulnerabilities/imports" className="btn sm ghost"><Icon name="upload" size={14} /> All scan imports</Link>
       </div>
-      {v === "uploads" && (live ? <LiveLobUploads lobId={s.lob.id} lobName={s.lob.name} onMap={onMap} /> : <UploadsTab s={s} onMap={onMap} />)}
-      {v === "mapping" && (live ? <LiveLobMapping key={initialUpload ?? ""} lobId={s.lob.id} lobName={s.lob.name} initialId={initialUpload} /> : <MappingTab s={s} initialUpload={initialUpload} />)}
+      {v === "uploads" && (<LiveLobUploads lobId={s.lob.id} lobName={s.lob.name} onMap={onMap} />)}
+      {v === "mapping" && (<LiveLobMapping key={initialUpload ?? ""} lobId={s.lob.id} lobName={s.lob.name} initialId={initialUpload} />)}
     </>
   );
 }
 
-/* ------------------------------------------------------------------ uploads */
-/** The demo's Uploads view: the shared upload panel (read in the browser, simulated import) and the history. */
-function UploadsTab({ s, onMap }: { s: LobStats; onMap: (id: string) => void }) {
-  const uploads = uploadsSlice.use().filter((u) => u.lobId === s.lob.id);
-  const toast = useToast();
-  const [del, setDel] = useState<UploadRecord | null>(null);
 
-  const cols: Column<UploadRecord>[] = [
-    { key: "file", header: "File", sort: (u) => u.fileName, render: (u) => <div className="row" style={{ gap: 8 }}><Icon name="file" size={16} /><div><div className="strong" style={{ fontWeight: 500 }}>{u.fileName}</div><div className="faint xs">{(u.sizeBytes / 1024 / 1024).toFixed(u.sizeBytes > 1_000_000 ? 1 : 2)} MB · {u.format}{u.note ? ` · ${u.note}` : ""}</div></div></div> },
-    { key: "kind", header: "Type", sort: (u) => u.kind, render: (u) => <span className={`badge tone-${u.kind === "scan" ? "info" : "violet"}`}>{u.kind === "scan" ? "Scan results" : "Inventory"}</span> },
-    { key: "hosts", header: "Hosts", align: "right", sort: (u) => u.hosts, render: (u) => <span className="mono small">{u.hosts}</span> },
-    { key: "findings", header: "Findings", align: "right", sort: (u) => u.findings, render: (u) => <span className="mono small">{u.kind === "scan" ? u.findings : "—"}</span> },
-    { key: "new", header: "New vulns", align: "right", sort: (u) => u.newVulns, render: (u) => <span className="mono small">{u.kind === "scan" ? u.newVulns : u.matched !== undefined ? `${u.matched} matched` : "—"}</span> },
-    { key: "status", header: "Status", sort: (u) => u.status, render: (u) => <span className={`badge tone-${u.status === "completed" || u.status === "mapped" ? "low" : u.status === "failed" ? "crit" : "high"}`}>{u.status === "awaiting_mapping" ? "Awaiting mapping" : u.status === "mapped" ? "Mapped" : u.status === "failed" ? "Failed" : "Completed"}</span> },
-    { key: "by", header: "Uploaded", sort: (u) => u.uploadedAt, render: (u) => <span className="muted">{personName(u.uploadedBy)} · {ago(u.uploadedAt)}</span> },
-    { key: "act", header: "", render: (u) => <span className="row" style={{ gap: 2, justifyContent: "flex-end" }} onClick={(e) => e.stopPropagation()}>
-      {u.kind === "inventory" && <button className="icon-btn sm" title={u.status === "awaiting_mapping" ? "Map columns" : "Edit mapping"} aria-label={u.status === "awaiting_mapping" ? "Map columns" : "Edit mapping"} onClick={() => onMap(u.id)}><Icon name="columns" size={15} /></button>}
-      <button className="icon-btn sm" title="Delete upload" aria-label={`Delete ${u.fileName}`} onClick={() => setDel(u)}><Icon name="trash" size={15} /></button>
-    </span> },
-  ];
-  return (
-    <>
-      <ImportPanel lobId={s.lob.id} title={`Upload to ${s.lob.name}`} sub="Scan exports (Tenable / Nessus CSV, Excel, .nessus) or an asset inventory (CSV / Excel)." />
-      <div className="as-tblcard"><DataTable rows={uploads} columns={cols} rowKey={(u) => u.id} pageSize={15} initialSort={{ key: "by", dir: "desc" }} onRowClick={(u) => u.kind === "inventory" && onMap(u.id)}
-        toolbar={<><span className="strong">Upload history</span><span className="chip-count">{uploads.length}</span></>}
-        empty={<EmptyState icon="upload" title="No uploads yet" body="Upload a scan export or an inventory file to populate this line of business." />} /></div>
-      <ConfirmDialog open={!!del} onClose={() => setDel(null)} danger title={`Delete ${del?.fileName}?`} confirmLabel="Delete upload"
-        body="The upload record and its parsed rows are removed. Findings already merged into vulnerabilities stay until the next scan." onConfirm={() => { uploadsSlice.set((l) => l.filter((x) => x.id !== del?.id)); toast("Upload deleted"); }} />
-    </>
-  );
-}
 
-/* ------------------------------------------------------------------ inventory mapping */
-const TEMPLATE_KEYS = new Set(INVENTORY_TEMPLATE.map((f) => f.key));
-const shortName = (v: string) => (/^\d+\.\d+\.\d+\.\d+$/.test(v) ? v : v.split(".")[0]!);
-
-/** The demo's inventory mapping: the seven template fields, each taking a column of the upload. */
-function MappingTab({ s, initialUpload }: { s: LobStats; initialUpload?: string }) {
-  const uploads = uploadsSlice.use().filter((u) => u.lobId === s.lob.id && u.kind === "inventory");
-  const mappings = inventoryMappingsSlice.use();
-  const saved = mappings.find((m) => m.lobId === s.lob.id);
-  const toast = useToast();
-  const [uploadId, setUploadId] = useState<string>(initialUpload && uploads.some((u) => u.id === initialUpload) ? initialUpload : saved?.uploadId && uploads.some((u) => u.id === saved.uploadId) ? saved.uploadId : uploads[0]?.id ?? "");
-  const up = uploads.find((u) => u.id === uploadId);
-  const columns = up?.columns ?? [];
-  /** The saved mapping when it is field-first and its columns are in this file, else the guess from the headers. */
-  const initial = (): FieldMapping => {
-    const f = saved?.fields ?? {};
-    const keys = Object.keys(f).filter((k) => TEMPLATE_KEYS.has(k));
-    if (keys.length && keys.every((k) => !f[k] || columns.includes(f[k]!))) return Object.fromEntries(keys.map((k) => [k, f[k]!]));
-    return guessInventory(columns);
-  };
-  const [m, setM] = useState<FieldMapping>(initial);
-  useEffect(() => { setM(initial()); }, [uploadId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const assets = assetsSlice.use();
-  const lobAssets = assets.filter((a) => a.lob === s.lob.name && a.class === "UnifiedDevice");
-  const idx = (col?: string) => (col ? columns.indexOf(col) : -1);
-  const val = (row: string[], k: string) => { const i = idx(m[k]); return i >= 0 ? (row[i] ?? "").trim() : ""; };
-  const namesOf = (a: Asset) => { const n = [a.hostname, a.displayName].filter(Boolean).map((x) => x!.toLowerCase()); return new Set([...n, ...n.map(shortName)]); };
-  /** Node name first, then domain name. An IP matches only inside this line of business, only when one device
-   *  there reports it and its name does not say otherwise (a VM can share its KVM host's IP). */
-  const findAsset = (row: string[]): { asset?: Asset; ambiguous?: number } => {
-    const name = val(row, "node_name").toLowerCase(), dom = val(row, "domain_name").toLowerCase(), ip = val(row, "ip");
-    for (const n of [name, dom]) {
-      if (!n) continue;
-      const hits = lobAssets.filter((a) => namesOf(a).has(n) || namesOf(a).has(shortName(n)));
-      if (hits.length) return hits.length === 1 ? { asset: hits[0] } : { ambiguous: hits.length };
-    }
-    if (!ip) return {};
-    const rowNames = [name, dom].filter(Boolean).flatMap((n) => [n, shortName(n)]);
-    const hits = lobAssets.filter((a) => a.ip === ip && (!rowNames.length || rowNames.some((n) => namesOf(a).has(n))));
-    return hits.length === 1 ? { asset: hits[0] } : hits.length > 1 ? { ambiguous: hits.length } : {};
-  };
-  const rows = up?.rows ?? [];
-  const req = inventoryRequirements(m);
-  const ok = req.every((r) => r.met);
-  const results = ok ? rows.map(findAsset) : rows.map(() => ({}) as { asset?: Asset; ambiguous?: number });
-  const matches = results.map((r) => r.asset);
-  const matched = matches.filter(Boolean).length;
-  const ambiguous = results.filter((r) => r.ambiguous).length;
-  const shown = INVENTORY_TEMPLATE.filter((f) => m[f.key] && !["node_name", "domain_name"].includes(f.key));
-
-  const save = (apply: boolean) => {
-    const idCol = m.node_name || m.domain_name || m.ip || "";
-    const rec: InventoryMapping = { lobId: s.lob.id, uploadId, hostIdColumn: idCol, hostIdField: !m.node_name && !m.domain_name && m.ip ? "ip" : "hostname",
-      fields: Object.fromEntries(Object.entries(m).filter(([, c]) => c)), updatedAt: new Date().toISOString(), appliedAt: apply ? new Date().toISOString() : saved?.appliedAt };
-    inventoryMappingsSlice.set((l) => [...l.filter((x) => x.lobId !== s.lob.id), rec]);
-    if (!apply) { toast("Mapping saved for " + s.lob.name); return; }
-    const updates = new Map<string, Partial<Asset>>();
-    rows.forEach((row, i) => {
-      const a = matches[i]; if (!a) return;
-      const ch: Partial<Asset> = { lob: s.lob.name };
-      const nt = val(row, "node_type"); if (nt) ch.nodeType = nt;
-      const oem = val(row, "oem"); if (oem) ch.oem = oem;
-      const msp = val(row, "msp"); if (msp) ch.supportOrg = msp;
-      const os = val(row, "os_version"); if (os) ch.osVersion = os;
-      updates.set(a.id, ch);
-    });
-    assetsSlice.set((l) => l.map((a) => (updates.has(a.id) ? { ...a, ...updates.get(a.id) } : a)));
-    uploadsSlice.set((l) => l.map((u) => (u.id === uploadId ? { ...u, status: "mapped", matched: updates.size } : u)));
-    logActivity(`applied the inventory mapping for ${s.lob.name} (${updates.size} assets updated)`, undefined, `/lobs/${s.lob.id}?tab=imports&view=mapping`);
-    toast(`${updates.size} assets updated · ${rows.length - updates.size} rows had no matching host`);
-  };
-
-  if (!uploads.length) return <div className="card"><EmptyState icon="columns" title="No inventory uploads yet" body="Upload a CSV or Excel export of your CMDB on the Uploads view; its fields are mapped there, before the import. Come back here to change the mapping later." /></div>;
-  return (
-    <div className="col" style={{ gap: 16 }}>
-      <section className="card pad col" style={{ gap: 14 }}>
-        <div className="row wrap" style={{ gap: 12 }}>
-          <div className="grow" style={{ minWidth: 220 }}><h3 style={{ fontSize: 15 }}>Map inventory fields</h3><div className="muted small">Pick the column of the file for each template field. Other columns are not imported. The mapping is saved for {s.lob.name} and reused for its next upload.</div></div>
-          <Select className="as-select" value={uploadId} onChange={setUploadId} options={uploads.map((u) => ({ value: u.id, label: `${u.fileName} · ${ago(u.uploadedAt)}` }))} style={{ width: 300, maxWidth: "100%" }} size="sm" />
-        </div>
-        {up?.status === "awaiting_mapping" && <div className="callout warn" style={{ padding: "10px 14px" }}><Icon name="info" size={16} style={{ marginTop: 2 }} /><div className="small grow">This file has not been mapped yet, so its {up.hosts} rows have not updated any asset.</div></div>}
-        <FieldMapper fields={INVENTORY_TEMPLATE} columns={columns} rows={rows.slice(0, 5)} value={m} onChange={setM} requirements={req} title="Inventory template fields" />
-        <FilePreview columns={columns} rows={rows} fields={INVENTORY_TEMPLATE} value={m} totalRows={rows.length} />
-        <div className="row wrap" style={{ gap: 8 }}>
-          <button className="btn sm ghost" onClick={() => { setM(guessInventory(columns)); toast("Fields mapped from the column names"); }}><Icon name="sparkle" size={14} /> Use detected</button>
-          <span className="muted small grow">{!ok ? "" : rows.length ? <><b style={{ color: "var(--ink)" }}>{matched}</b> of {rows.length} rows match an asset of {s.lob.name}{ambiguous ? ` · ${ambiguous} could be several assets (shared IP), left unmatched` : ""}{saved?.appliedAt ? ` · last applied ${ago(saved.appliedAt)}` : ""}</> : "No rows were parsed from this file; the mapping is saved for future uploads."}</span>
-          <button className="btn sm" disabled={!ok} onClick={() => save(false)}>Save mapping</button>
-          <button className="btn sm primary" disabled={!rows.length || !ok} title={!ok ? req[0]!.message : undefined} onClick={() => save(true)}><Icon name="check" size={14} /> Save and apply to {matched} assets</button>
-        </div>
-      </section>
-      {rows.length > 0 && ok && (
-        <section className="card flat" style={{ overflow: "hidden" }}>
-          <div className="tbl-toolbar"><span className="strong">Preview</span><span className="muted small">First 10 rows as they will be applied</span></div>
-          <div className="tbl-wrap">
-            <table className="tbl">
-              <thead><tr><th>Host</th><th>Matched asset</th>{shown.map((f) => <th key={f.key}>{f.label}</th>)}</tr></thead>
-              <tbody>
-                {rows.slice(0, 10).map((r, i) => (
-                  <tr key={i}>
-                    <td className="mono small">{val(r, "node_name") || val(r, "domain_name") || val(r, "ip")}</td>
-                    <td>{matches[i] ? <span className="badge tone-low"><Icon name="check" size={12} />{matches[i]!.displayName}</span> : results[i]!.ambiguous ? <span className="badge tone-high" title={`${results[i]!.ambiguous} devices in this line of business could be this row; assets are never merged on IP`}>Several assets, not matched</span> : <span className="badge tone-neutral">No match</span>}</td>
-                    {shown.map((f) => <td key={f.key}>{val(r, f.key) || <span className="faint">—</span>}</td>)}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-    </div>
-  );
-}

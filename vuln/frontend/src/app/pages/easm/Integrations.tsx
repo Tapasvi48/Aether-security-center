@@ -3,7 +3,7 @@
  * Remote: GET /integrations/status, GET /integrations/runs, GET /settings + PUT /settings for the connection fields,
  * POST /connectors/test/{jira|servicenow|siem_splunk|siem_webhook}, POST /siem/push, tickets via actions, and the
  * Vulnerability Management hand-over read-only from GET /vm/push (pushing itself lives on Exposures).
- * Demo: the local integrations list and sample tickets.
+ *
  */
 import { useMemo, useState } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
@@ -11,10 +11,10 @@ import { PageHeader, Tabs, DataTable, Modal, Field, Toggle, FilterChip, ConfirmD
 import { Icon } from "../../ui/icons";
 import { BrandIcon } from "../../ui/brands";
 import { personName } from "../../data/core";
-import { eaLobs, integrationsSlice, logEa, lobName, SEVS, SEV_RANK, isOpen, type Integration, type EaTicket, type EaSev } from "../../data/easm";
+import { logEa, SEV_RANK, isOpen, type EaTicket, type EaSev } from "../../data/easm";
 import { easmFetch } from "../../live/easm";
 import { EaFrame } from "./frame";
-import { useEa, useEaMode } from "./store";
+import { useEa } from "./store";
 import { Sev, ESelect, CopyMenu, cap, fmtN, openFinding, openEntity } from "./common";
 import { createTickets, syncTickets } from "./actions";
 import { OpsStats, Ago, FilterChips, SECRET_MASK, srvIso, useSrv, saveServerSettings } from "./opsKit";
@@ -35,26 +35,24 @@ const JOB_LABEL: Record<string, string> = { siem: "SIEM push", export: "Inventor
 export function IntegrationsPage() {
   const [sp, setSp] = useSearchParams();
   const tab: Tab = TABS.find((t) => t === sp.get("tab")) ?? "connectors";
-  const remote = useEaMode() === "remote";
   const ea = useEa();
-  const st = useSrv<SrvStatus>(remote ? "/integrations/status" : null, { poll: 60000 });
-  const vm = useSrv<VmPush>(remote ? "/vm/push" : null);
-  const local = integrationsSlice.use();
+  const st = useSrv<SrvStatus>("/integrations/status", { poll: 60000 });
+  const vm = useSrv<VmPush>("/vm/push");
   const go = (t: Tab) => setSp(t === "connectors" ? {} : { tab: t });
   const openTickets = ea.tickets.filter((t) => t.status !== "Closed" && t.status !== "Resolved").length;
-  const failing = remote ? Object.values(st.data?.last_runs ?? {}).filter((r) => !r.ok).length : local.filter((i) => i.lastTest && !i.lastTest.ok).length;
-  const ticketSystems = remote ? st.data?.ticketing.systems ?? [] : local.filter((i) => (i.id === "jira" || i.id === "servicenow") && i.enabled).map((i) => i.id);
-  const siem = remote ? st.data?.siem.destinations ?? [] : local.filter((i) => (i.id === "splunk" || i.id === "webhook") && i.enabled).map((i) => i.id);
+  const failing = Object.values(st.data?.last_runs ?? {}).filter((r) => !r.ok).length;
+  const ticketSystems = st.data?.ticketing.systems ?? [];
+  const siem = st.data?.siem.destinations ?? [];
   const last = vm.data?.config.last;
   return (
     <EaFrame wide>
       <PageHeader title="Integrations" crumbs={[{ label: "External ASM", to: "/easm" }, { label: "Integrations" }]} />
       <OpsStats items={[
-        { key: "tk", label: "Ticketing", value: ticketSystems.length ? ticketSystems.map((s) => (s === "jira" ? "Jira" : "ServiceNow")).join(", ") : "Off", sub: remote && st.data?.ticketing.auto ? `automatic from ${st.data.ticketing.auto_min_severity ?? "high"}` : "tickets on request", tone: ticketSystems.length ? "good" : undefined, icon: "ticket", active: tab === "connectors", onClick: () => go("connectors") },
+        { key: "tk", label: "Ticketing", value: ticketSystems.length ? ticketSystems.map((s) => (s === "jira" ? "Jira" : "ServiceNow")).join(", ") : "Off", sub: st.data?.ticketing.auto ? `automatic from ${st.data.ticketing.auto_min_severity ?? "high"}` : "tickets on request", tone: ticketSystems.length ? "good" : undefined, icon: "ticket", active: tab === "connectors", onClick: () => go("connectors") },
         { key: "open", label: "Open tickets", value: fmtN(openTickets), sub: `${fmtN(ea.tickets.length)} in total`, icon: "list", active: tab === "tickets", onClick: () => go("tickets") },
-        { key: "siem", label: "SIEM delivery", value: siem.length ? siem.map((s) => (s === "splunk" ? "Splunk" : "Webhook")).join(", ") : "Off", sub: remote && st.data?.siem.every_minutes ? `every ${st.data.siem.every_minutes} min` : "not scheduled", tone: siem.length ? "good" : undefined, icon: "database" },
-        { key: "fail", label: "Failing jobs", value: failing, sub: remote ? "last run of each job" : "connector tests", tone: failing ? "crit" : "good", icon: "alert", active: tab === "activity", onClick: () => go("activity") },
-        { key: "vm", label: "Sent to Vulnerability Management", value: last?.findings != null ? fmtN(last.findings) : "—", sub: last?.at ? <Ago at={srvIso(last.at)} prefix="last push " /> : remote ? "no push yet" : "with the console backend", icon: "bug", active: tab === "vm", onClick: () => go("vm") },
+        { key: "siem", label: "SIEM delivery", value: siem.length ? siem.map((s) => (s === "splunk" ? "Splunk" : "Webhook")).join(", ") : "Off", sub: st.data?.siem.every_minutes ? `every ${st.data.siem.every_minutes} min` : "not scheduled", tone: siem.length ? "good" : undefined, icon: "database" },
+        { key: "fail", label: "Failing jobs", value: failing, sub: "last run of each job", tone: failing ? "crit" : "good", icon: "alert", active: tab === "activity", onClick: () => go("activity") },
+        { key: "vm", label: "Sent to Vulnerability Management", value: last?.findings != null ? fmtN(last.findings) : "—", sub: last?.at ? <Ago at={srvIso(last.at)} prefix="last push " /> : "no push yet", icon: "bug", active: tab === "vm", onClick: () => go("vm") },
       ]} />
       <Tabs value={tab} onChange={go} tabs={[
         { value: "connectors", label: "Connectors" },
@@ -62,7 +60,7 @@ export function IntegrationsPage() {
         { value: "activity", label: "Sync history" },
         { value: "vm", label: "Vulnerability Management" },
       ]} />
-      {tab === "connectors" && (remote ? <ServerConnectors status={st.data} statusError={st.error} reload={st.reload} /> : <DemoConnectors />)}
+      {tab === "connectors" && (<ServerConnectors status={st.data} statusError={st.error} reload={st.reload} />)}
       {tab === "tickets" && <Tickets systems={ticketSystems} />}
       {tab === "activity" && <Activity />}
       {tab === "vm" && <VmHandover data={vm.data} error={vm.error} loading={vm.loading} />}
@@ -192,84 +190,6 @@ function ServerConnModal({ def, values, onClose, onSave }: { def: ConnDef; value
   );
 }
 
-/* ---------------------------------------------------------------- connectors (demo) */
-const META: Record<Integration["id"], { name: string; brand?: string; icon?: string; what: string; fields: { k: string; label: string; hint?: string; secret?: boolean; extra?: boolean }[] }> = {
-  jira: { name: "Jira", brand: "jira", what: "Open an issue per exposure, takeover or attack path; status syncs back.", fields: [{ k: "url", label: "Site URL" }, { k: "project", label: "Project key" }, { k: "user", label: "Account e-mail" }, { k: "token", label: "API token", secret: true }, { k: "issueType", label: "Issue type", extra: true }] },
-  servicenow: { name: "ServiceNow", brand: "servicenow", what: "Raise incidents for the exposures you choose; state syncs back.", fields: [{ k: "url", label: "Instance URL" }, { k: "project", label: "Table", hint: "incident" }, { k: "user", label: "User" }, { k: "token", label: "Password or token", secret: true }] },
-  teams: { name: "Microsoft Teams", brand: "teams", what: "Post alerts to a channel through an incoming webhook.", fields: [{ k: "url", label: "Incoming webhook URL" }] },
-  vm: { name: "Vulnerability Management", icon: "bug", what: "Send confirmed exposures to the console's vulnerability module, linked to assets within the same line of business.", fields: [] },
-  splunk: { name: "Splunk HEC", brand: "splunk", what: "Stream alerts, changes and exposures to the SIEM.", fields: [{ k: "url", label: "HEC URL" }, { k: "token", label: "HEC token", secret: true }, { k: "index", label: "Index", extra: true }] },
-  webhook: { name: "Generic webhook", icon: "link", what: "POST a JSON event for every alert to any endpoint.", fields: [{ k: "url", label: "Endpoint URL" }, { k: "token", label: "Shared secret (HMAC)", secret: true }] },
-};
-function DemoConnectors() {
-  const toast = useToast();
-  const list = integrationsSlice.use();
-  const [edit, setEdit] = useState<Integration | null>(null);
-  const test = (i: Integration) => {
-    const url = i.url.trim();
-    const ok = i.enabled && (i.id === "vm" || /^https:\/\/[^\s/]+/.test(url)) && !(i.id === "splunk" && !i.token);
-    const detail = !i.enabled ? "Connector is switched off" : i.id === "vm" ? "Demo: pushes write to the local vulnerability list" : !/^https:\/\//.test(url) ? "Use an https:// URL" : i.id === "splunk" && !i.token ? "HEC token missing" : "Demo: no request is sent";
-    integrationsSlice.set((l) => l.map((x) => (x.id === i.id ? { ...x, lastTest: { at: new Date().toISOString(), ok, detail } } : x)));
-    toast(`${META[i.id].name}: ${detail}`, ok ? "check" : "alert");
-  };
-  return (
-    <div className="col" style={{ gap: 12 }}>
-      <div className="callout info small"><Icon name="info" size={14} /> Demo workspace: connections are kept in this browser and tests send nothing. With the console backend these run on the server.</div>
-      <div className="ea-integ">
-        {list.map((i) => {
-          const m = META[i.id];
-          return (
-            <section key={i.id} className="card ea-integ-card">
-              <div className="card-body col" style={{ gap: 10 }}>
-                <div className="row" style={{ gap: 10 }}>
-                  <span className="ea-integ-logo">{m.brand ? <BrandIcon name={m.brand} size={22} /> : <Icon name={m.icon ?? "plug"} size={20} />}</span>
-                  <div className="col grow minw0" style={{ gap: 2 }}><b>{m.name}</b><span className="xs muted ellipsis" title={i.url}>{i.id === "vm" ? `Default LOB ${lobName(i.extra?.lob)}` : i.url || "Not configured"}</span></div>
-                  <Toggle on={i.enabled} label={`${m.name} enabled`} onChange={(v) => { integrationsSlice.set((l) => l.map((x) => (x.id === i.id ? { ...x, enabled: v } : x))); logEa(v ? "Enabled integration" : "Disabled integration", m.name); toast(`${m.name} ${v ? "on" : "off"}`, "check"); }} />
-                </div>
-                <div className="small" style={{ color: "var(--ink-2)" }}>{m.what}</div>
-                <div className="row small" style={{ gap: 6 }}>
-                  {i.lastTest ? <><span className={`ea-pill ${i.lastTest.ok ? "live" : "bad"}`}>{i.lastTest.ok ? "Working" : "Failing"}</span><span className="muted ellipsis" title={i.lastTest.detail}>{i.lastTest.detail} · <Ago at={i.lastTest.at} /></span></> : <span className="ea-pill">Not tested</span>}
-                </div>
-                <div className="row" style={{ gap: 6 }}>
-                  <button className="btn sm" onClick={() => setEdit(i)}><Icon name="settings" size={13} />Configure</button>
-                  <button className="btn sm" onClick={() => test(i)}><Icon name="play" size={13} />Test</button>
-                </div>
-              </div>
-            </section>
-          );
-        })}
-      </div>
-      {edit && <DemoConnModal integ={edit} onClose={() => setEdit(null)} />}
-    </div>
-  );
-}
-function DemoConnModal({ integ, onClose }: { integ: Integration; onClose: () => void }) {
-  const toast = useToast();
-  const m = META[integ.id];
-  const [d, setD] = useState<Integration>({ ...integ, extra: { ...(integ.extra ?? {}) } });
-  const get = (f: (typeof m.fields)[number]) => (f.extra ? d.extra?.[f.k] ?? "" : String((d as unknown as Record<string, unknown>)[f.k] ?? ""));
-  const put = (f: (typeof m.fields)[number], v: string) => setD((x) => (f.extra ? { ...x, extra: { ...(x.extra ?? {}), [f.k]: v } } : { ...x, [f.k]: v }));
-  const save = () => {
-    if (d.url && !/^https:\/\/[^\s]+$/.test(d.url.trim())) return toast("Use an https:// URL", "alert");
-    integrationsSlice.set((l) => l.map((x) => (x.id === d.id ? { ...d, url: d.url.trim(), token: d.token ? "(set)" : x.token } : x)));
-    logEa("Configured integration", m.name); toast(`${m.name} saved`, "check"); onClose();
-  };
-  return (
-    <Modal open onClose={onClose} title={`Configure ${m.name}`} footer={<><div className="spacer" /><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" onClick={save}>Save</button></>}>
-      {integ.id === "vm" ? (
-        <>
-          <Field label="Default line of business" hint="Used when a pushed exposure's host has no LOB of its own"><ESelect value={d.extra?.lob ?? ""} onChange={(v) => setD((x) => ({ ...x, extra: { ...(x.extra ?? {}), lob: v } }))} options={eaLobs().map((l) => ({ value: l.id, label: l.name }))} /></Field>
-          <Field label="Push exposures from severity"><ESelect value={d.extra?.minSeverity ?? "medium"} onChange={(v) => setD((x) => ({ ...x, extra: { ...(x.extra ?? {}), minSeverity: v } }))} options={SEVS.map((s) => ({ value: s, label: cap(s) }))} /></Field>
-        </>
-      ) : m.fields.map((f) => (
-        <Field key={f.k} label={f.label} hint={f.hint}>
-          <input className="input" type={f.secret ? "password" : "text"} autoComplete="off" value={f.secret && get(f) === "(set)" ? "" : get(f)} onChange={(e) => put(f, e.target.value)} placeholder={f.secret && integ.token ? "Stored. Type to replace" : ""} />
-        </Field>
-      ))}
-      {m.fields.some((f) => f.secret) && <div className="xs faint">Demo: only a marker that a secret is set is kept in this browser.</div>}
-    </Modal>
-  );
-}
 
 /* ---------------------------------------------------------------- tickets */
 function Tickets({ systems }: { systems: string[] }) {
@@ -326,14 +246,12 @@ function Tickets({ systems }: { systems: string[] }) {
 
 /* ---------------------------------------------------------------- sync history */
 function Activity() {
-  const remote = useEaMode() === "remote";
   const [job, setJob] = useState("");
   const [res, setRes] = useState("");
   const [q, setQ] = useState("");
-  const runs = useSrv<{ rows: SrvRun[] }>(remote ? `/integrations/runs?limit=500${job ? `&job=${encodeURIComponent(job)}` : ""}` : null);
+  const runs = useSrv<{ rows: SrvRun[] }>(`/integrations/runs?limit=500${job ? `&job=${encodeURIComponent(job)}` : ""}`);
   const all = runs.data?.rows ?? [];
   const rows = useMemo(() => all.filter((r) => (!res || (res === "ok" ? !!r.ok : !r.ok)) && (!q || r.detail.toLowerCase().includes(q.toLowerCase()))), [all, res, q]);
-  if (!remote) return <div className="callout info small"><Icon name="info" size={14} /> The history of ticket syncs, SIEM pushes, exports and summary reports is kept by the console backend. The demo workspace has none.</div>;
   const cols: Column<SrvRun>[] = [
     { key: "at", header: "When", sort: (r) => r.at, width: 120, render: (r) => <span className="small"><Ago at={srvIso(r.at)} /></span> },
     { key: "job", header: "Job", sort: (r) => r.job, render: (r) => <span className="tag">{JOB_LABEL[r.job] ?? r.job}</span> },
@@ -367,25 +285,23 @@ function Activity() {
 
 /* ---------------------------------------------------------------- vulnerability management hand-over (read-only) */
 function VmHandover({ data, error, loading }: { data?: VmPush; error?: string; loading: boolean }) {
-  const remote = useEaMode() === "remote";
   const nav = useNavigate();
   const ea = useEa();
-  const local = integrationsSlice.use().find((i) => i.id === "vm");
   const cfg = data?.config;
-  const minSev = ((remote ? cfg?.min_severity : local?.extra?.minSeverity) ?? "medium") as EaSev;
+  const minSev = ((cfg?.min_severity) ?? "medium") as EaSev;
   const ready = ea.findings.filter((f) => isOpen(f) && !f.pushedAt && SEV_RANK[f.severity] >= SEV_RANK[minSev]).length;
   const last = cfg?.last;
-  const lob = remote ? data?.lobs.find((l) => l.id === cfg?.default_lob)?.name : lobName(local?.extra?.lob);
+  const lob = data?.lobs.find((l) => l.id === cfg?.default_lob)?.name;
   return (
     <div className="col" style={{ gap: 12 }}>
       {error && <div className="callout warn small">The hand-over status did not load: {error}</div>}
-      {loading && !data && remote ? <div className="ea-empty-sm"><Spinner size="sm" /> Loading…</div> : (
+      {loading && !data && true ? <div className="ea-empty-sm"><Spinner size="sm" /> Loading…</div> : (
         <div className="grid g2">
-          <div className="card"><div className="card-head"><h3>Hand-over settings</h3><span className={`ea-pill ${(remote ? cfg?.enabled : local?.enabled) ? "live" : ""}`}>{(remote ? cfg?.enabled : local?.enabled) ? "On" : "Off"}</span></div><div className="card-body">
+          <div className="card"><div className="card-head"><h3>Hand-over settings</h3><span className={`ea-pill ${(cfg?.enabled) ? "live" : ""}`}>{(cfg?.enabled) ? "On" : "Off"}</span></div><div className="card-body">
             <div className="ea-kv">
-              <div className="r"><span className="k">Pushes</span><span className="v">{remote ? (cfg?.auto ? "Automatically after each scan" : "When someone pushes from Exposures") : "When someone pushes from Exposures"}</span></div>
+              <div className="r"><span className="k">Pushes</span><span className="v">{(cfg?.auto ? "Automatically after each scan" : "When someone pushes from Exposures")}</span></div>
               <div className="r"><span className="k">From severity</span><span className="v">{cap(minSev)} and worse</span></div>
-              {remote && <div className="r"><span className="k">Risk-accepted findings</span><span className="v">{cfg?.include_accepted ? "Included" : "Left out"}</span></div>}
+              <div className="r"><span className="k">Risk-accepted findings</span><span className="v">{cfg?.include_accepted ? "Included" : "Left out"}</span></div>
               <div className="r"><span className="k">Default LOB</span><span className="v">{lob || <span className="faint">none</span>}</span></div>
             </div>
             <div className="small muted" style={{ marginTop: 8 }}>Assets are linked by address within the same line of business only; an address that matches several assets stays unlinked. Settings are changed on the Exposures page.</div>
@@ -401,7 +317,7 @@ function VmHandover({ data, error, loading }: { data?: VmPush; error?: string; l
                 </div>
                 <div className="small muted" style={{ marginTop: 8 }}><Ago at={srvIso(last.at)} /> · {last.trigger === "auto" ? "automatic" : last.trigger ?? "manual"}{last.scan_id ? ` · up to run #${last.scan_id}` : ""}</div>
               </>
-            ) : <div className="ea-empty-sm">{remote ? "Nothing pushed yet." : "Push history is kept by the console backend."}</div>}
+            ) : <div className="ea-empty-sm">{"Nothing pushed yet."}</div>}
           </div></div>
         </div>
       )}

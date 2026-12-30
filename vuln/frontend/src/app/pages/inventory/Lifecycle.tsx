@@ -2,7 +2,6 @@
 import { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ago, fmtDate } from "../../data/core";
-import { backendSlice } from "../../data/platform";
 import { NEXT_STATES, STATES, evalGate, inventoryNodesSlice, stateOf, type LifecycleState, type NetworkNode } from "../../data/inventory";
 import { Icon } from "../../ui/icons";
 import { BrandIcon } from "../../ui/brands";
@@ -16,7 +15,6 @@ export function LifecyclePage() {
   const ctx = useInvCtx();
   const nav = useNavigate();
   const toast = useToast();
-  const backend = backendSlice.useSelect((b) => b.baseUrl.trim());
   const [sp] = useSearchParams();
   const focus = sp.get("state") as LifecycleState | null;
   const [view, setView] = useState<"board" | "table">(focus ? "table" : "board");
@@ -62,7 +60,7 @@ export function LifecyclePage() {
   return (
     <div className="page iv-page">
       <PageHeader title="Lifecycle" crumbs={[{ label: "Network inventory", to: "/inventory" }]} actions={<>
-        <span className="muted small">{backend ? "Transitions raise ServiceNow changes via the backend" : "Demo mode: ServiceNow changes are simulated"}</span>
+        <span className="muted small">Transitions raise ServiceNow changes via the backend</span>
         <Seg value={view} onChange={setView} options={[{ value: "board", label: "Board" }, { value: "table", label: "Table" }]} />
       </>} />
       <div className="iv-toolbar">

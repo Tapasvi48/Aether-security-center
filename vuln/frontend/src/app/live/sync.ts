@@ -12,13 +12,12 @@ import {
 import { exceptionsSlice } from "../data/remediation";
 import { slaSlice } from "../data/governance";
 import { vulnNotesSlice, type VulnNote } from "../data/vulns";
-import { backendBase } from "../data/platform";
 import * as api from "./api";
 import { findingsOf, linkHypervisors, LIVE_WORKFLOWS, mapAsset, mapException, mapLob, mapTicket, mapUser, mapVuln } from "./map";
 
 /* ------------------------------------------------------------------ mode */
-/** Live mode = a backend URL is configured (connection settings, or VITE_API_BASE_URL at build time). */
-export function isLive(): boolean { return !!backendBase(); }
+/** The console always runs on the backend (connection settings, VITE_API_BASE_URL, or the page's own origin). */
+export function isLive(): boolean { return true; }
 
 const now = () => new Date().toISOString();
 const LIVE_WF: TicketWorkflow[] = [
@@ -34,15 +33,13 @@ const LIVE_SEEDS: Record<string, () => unknown> = {
   // Notes are the backend's tracking notes, loaded per vulnerability (ensureDetail / loadNotes).
   "vuln-notes": () => [],
   session: () => ({ userEmail: "", viewAs: "viewer" as Role, live: true }),
-  // Read from the backend (threshold, SLA days) so the local copies are not saved over the demo's.
+  // Read from the backend (threshold, SLA days).
   "risk.v3": () => ({ ...DEFAULT_RISK }),
   sla: () => ({ critical: 15, high: 30, medium: 60, low: 120, reminderDays: 3, escalateAfterDays: 7 }),
 };
-/** Switch the store before anything renders. Returns whether the console runs live. */
-export function initMode(): boolean {
-  const live = isLive();
-  if (live !== isLiveMode()) setLiveMode(live, LIVE_SEEDS);
-  return live;
+/** Switch the store to the backend's data before anything renders. */
+export function initMode(): void {
+  if (!isLiveMode()) setLiveMode(true, LIVE_SEEDS);
 }
 
 /* ------------------------------------------------------------------ load state */
@@ -421,11 +418,11 @@ const detailInFlight = new Set<string>();
 const notesLoaded = new Set<string>();
 export async function ensureDetail(id: string) {
   const v = vulnsSlice.get().find((x) => x.id === id);
-  if (isLive() && v?.live && !notesLoaded.has(id)) {
+  if (v?.live && !notesLoaded.has(id)) {
     notesLoaded.add(id);
     loadNotes(id).catch((e) => { notesLoaded.delete(id); window.dispatchEvent(new CustomEvent("tsuvm-live-error", { detail: `Could not load the notes of ${v.title}: ${errText(e)}` })); });
   }
-  if (!isLive() || !v?.live || v.live.hostsLoaded || detailInFlight.has(id)) return;
+  if (!v?.live || v.live.hostsLoaded || detailInFlight.has(id)) return;
   detailInFlight.add(id);
   try {
     const d = await api.vulns.detail(id);

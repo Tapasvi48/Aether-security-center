@@ -11,7 +11,7 @@ import { Icon } from "../../ui/icons";
 import { assetsSlice, casesSlice, ousSlice, ticketsSlice, useScoredVulns, useAssetMap, ago, fmtDate, personName, riskPct, type CasePriority } from "../../data/core";
 import { uid } from "../../data/store";
 import {
-  backendSlice, backendFetch, backendTimeoutSec, DEFAULT_BACKEND_TIMEOUT_SEC, backendBase, checkBackend, setBackendToken, hasBackendToken, isBackendUrl, DEMO_NOTE,
+  backendSlice, backendFetch, backendTimeoutSec, DEFAULT_BACKEND_TIMEOUT_SEC, backendBase, checkBackend, setBackendToken, hasBackendToken, isBackendUrl,
   focusConfigSlice, patchFocus, setPendingSecret, peekPendingSecret, takePendingSecret, maskHint, jiraPayload, snowPayload, csPayload,
   BACKEND_ROUTES, summarizeSync, patchIntegration, CS_CLOUDS, JIRA_PRIORITIES, CASE_PRIORITIES, JIRA_SOURCE_FIELDS, JIRA_TARGET_FIELDS, JIRA_STATUS_FALLBACK, SNOW_VULN_STATUS,
   type FocusId, type FocusConfigs, type SecretStatus, type JiraConfig, type SnowConfig, type CsConfig, type CsCloud, type TeamsConfig, type TeamsEvents, type SyncJob, type SnowTable,
@@ -20,13 +20,11 @@ import { completeStep } from "../../shell/onboarding";
 import { RiskPill } from "./common";
 
 /* ------------------------------------------------------------------ backend connection */
-export function useBackend() { const b = backendSlice.use(); return { ...b, connected: !!b.baseUrl.trim() }; }
+export function useBackend() { backendSlice.use(); return { ...backendSlice.get(), connected: true, url: backendBase() }; }
 
 export function ModeBadge() {
   const b = useBackend();
-  return b.connected
-    ? <span className="pf-mode live" title={b.baseUrl}><Icon name="plug" size={12} /> Backend: <span className="ellipsis" style={{ maxWidth: 220 }}>{b.baseUrl.replace(/^https?:\/\//, "")}</span></span>
-    : <span className="pf-mode demo"><Icon name="info" size={12} /> {DEMO_NOTE}</span>;
+  return <span className="pf-mode live" title={b.url}><Icon name="plug" size={12} /> Backend: <span className="ellipsis" style={{ maxWidth: 220 }}>{b.url.replace(/^https?:\/\//, "")}</span></span>;
 }
 
 export function BackendModal({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -39,23 +37,22 @@ export function BackendModal({ open, onClose }: { open: boolean; onClose: () => 
   const [res, setRes] = useState<{ ok: boolean; detail: string } | null>(null);
   useEffect(() => { if (open) { setUrl(b.baseUrl); setTimeoutSec(String(backendTimeoutSec())); setRes(null); setToken(""); } }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const bad = url.trim() && !isBackendUrl(url);
-  const apply = () => { backendSlice.set((x) => ({ ...x, baseUrl: url.trim().replace(/\/+$/, ""), forceDemo: url.trim() ? false : x.forceDemo, timeoutSec: Math.min(300, Math.max(2, Number(timeout) || DEFAULT_BACKEND_TIMEOUT_SEC)) })); if (token.trim()) setBackendToken(token); };
-  /** Switching between demo and live data (or to another backend) starts the console over. */
+  const apply = () => { backendSlice.set((x) => ({ ...x, baseUrl: url.trim().replace(/\/+$/, ""), timeoutSec: Math.min(300, Math.max(2, Number(timeout) || DEFAULT_BACKEND_TIMEOUT_SEC)) })); if (token.trim()) setBackendToken(token); };
+  /** Switching to another backend starts the console over. */
   const restartIfModeChanged = (before: string) => { if (backendBase() !== before) setTimeout(() => { try { window.location.reload(); } catch { /* not in a browser */ } }, 600); };
   const check = async () => {
     apply(); setBusy(true); setRes(null);
     const r = await checkBackend();
     setBusy(false);
-    setRes(r.demo ? { ok: false, detail: "Enter a backend URL first." } : { ok: r.ok, detail: r.ok ? `GET /api/health answered "${(r.data as { status?: string })?.status ?? "ok"}" in ${r.ms} ms.` : r.error ?? "Failed" });
+    setRes({ ok: r.ok, detail: r.ok ? `GET /api/health answered "${(r.data as { status?: string })?.status ?? "ok"}" in ${r.ms} ms.` : r.error ?? "Failed" });
   };
   return (
     <Modal open={open} onClose={onClose} title="Backend connection" footer={<>
-      {backendBase() && <button className="btn" onClick={() => { const before = backendBase(); backendSlice.set((x) => ({ ...x, baseUrl: "", forceDemo: true, lastCheck: undefined })); setBackendToken(""); toast("Disconnected: back to demo mode", "info"); onClose(); restartIfModeChanged(before); }}>Use demo mode</button>}
       <div className="spacer" />
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={!!bad} onClick={() => { const before = backendBase(); apply(); toast(url.trim() ? "Backend URL saved: the console signs in to it and loads live data" : "Demo mode: no backend connected", "plug"); onClose(); restartIfModeChanged(before); }}>Save</button>
+      <button className="btn primary" disabled={!!bad} onClick={() => { const before = backendBase(); apply(); toast(url.trim() ? "Backend URL saved: the console signs in to it and loads its data" : "Backend URL cleared: the console uses the API on this page's own address", "plug"); onClose(); restartIfModeChanged(before); }}>Save</button>
     </>}>
-      <p className="muted small" style={{ margin: 0 }}>Point the console at a running TelecomSec API to run it on live data: you sign in, and vulnerabilities, prioritization, assets, tickets, exceptions and settings are read from and saved to the backend. Leave it empty to keep the in-browser demo.</p>
+      <p className="muted small" style={{ margin: 0 }}>Point the console at a running TelecomSec API to run it on live data: you sign in, and vulnerabilities, prioritization, assets, tickets, exceptions and settings are read from and saved to the backend. Leave it empty to use the API on this page's own address (the usual setup: the image serves the console and the API together).</p>
       <Field label="API base URL" hint={bad ? <span style={{ color: "var(--crit)" }}>Use an http:// or https:// URL, e.g. http://localhost:8000</span> : "The FastAPI server, e.g. http://localhost:8000. It must allow this page's origin (CORS_ORIGINS)."}>
         <input className="input mono" value={url} placeholder="http://localhost:8000" onChange={(e) => setUrl(e.target.value)} spellCheck={false} />
       </Field>
@@ -80,78 +77,42 @@ export function BackendCard() {
   return (
     <Card pad>
       <div className="row wrap" style={{ gap: 14 }}>
-        <span className={cx("ico", b.connected ? "tone-low" : "tone-med")} style={{ width: 40, height: 40, borderRadius: 11, display: "grid", placeItems: "center", flex: "none" }}><Icon name={b.connected ? "plug" : "info"} size={20} /></span>
+        <span className={cx("ico", "tone-low")} style={{ width: 40, height: 40, borderRadius: 11, display: "grid", placeItems: "center", flex: "none" }}><Icon name="plug" size={20} /></span>
         <div className="grow" style={{ minWidth: 220 }}>
           <div className="row" style={{ gap: 8 }}><span className="strong">Backend connection</span><ModeBadge /></div>
           <div className="small muted" style={{ marginTop: 2 }}>
-            {b.connected
-              ? <>Test connection and Sync now on Jira, ServiceNow and CrowdStrike call <span className="mono">{b.baseUrl}</span>{b.lastCheck ? <> · last health check {ago(b.lastCheck.at)}: <b style={{ color: b.lastCheck.ok ? "var(--low)" : "var(--crit)" }}>{b.lastCheck.ok ? "healthy" : "failed"}</b></> : null}.</>
-              : <>Every connection test and sync is simulated in your browser. Add the API base URL of a running backend to use the real integrations.</>}
+            <>Test connection and Sync now on Jira, ServiceNow and CrowdStrike call <span className="mono">{b.url}</span>{b.lastCheck ? <> · last health check {ago(b.lastCheck.at)}: <b style={{ color: b.lastCheck.ok ? "var(--low)" : "var(--crit)" }}>{b.lastCheck.ok ? "healthy" : "failed"}</b></> : null}.</>
           </div>
         </div>
-        <button className="btn" onClick={() => setOpen(true)}><Icon name="settings" size={16} /> {b.connected ? "Change" : "Connect a backend"}</button>
+        <button className="btn" onClick={() => setOpen(true)}><Icon name="settings" size={16} /> Change</button>
       </div>
       <BackendModal open={open} onClose={() => setOpen(false)} />
     </Card>
   );
 }
 
-function Result({ ok, title, detail, demo }: { ok: boolean; title: ReactNode; detail?: ReactNode; demo?: boolean }) {
+function Result({ ok, title, detail }: { ok: boolean; title: ReactNode; detail?: ReactNode }) {
   return (
     <div className={cx("pf-result", ok ? "ok" : "fail")} role="status">
       <Icon name={ok ? "checkCircle" : "triangle"} size={18} style={{ color: ok ? "var(--low)" : "var(--crit)", flex: "none", marginTop: 1 }} />
-      <div className="txt grow"><div className="strong">{title}{demo && <span className="pf-mode demo" style={{ marginLeft: 8, height: 20 }}>Simulated</span>}</div>{detail && <div className="muted" style={{ marginTop: 2 }}>{detail}</div>}</div>
+      <div className="txt grow"><div className="strong">{title}</div>{detail && <div className="muted" style={{ marginTop: 2 }}>{detail}</div>}</div>
     </div>
   );
 }
 
 /* ------------------------------------------------------------------ actions (test / sync) */
-export interface ActionResult { ok: boolean; detail: string; demo: boolean; at: string }
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export interface ActionResult { ok: boolean; detail: string; at: string }
 
-function demoCheck(id: FocusId, c: FocusConfigs): { ok: boolean; detail: string } {
-  const miss: string[] = [];
-  if (id === "jira") {
-    const j = c.jira;
-    if (!/^https:\/\//i.test(j.server)) miss.push("Site URL must start with https://");
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(j.email)) miss.push("Account email is not valid");
-    if (!j.token.configured) miss.push("API token is not set");
-    if (!/^[A-Z][A-Z0-9_]+$/.test(j.projectKey)) miss.push("Project key must be upper case, e.g. VMT");
-    return miss.length ? { ok: false, detail: miss.join("; ") } : { ok: true, detail: `Simulated: GET ${j.server}/rest/api/3/myself as ${j.email} succeeded; project ${j.projectKey} accepts issue type ${j.issueType}.` };
-  }
-  if (id === "servicenow") {
-    const s = c.servicenow;
-    if (!/^https:\/\//i.test(s.instanceUrl)) miss.push("Instance URL must start with https://");
-    if (!s.username.trim()) miss.push("Username is required");
-    if (!s.password.configured) miss.push("Password is not set");
-    if (s.authType === "oauth" && (!s.clientId.trim() || !s.clientSecret.configured)) miss.push("OAuth needs a client ID and secret");
-    return miss.length ? { ok: false, detail: miss.join("; ") } : { ok: true, detail: `Simulated: GET ${s.instanceUrl}/api/now/table/${s.table}?sysparm_limit=1 returned 1 record; state, assignment_group and short_description are present.` };
-  }
-  if (id === "crowdstrike") {
-    const k = c.crowdstrike;
-    if (!k.clientId.configured || !k.clientSecret.configured) miss.push("API client ID and secret are required");
-    if (!k.spotlight && !k.hosts) miss.push("Turn on Spotlight vulnerabilities or host coverage");
-    return miss.length ? { ok: false, detail: miss.join("; ") } : { ok: true, detail: `Simulated: OAuth2 token from ${CS_CLOUDS[k.cloud]} issued; scopes ${[k.spotlight && "Vulnerabilities: Read", k.hosts && "Hosts: Read", k.intel && "Intel: Read"].filter(Boolean).join(", ")} verified.` };
-  }
-  const t = c.teams;
-  if (!t.url.configured) miss.push(`${t.mode === "webhook" ? "Incoming webhook" : "Workflows"} URL is not set`);
-  if (!t.channel.trim()) miss.push("Channel name is required");
-  return miss.length ? { ok: false, detail: miss.join("; ") } : { ok: true, detail: `Simulated: the ${t.mode === "webhook" ? "incoming webhook" : "Workflows flow"} accepted a test card for ${t.channel}.` };
-}
-
-/** Test the saved configuration: the backend's POST …/test when connected, else a labelled simulation. */
+/** Test the saved configuration through the backend's POST …/test route. */
 export async function testConnection(id: FocusId): Promise<ActionResult> {
   const at = new Date().toISOString();
   const route = BACKEND_ROUTES[id].test;
   if (backendBase() && route) {
     const r = await backendFetch<{ ok: boolean; detail: string }>(route, { method: "POST" });
-    if (!r.ok) return { ok: false, detail: r.error ?? "Request failed", demo: false, at };
-    return { ok: !!r.data?.ok, detail: r.data?.detail ?? "No detail returned", demo: false, at };
+    if (!r.ok) return { ok: false, detail: r.error ?? "Request failed", at };
+    return { ok: !!r.data?.ok, detail: r.data?.detail ?? "No detail returned", at };
   }
-  await wait(900);
-  const d = demoCheck(id, focusConfigSlice.get());
-  const note = backendBase() && !route ? "The backend has no Microsoft Teams route yet, so this test is simulated. " : `${DEMO_NOTE}. `;
-  return { ...d, detail: note + d.detail, demo: true, at };
+  return { ok: false, detail: "The backend has no test route for this integration yet: nothing was checked.", at };
 }
 
 /** Run a sync through the backend and record it as a job. Returns undefined when no backend route applies. */
@@ -204,7 +165,7 @@ function SecretField({ label, hint, status, pendingKey, onChange, placeholder }:
       ) : (
         <div className="pf-secret">
           <Icon name="lock" size={14} style={{ color: "var(--ink-3)", flex: "none" }} />
-          <span className="grow small ellipsis">Stored <span className="mono">{status.hint ?? "••••••••"}</span>{status.source && status.source !== "pending" && <span className="faint"> · {status.source === "demo" ? "demo value" : status.source === "db" ? "saved on the backend" : status.source === "env" ? "from the backend environment" : status.source}</span>}</span>
+          <span className="grow small ellipsis">Stored <span className="mono">{status.hint ?? "••••••••"}</span>{status.source && status.source !== "pending" && <span className="faint"> · {status.source === "browser" ? "saved in this browser" : status.source === "db" ? "saved on the backend" : status.source === "env" ? "from the backend environment" : status.source}</span>}</span>
           <button type="button" className="btn sm" onClick={() => setEditing(true)}>Replace</button>
           <button type="button" className="btn sm ghost" onClick={() => { setPendingSecret(pendingKey, ""); onChange({ configured: false }); setEditing(true); }}>Clear</button>
         </div>
@@ -219,7 +180,7 @@ function useDraft<K extends FocusId>(id: K) {
   const saved = all[id];
   const [d, setD] = useState<FocusConfigs[K]>(saved);
   const [busy, setBusy] = useState<"" | "save" | "test" | "pull">("");
-  const [result, setResult] = useState<{ ok: boolean; title: string; detail: string; demo: boolean } | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; title: string; detail: string } | null>(null);
   useEffect(() => setD(saved), [saved]);
   const dirty = JSON.stringify(d) !== JSON.stringify(saved);
   return { d, setD, saved, dirty, busy, setBusy, result, setResult };
@@ -231,7 +192,7 @@ function FormFooter({ id, dirty, busy, onSave, onDiscard, onTest, onPull, extra 
   return (
     <div className="row wrap" style={{ gap: 8 }}>
       <button className="btn" disabled={!!busy} onClick={onTest} title={dirty ? "Tests the saved configuration; save first to include your changes" : undefined}>{busy === "test" ? <span className="pf-spin" /> : <Icon name="zap" size={16} />} Test connection</button>
-      {b.connected && hasRoute && onPull && <button className="btn ghost" disabled={!!busy} onClick={onPull}>{busy === "pull" ? <span className="pf-spin" /> : <Icon name="download" size={16} />} Load from backend</button>}
+      {hasRoute && onPull && <button className="btn ghost" disabled={!!busy} onClick={onPull}>{busy === "pull" ? <span className="pf-spin" /> : <Icon name="download" size={16} />} Load from backend</button>}
       {extra}
       <div className="spacer" />
       {dirty && <span className="xs muted">Unsaved changes</span>}
@@ -242,7 +203,7 @@ function FormFooter({ id, dirty, busy, onSave, onDiscard, onTest, onPull, extra 
 }
 
 /** Save locally; when a backend is connected also PUT the backend settings route. */
-async function saveFocus<K extends FocusId>(id: K, d: FocusConfigs[K]): Promise<{ ok: boolean; detail: string; demo: boolean; next: FocusConfigs[K] }> {
+async function saveFocus<K extends FocusId>(id: K, d: FocusConfigs[K]): Promise<{ ok: boolean; detail: string; next: FocusConfigs[K] }> {
   const route = BACKEND_ROUTES[id].settings;
   const keys: Record<FocusId, [string, string][]> = {
     jira: [["jira.token", "token"]], servicenow: [["servicenow.password", "password"], ["servicenow.clientSecret", "clientSecret"]],
@@ -263,12 +224,12 @@ async function saveFocus<K extends FocusId>(id: K, d: FocusConfigs[K]): Promise<
     let next = fixSources(d, "db");
     if (r.ok && r.data) next = mergeFromBackend(id, next, r.data);
     patchFocus(id, () => next);
-    return r.ok ? { ok: true, detail: `Saved to ${backendBase()}${route}.`, demo: false, next } : { ok: false, detail: `Saved in the console only. The backend rejected it: ${r.error}`, demo: false, next };
+    return r.ok ? { ok: true, detail: `Saved to ${backendBase()}${route}.`, next } : { ok: false, detail: `Saved in the console only. The backend rejected it: ${r.error}`, next };
   }
-  keys[id].forEach(([k]) => takePendingSecret(k)); // demo: never keep a typed secret
-  const next = fixSources(d, "demo");
+  keys[id].forEach(([k]) => takePendingSecret(k)); // no backend route: never keep a typed secret
+  const next = fixSources(d, "browser");
   patchFocus(id, () => next);
-  return { ok: true, detail: backendBase() ? "The backend has no route for this integration yet; saved in the console." : `${DEMO_NOTE}. Saved in this browser; secrets are kept only as a masked hint.`, demo: true, next };
+  return { ok: true, detail: "The backend has no route for this integration yet; saved in this browser only (secrets as a masked hint).", next };
 }
 
 type KeyStatus = { configured?: boolean; hint?: string | null; source?: string };
@@ -302,25 +263,25 @@ function useFormActions<K extends FocusId>(id: K, st: ReturnType<typeof useDraft
     st.setBusy("save");
     const r = await saveFocus(id, st.d);
     st.setBusy("");
-    st.setResult({ ok: r.ok, title: r.ok ? `${label} settings saved` : "Backend did not accept the settings", detail: r.detail, demo: r.demo });
-    toast(r.ok ? `${label} settings saved${r.demo ? " (demo mode)" : " to the backend"}` : "Saved locally; the backend rejected it", r.ok ? "check" : "info");
+    st.setResult({ ok: r.ok, title: r.ok ? `${label} settings saved` : "Backend did not accept the settings", detail: r.detail });
+    toast(r.ok ? `${label} settings saved` : "Saved locally; the backend rejected it", r.ok ? "check" : "info");
     if (id === "jira" || id === "servicenow") completeStep("jira");
   };
   const test = async () => {
     st.setBusy("test");
     const r = await testConnection(id);
     st.setBusy("");
-    st.setResult({ ok: r.ok, title: r.ok ? "Connection works" : "Connection failed", detail: r.detail, demo: r.demo });
-    toast(r.ok ? `${label}: connection works${r.demo ? " (simulated)" : ""}` : `${label}: connection failed`, r.ok ? "checkCircle" : "info");
+    st.setResult({ ok: r.ok, title: r.ok ? "Connection works" : "Connection failed", detail: r.detail });
+    toast(r.ok ? `${label}: connection works` : `${label}: connection failed`, r.ok ? "checkCircle" : "info");
   };
   const pull = async () => {
     const route = BACKEND_ROUTES[id].settings; if (!route) return;
     st.setBusy("pull");
     const r = await backendFetch<Record<string, unknown>>(route);
     st.setBusy("");
-    if (!r.ok || !r.data) { st.setResult({ ok: false, title: "Could not load the backend settings", detail: r.error ?? "Empty response", demo: false }); return; }
+    if (!r.ok || !r.data) { st.setResult({ ok: false, title: "Could not load the backend settings", detail: r.error ?? "Empty response" }); return; }
     st.setD(mergeFromBackend(id, st.d, r.data));
-    st.setResult({ ok: true, title: "Loaded from the backend", detail: "Review the values and save to keep them. Secrets are shown only as masked hints.", demo: false });
+    st.setResult({ ok: true, title: "Loaded from the backend", detail: "Review the values and save to keep them. Secrets are shown only as masked hints." });
   };
   return { save, test, pull, discard: () => { st.setD(st.saved); st.setResult(null); } };
 }
@@ -427,7 +388,7 @@ function JiraForm() {
         </Section>
 
         <FormFooter id="jira" dirty={st.dirty} busy={st.busy} onSave={a.save} onDiscard={a.discard} onTest={a.test} onPull={a.pull} />
-        {st.result && <Result ok={st.result.ok} title={st.result.title} detail={st.result.detail} demo={st.result.demo} />}
+        {st.result && <Result ok={st.result.ok} title={st.result.title} detail={st.result.detail} />}
       </div>
 
       <div className="pf-cfg-side">
@@ -457,19 +418,17 @@ function JiraForm() {
 }
 
 function BackendHint({ id }: { id: FocusId }) {
-  const b = useBackend();
   const r = BACKEND_ROUTES[id];
   return (
     <Card title="Where this runs" actions={<ModeBadge />}>
       {r.settings ? (
         <div className="col small" style={{ gap: 6 }}>
-          <div className="muted">{b.connected ? "These buttons call the backend:" : "With a backend connected these buttons call:"}</div>
+          <div className="muted">These buttons call the backend:</div>
           <div className="mono xs" style={{ overflowWrap: "anywhere" }}>PUT {r.settings}</div>
           <div className="mono xs">POST {r.test}</div>
           <div className="mono xs">POST {r.sync}</div>
-          {!b.connected && <div className="xs muted" style={{ marginTop: 4 }}>Add the API base URL on the Integrations page to switch from the simulation.</div>}
         </div>
-      ) : <div className="small muted">The backend has no route for this integration yet. Saving keeps the settings in the console and test messages are simulated.</div>}
+      ) : <div className="small muted">The backend has no route for this integration yet. Saving keeps the settings in this browser; nothing is sent or tested.</div>}
     </Card>
   );
 }
@@ -479,7 +438,6 @@ function SnowForm() {
   const st = useDraft("servicenow");
   const { d, setD } = st;
   const a = useFormActions("servicenow", st, "ServiceNow");
-  const b = useBackend();
   const ous = ousSlice.use();
   const set = (p: Partial<SnowConfig>) => setD({ ...d, ...p });
   const states = d.stateMap[d.table];
@@ -507,7 +465,7 @@ function SnowForm() {
                 <Field label="OAuth client ID" hint="From System OAuth → Application Registry."><input className="input mono" value={d.clientId} onChange={(e) => set({ clientId: e.target.value })} autoComplete="off" /></Field>
                 <SecretField label="OAuth client secret" pendingKey="servicenow.clientSecret" status={d.clientSecret} onChange={(clientSecret) => set({ clientSecret })} />
               </div>
-              {b.connected && <Callout tone="warn" icon="info">The backend currently signs in to ServiceNow with basic auth (user and password). The OAuth client is kept in the console until the backend supports it.</Callout>}
+              <Callout tone="warn" icon="info">The backend currently signs in to ServiceNow with basic auth (user and password). The OAuth client is kept in the console until the backend supports it.</Callout>
             </>
           )}
         </Section>
@@ -562,7 +520,7 @@ function SnowForm() {
         </Section>
 
         <FormFooter id="servicenow" dirty={st.dirty} busy={st.busy} onSave={a.save} onDiscard={a.discard} onTest={a.test} onPull={a.pull} />
-        {st.result && <Result ok={st.result.ok} title={st.result.title} detail={st.result.detail} demo={st.result.demo} />}
+        {st.result && <Result ok={st.result.ok} title={st.result.title} detail={st.result.detail} />}
       </div>
       <div className="pf-cfg-side">
         <Card title="Record preview" sub="What a new record carries">
@@ -626,7 +584,7 @@ function CsForm() {
           <ToggleRow label="Full refresh on the next sync" hint="Look up every scan CVE again instead of only those not refreshed in the last day." on={d.fullSync} onChange={(v) => set({ fullSync: v })} />
         </Section>
         <FormFooter id="crowdstrike" dirty={st.dirty} busy={st.busy} onSave={a.save} onDiscard={a.discard} onTest={a.test} onPull={a.pull} />
-        {st.result && <Result ok={st.result.ok} title={st.result.title} detail={st.result.detail} demo={st.result.demo} />}
+        {st.result && <Result ok={st.result.ok} title={st.result.title} detail={st.result.detail} />}
       </div>
       <div className="pf-cfg-side">
         <Card title="Coverage from Falcon">
@@ -655,7 +613,6 @@ function TeamsForm() {
   const { d, setD } = st;
   const a = useFormActions("teams", st, "Microsoft Teams");
   const toast = useToast();
-  const b = useBackend();
   const scored = useScoredVulns();
   const cases = casesSlice.use();
   const tickets = ticketsSlice.use();
@@ -685,12 +642,8 @@ function TeamsForm() {
 
   const sendTest = async () => {
     if (!st.saved.url.configured) { toast(`Save a ${urlKind.toLowerCase()} first`, "info"); return; }
-    setSending(true);
-    await new Promise((r) => setTimeout(r, 700));
-    const title = card?.title ?? "Test message from TelecomSec";
-    focusConfigSlice.set((c) => ({ ...c, teams: { ...c.teams, sent: [{ id: uid("tm"), at: new Date().toISOString(), event: "test" as const, title: `Test: ${title}`, mode: "demo" as const, ok: true, detail: b.connected ? "The backend has no Teams route yet; simulated." : DEMO_NOTE }, ...c.teams.sent].slice(0, 50) } }));
     setSending(false);
-    toast(`Test message simulated for ${st.saved.channel}`, "send");
+    toast("The backend has no Microsoft Teams route yet: no message was sent", "info");
   };
 
   return (
@@ -736,7 +689,7 @@ function TeamsForm() {
 
         <FormFooter id="teams" dirty={st.dirty} busy={st.busy} onSave={a.save} onDiscard={a.discard} onTest={a.test}
           extra={<button className="btn" disabled={sending || !!st.busy} onClick={sendTest}>{sending ? <span className="pf-spin" /> : <Icon name="send" size={16} />} Send test message</button>} />
-        {st.result && <Result ok={st.result.ok} title={st.result.title} detail={st.result.detail} demo={st.result.demo} />}
+        {st.result && <Result ok={st.result.ok} title={st.result.title} detail={st.result.detail} />}
 
         <Card title="Recent messages" sub={`${d.sent.length} posted to ${st.saved.channel || "the channel"}`} actions={d.sent.length > 0 ? <button className="btn sm ghost" onClick={() => { patchFocus("teams", (c) => ({ ...c, sent: [] })); toast("Message log cleared", "trash"); }}>Clear log</button> : undefined}>
           {!d.sent.length && <div className="muted small">Nothing posted yet. Send a test message to check the card.</div>}
@@ -745,7 +698,6 @@ function TeamsForm() {
               <Icon name={m.ok ? "checkCircle" : "triangle"} size={15} style={{ color: m.ok ? "var(--low)" : "var(--crit)", flex: "none" }} />
               <span className="grow ellipsis" title={m.title}>{m.title}</span>
               <Badge tone={m.event === "test" ? "neutral" : "info"}>{m.event === "test" ? "Test" : EVENT_META.find((e) => e.key === m.event)?.label ?? m.event}</Badge>
-              {m.mode === "demo" && <span className="xs faint">simulated</span>}
               <span className="xs faint" style={{ whiteSpace: "nowrap", minWidth: 80, textAlign: "right" }}>{ago(m.at)}</span>
             </div>
           ))}

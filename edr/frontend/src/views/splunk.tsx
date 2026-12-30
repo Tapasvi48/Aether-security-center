@@ -49,12 +49,12 @@ export default function SplunkView() {
       <PageHeader title="Splunk SIEM"
         sub={<span title="Which assets send logs, how much (EPS, license), from which sources, and what Splunk ES detects — synced from Splunk and joined with the asset registry.">
           Log coverage, EPS, license and ES detections, joined with the asset registry
-          {s.last?.sync_at ? <> · last sync {fmtRel(s.last.sync_at)}</> : null}{s.demo && !s.configured ? <> · <span className="text-violet-fg">sample data</span></> : null}</span>}
+          {s.last?.sync_at ? <> · last sync {fmtRel(s.last.sync_at)}</> : null}</span>}
         actions={<>
           {tab !== "sync" && <Button onClick={() => replaceAll({ tab: "sync" })}><Settings2 /> Settings</Button>}
           <Button variant="primary" disabled={st?.running} onClick={() => sync(false)}><RefreshCw className={st?.running ? "animate-spin" : ""} /> {st?.running ? "Syncing…" : "Sync now"}</Button>
         </>} />
-      {!s.configured && !s.demo && (
+      {!s.configured && (
         <Callout tone="warn" className="mb-4"><Unplug className="mr-1 inline size-4" /> Splunk is not connected. Add the management URL (port 8089) and a token on
           {" "}<Link className="underline" href="/connectors/">Integrations</Link>, then sync.</Callout>
       )}
@@ -80,7 +80,7 @@ export default function SplunkView() {
           {tab === "notables" && <Notables state={state} set={set} replaceAll={replaceAll} />}
           {tab === "indexes" && <Indexes state={state} set={set} replaceAll={replaceAll} />}
           {tab === "forwarders" && <Forwarders state={state} set={set} replaceAll={replaceAll} />}
-          {tab === "sync" && <SyncTab st={st} sync={sync} configured={!!s.configured} demo={!!s.demo} />}
+          {tab === "sync" && <SyncTab st={st} sync={sync} configured={!!s.configured} />}
         </>
       )}
     </div>
@@ -112,7 +112,7 @@ function SocOps({ go }: { go: (t: string, extra?: Record<string, string>) => voi
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-[12.5px] text-fg-2">Detection lifecycle and analyst workload over the window{data.demo && !data.configured ? " · sample data" : ""}</div>
+        <div className="text-[12.5px] text-fg-2">Detection lifecycle and analyst workload over the window</div>
         <Segmented value={days} onChange={setDays} options={[["7", "7 days"], ["30", "30 days"], ["90", "90 days"]]} />
       </div>
       <KpiGrid>
@@ -498,7 +498,7 @@ function Forwarders({ state, set, replaceAll }: any) {
   );
 }
 
-function SyncTab({ st, sync, configured, demo }: { st: any; sync: (full?: boolean) => void; configured?: boolean; demo?: boolean }) {
+function SyncTab({ st, sync, configured }: { st: any; sync: (full?: boolean) => void; configured?: boolean }) {
   const qc = useQueryClient();
   const [minutes, setMinutes] = React.useState<string | null>(null);
   const [silent, setSilent] = React.useState<string | null>(null);
@@ -522,7 +522,7 @@ function SyncTab({ st, sync, configured, demo }: { st: any; sync: (full?: boolea
       <div className="space-y-4">
         <Card className="p-4 text-[12.5px]">
           <div className="mb-2 flex items-center gap-2 text-[14px] font-semibold">Connection
-            {configured ? <Badge tone="good">connected</Badge> : <Badge tone={demo ? "violet" : "warn"}>{demo ? "sample data" : "not connected"}</Badge>}</div>
+            {configured ? <Badge tone="good">connected</Badge> : <Badge tone="warn">not connected</Badge>}</div>
           <p className="text-fg-2">The Splunk management URL (port 8089), the token and the TLS check are set on the Connectors page.</p>
           <Link href="/connectors/" className="mt-3 inline-block"><Button size="sm"><Settings2 /> Splunk connection settings</Button></Link>
         </Card>
@@ -558,7 +558,7 @@ function QueryPlan({ running }: { running: boolean }) {
   return (
     <Card>
       <CardHeader title={<span className="flex items-center gap-2"><Code2 className="size-4 text-accent-fg" /> Queries this sync runs</span>}
-        hint={data ? `Splunk ${data.endpoint}${data.simulated ? " · sample data: simulated, nothing is sent" : data.url ? ` · ${data.url}` : ""}` : undefined}
+        hint={data ? `Splunk ${data.endpoint}${data.url ? ` · ${data.url}` : ""}` : undefined}
         right={<div className="ml-auto flex items-center gap-2">
           <Segmented value={full ? "full" : "next"} onChange={(v) => setFull(v === "full")} options={[["next", "Next sync"], ["full", "Full refresh"]]} />
           <Button size="sm" onClick={() => setOpen(allOpen ? {} : Object.fromEntries((data?.steps || []).map((x: any) => [x.key, true])))}>{allOpen ? "Collapse all" : "Expand all"}</Button>

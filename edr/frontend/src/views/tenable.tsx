@@ -47,7 +47,7 @@ export default function TenableView() {
       <PageHeader title="Tenable"
         sub={`${cfg.platform_label || "Tenable"} scans, new results (imported into Vulnerabilities) and assets matched to the LOB inventories${cfg.last_pull ? ` · last pull ${fmtRel(cfg.last_pull)}` : ""}`}
         actions={<>
-          {!cfg.demo && <Badge tone={cfg.connected ? "good" : cfg.configured ? "warn" : "neutral"}>{cfg.detail}</Badge>}
+          <Badge tone={cfg.connected ? "good" : cfg.configured ? "warn" : "neutral"}>{cfg.detail}</Badge>
           {st?.running ? <Badge tone="info"><RefreshCw className="mr-1 inline size-3 animate-spin" />Pulling…</Badge> : null}
           <Button variant="primary" disabled={st?.running || !cfg.configured} onClick={sync}><RefreshCw className={st?.running ? "animate-spin" : ""} /> Sync now</Button>
         </>} />
@@ -362,7 +362,6 @@ function SettingsTab({ st, sync }: { st: any; sync: () => void }) {
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
       <Card className="p-4">
         <div className="mb-3 flex items-center gap-2 text-[14px] font-semibold"><KeyRound className="size-4 text-accent-fg" /> Connection</div>
-        {cfg.demo && <Callout tone="info" className="mb-3">Sample-data mode: pulls use a simulated Tenable Security Center; what you save here is kept for a real install.</Callout>}
         <div className="grid gap-3 md:grid-cols-2">
           <Field label="Platform" hint="Security Center is the on-prem product (formerly Tenable.sc)">
             <Select className="max-w-none w-full" value={v.platform} onChange={(x) => up({ platform: x })} options={(cfg.platforms || []).map((p: any) => ({ value: p.id, label: p.label }))} />

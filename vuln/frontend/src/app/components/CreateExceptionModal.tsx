@@ -1,8 +1,7 @@
 /** OWNER: remediation area. Request a risk exception (SOD) for vulnerabilities. */
 import { useEffect, useMemo, useState } from "react";
 import { sessionSlice, usersSlice, vulnsSlice, currentUser } from "../data/core";
-import { isLive, liveRequestException } from "../live/writes";
-import { requestException } from "../data/remediation";
+import { liveRequestException } from "../live/writes";
 import { CvssPill, Modal, SearchInput, SeverityBadge, useToast } from "../ui/kit";
 import { Icon } from "../ui/icons";
 import "../pages/remediation/remediation.css";
@@ -24,7 +23,6 @@ export function CreateExceptionModal({ open, onClose, vulnIds, onCreated }: Crea
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const live = isLive();
   const approvers = users.filter((u) => u.active && (u.role === "admin" || u.role === "analyst"));
 
   useEffect(() => {
@@ -52,19 +50,13 @@ export function CreateExceptionModal({ open, onClose, vulnIds, onCreated }: Crea
     if (!valid) return;
     const title = chosen.length === 1 ? `${chosen[0].cve} · ${chosen[0].title}` : `${chosen.length} vulnerabilities · ${[...new Set(chosen.map((v) => v.product))].slice(0, 2).join(", ")}`;
     const req = { title, vulnIds: chosen.map((v) => v.id), assetIds, justification: justification.trim(), compensatingControl: control.trim(), approver, expiresAt: new Date(expiry + "T23:59:00").toISOString() };
-    if (live) {
-      setBusy(true); setError("");
-      void liveRequestException(req, sessionSlice.get().userEmail ?? "").then((e) => {
-        toast(`${e.id} sent to ${users.find((u) => u.email === approver)?.name ?? approver} for approval`, "shieldCheck");
-        onCreated?.();
-        onClose();
-      }, (err) => setError(err instanceof Error ? err.message : String(err))).finally(() => setBusy(false));
-      return;
-    }
-    const e = requestException(req);
-    toast(`${e.id} sent to ${users.find((u) => u.email === approver)?.name ?? approver} for approval`, "shieldCheck");
-    onCreated?.();
-    onClose();
+    setBusy(true); setError("");
+    void liveRequestException(req, sessionSlice.get().userEmail ?? "").then((e) => {
+      toast(`${e.id} sent to ${users.find((u) => u.email === approver)?.name ?? approver} for approval`, "shieldCheck");
+      onCreated?.();
+      onClose();
+    }, (err) => setError(err instanceof Error ? err.message : String(err))).finally(() => setBusy(false));
+    return;
   };
 
   return (
@@ -120,7 +112,7 @@ export function CreateExceptionModal({ open, onClose, vulnIds, onCreated }: Crea
         </div>
         <div className="field">
           <label htmlFor="ex-appr">Approver</label>
-          {live && approvers.length === 0 ? <input id="ex-appr" className="input" type="email" value={approver} onChange={(e) => setApprover(e.target.value)} placeholder="Approver email" /> : <select id="ex-appr" className="select rm-sel" value={approver} onChange={(e) => setApprover(e.target.value)}>
+          {approvers.length === 0 ? <input id="ex-appr" className="input" type="email" value={approver} onChange={(e) => setApprover(e.target.value)} placeholder="Approver email" /> : <select id="ex-appr" className="select rm-sel" value={approver} onChange={(e) => setApprover(e.target.value)}>
             <option value="">Select approver…</option>
             {approvers.map((u) => <option key={u.id} value={u.email}>{u.name}</option>)}
           </select>}

@@ -6,7 +6,7 @@ import { SEV_RANK, type EaChange, type EaSev } from "../../data/easm";
 import { EaFrame } from "./frame";
 import { useEa } from "./store";
 import { Sev, ESelect, ChipX, CopyMenu, fmtN, cap } from "./common";
-import { useEaGet, EaStat, EaStatStrip, Panel, Updated, ErrNote, DemoNote, Ago, openIp, demoAnomaly, SEV_LIST, SEV_VAR, type AiAnomaly } from "./dashkit";
+import { useEaGet, EaStat, EaStatStrip, Panel, Updated, ErrNote, Ago, openIp, SEV_LIST, SEV_VAR, type AiAnomaly } from "./dashkit";
 
 const KIND_LABEL: Record<string, string> = { new_port: "New port", closed_port: "Port closed", service_change: "Service changed", new_host: "New host", host_down: "Host down", new_vuln: "New exposure", fixed_vuln: "Fixed", cert_expiry: "Certificate", new_subdomain: "New sub-domain", new_cert: "New certificate" };
 const kindLabel = (k: string) => KIND_LABEL[k] ?? cap(k.replace(/_/g, " "));
@@ -16,10 +16,8 @@ interface Row { ip: string; count: number; z: number; kinds: string[]; hostname:
 export function AnomaliesPage() {
   const ea = useEa();
   const nav = useNavigate();
-  const remote = ea.mode === "remote";
   const srv = useEaGet<AiAnomaly>("/ai/anomaly");
-  const demo = useMemo(() => (remote ? undefined : demoAnomaly(ea)), [remote, ea]);
-  const an: AiAnomaly | undefined = remote ? srv.data : demo;
+  const an: AiAnomaly | undefined = srv.data;
   const win = an?.window_days ?? 14;
   const inWin = useMemo(() => {
     const cut = Date.now() - win * 864e5;
@@ -81,17 +79,16 @@ export function AnomaliesPage() {
     { key: "sev", header: "Severity", width: 100, sort: (c) => SEV_RANK[c.severity], render: (c) => <Sev s={c.severity} /> },
   ];
 
-  const loading = remote && srv.loading && !srv.data;
+  const loading = srv.loading && !srv.data;
   return (
     <EaFrame wide>
       <PageHeader title="Anomalies" crumbs={[{ label: "External ASM", to: "/easm" }, { label: "Anomalies" }]} actions={<>
-        {remote && <Updated at={srv.at} onReload={() => { srv.reload(); ea.colls.changes.reload(); }} loading={srv.loading} />}
+        <Updated at={srv.at} onReload={() => { srv.reload(); ea.colls.changes.reload(); }} loading={srv.loading} />
         <button className="btn" onClick={() => nav("/easm/changes")}><Icon name="activity" size={14} />Change timeline</button>
       </>} />
       <div className="ea-dash">
-        {!remote && <DemoNote />}
         <div className="small muted">Hosts whose rate of change over the last {win} days is a statistical outlier (more than {an?.z_threshold ?? 1.5} standard deviations above the average host), and days when the whole surface changed unusually fast. A host that suddenly opens services or swaps versions is worth a look even when no single change is severe.</div>
-        {remote && srv.error && <ErrNote error={srv.error} onRetry={srv.reload} />}
+        {srv.error && <ErrNote error={srv.error} onRetry={srv.reload} />}
         {loading ? <Card><PageLoading label="Scoring the change stream…" /></Card> : (
           <>
             <EaStatStrip>

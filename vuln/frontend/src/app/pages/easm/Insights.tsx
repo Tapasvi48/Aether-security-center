@@ -8,7 +8,7 @@ import { useEa } from "./store";
 import { Sev, Kev, Epss, fmtN, CopyMenu } from "./common";
 import { TrendsTab } from "./insightsTrends";
 import {
-  useEaGet, EaStat, EaStatStrip, Panel, Updated, ErrNote, DemoNote, RiskBarV, openIp, demoDashboards, demoPriorities, demoInsights, insightLink, dayLabel, n0, asSev, SEV_VAR,
+  useEaGet, EaStat, EaStatStrip, Panel, Updated, ErrNote, RiskBarV, openIp, insightLink, dayLabel, n0, asSev, SEV_VAR,
   type SrvDashboards, type Series, type AiPriority, type AiInsight,
 } from "./dashkit";
 
@@ -18,25 +18,21 @@ const PAL = ["var(--accent)", "var(--high)", "var(--info)", "var(--crit)", "var(
 const svcLink = (port: number | string) => `/easm/assets?type=service&q=${encodeURIComponent(`port:${port}`)}`;
 
 export function InsightsPage() {
-  const ea = useEa();
   const [sp, setSp] = useSearchParams();
   const tab: Tab = TABS.includes(sp.get("tab") as Tab) ? (sp.get("tab") as Tab) : "summary";
   const setTab = (t: Tab) => { const n = new URLSearchParams(sp); if (t === "summary") n.delete("tab"); else n.set("tab", t); setSp(n, { replace: true }); };
-  const remote = ea.mode === "remote";
   const srv = useEaGet<SrvDashboards>("/dashboards");
-  const demo = useMemo(() => (remote ? undefined : demoDashboards(ea)), [remote, ea]);
-  const d = remote ? srv.data : demo;
+  const d = srv.data;
   const S = d?.summary ?? {}, V = d?.vuln ?? {}, R = d?.risky ?? {};
-  const loading = remote && !srv.data && srv.loading;
+  const loading = !srv.data && srv.loading;
   const dashTab = tab === "summary" || tab === "vulns" || tab === "risky" || tab === "apps";
   return (
     <EaFrame wide>
       <PageHeader title="Insights" crumbs={[{ label: "External ASM", to: "/easm" }, { label: "Insights" }]} actions={<>
-        {remote && <Updated at={d?.generated_at ?? srv.at} onReload={srv.reload} loading={srv.loading} />}
+        <Updated at={d?.generated_at ?? srv.at} onReload={srv.reload} loading={srv.loading} />
         <button className="btn" onClick={() => setTab("fix")}><Icon name="list" size={14} />What to fix first</button>
       </>} />
       <div className="ea-dash">
-        {!remote && <DemoNote />}
         <EaStatStrip>
           <EaStat icon="cpu" label="External IPs" value={loading ? "…" : fmtN(n0(S.external_ips))} sub="Live hosts" onClick={() => setTab("summary")} active={tab === "summary"} />
           <EaStat icon="plug" label="Network services" value={loading ? "…" : fmtN(n0(S.network_services))} sub="Open ports" onClick={() => setTab("summary")} />
@@ -49,7 +45,7 @@ export function InsightsPage() {
           { value: "summary", label: "Summary" }, { value: "vulns", label: "Vulnerabilities" }, { value: "risky", label: "Risky services" }, { value: "apps", label: "Applications" },
           { value: "fix", label: "What to fix first" }, { value: "ai", label: "Insights" }, { value: "trends", label: "Trends and service levels" },
         ]} />
-        {dashTab && remote && srv.error && !srv.data && <ErrNote error={srv.error} onRetry={srv.reload} />}
+        {dashTab && true && srv.error && !srv.data && <ErrNote error={srv.error} onRetry={srv.reload} />}
         {dashTab && loading ? <Card><PageLoading label="Loading the dashboards…" /></Card>
           : tab === "summary" ? <SummaryTab d={d} />
           : tab === "vulns" ? <VulnTab d={d} />
@@ -58,7 +54,7 @@ export function InsightsPage() {
           : tab === "fix" ? <FixTab />
           : tab === "ai" ? <AiInsightsTab />
           : <TrendsTab />}
-        {dashTab && d?.generated_at && <div className="xs faint">Generated from passive intelligence and active scans{remote ? "" : " (sample data)"}.</div>}
+        {dashTab && d?.generated_at && <div className="xs faint">Generated from passive intelligence and active scans{""}.</div>}
       </div>
     </EaFrame>
   );
@@ -192,9 +188,8 @@ function AppsTab({ d }: { d?: SrvDashboards }) {
 /* ---------------------------------------------------------------- what to fix first */
 function FixTab() {
   const ea = useEa();
-  const remote = ea.mode === "remote";
   const srv = useEaGet<{ rows?: AiPriority[] }>("/ai/priorities?limit=200");
-  const rows = useMemo(() => (remote ? (srv.data?.rows ?? []) : demoPriorities(ea, 200)), [remote, srv.data, ea]);
+  const rows = useMemo(() => ((srv.data?.rows ?? [])), [true, srv.data, ea]);
   const [q, setQ] = useState("");
   const [sev, setSev] = useState("");
   const shown = useMemo(() => {
@@ -216,7 +211,7 @@ function FixTab() {
   return (
     <div className="ea-dash">
       <div className="callout info small">Each live host gets an explainable 0 to 100 exploitability score: worst open severity, CVSS, KEV listing, EPSS, the riskiest open service, how many ports are open, internet reachability and a missing reverse DNS name. The reasons show the three biggest contributions.</div>
-      {remote && srv.error && <ErrNote error={srv.error} onRetry={srv.reload} />}
+      {srv.error && <ErrNote error={srv.error} onRetry={srv.reload} />}
       <DataTable<AiPriority>
         rows={shown} columns={cols} rowKey={(r) => r.ip} onRowClick={(r) => openIp(r.ip, ea)} pageSize={50} dense
         toolbar={<div className="ea-filters" style={{ width: "100%" }}>
@@ -227,7 +222,7 @@ function FixTab() {
           <span className="spacer" />
           <CopyMenu what="assets" rows={() => shown.map((r, i) => ({ rank: i + 1, ip: r.ip, hostname: r.hostname, org: r.org, score: r.score, worst: r.max_severity ?? "", kev: r.kev ? "yes" : "no", epss: r.epss, open_ports: r.open_ports, risky_ports: r.risky_ports, reasons: (r.drivers ?? []).join("; ") }))} />
         </div>}
-        empty={<div className="ea-empty-sm">{remote && srv.loading ? "Loading…" : rows.length ? "No asset matches." : "No live host to rank yet."}</div>}
+        empty={<div className="ea-empty-sm">{srv.loading ? "Loading…" : rows.length ? "No asset matches." : "No live host to rank yet."}</div>}
       />
     </div>
   );
@@ -237,11 +232,10 @@ function FixTab() {
 function AiInsightsTab() {
   const ea = useEa();
   const nav = useNavigate();
-  const remote = ea.mode === "remote";
   const srv = useEaGet<{ rows?: AiInsight[] }>("/ai/insights");
-  const rows = useMemo(() => (remote ? (srv.data?.rows ?? []) : demoInsights(ea)), [remote, srv.data, ea]);
+  const rows = useMemo(() => ((srv.data?.rows ?? [])), [true, srv.data, ea]);
   let body: ReactNode;
-  if (remote && srv.loading && !srv.data) body = <Card><PageLoading label="Reading the surface…" /></Card>;
+  if (srv.loading && !srv.data) body = <Card><PageLoading label="Reading the surface…" /></Card>;
   else if (!rows.length) body = <Card><div className="ea-empty-big"><Icon name="sparkle" size={26} /><h3>No insights yet</h3><p className="muted">Insights appear when a scan finds something worth acting on. Every number comes from a real query, so an empty surface gives no card.</p></div></Card>;
   else body = (
     <div className="ea-insgrid">
@@ -263,7 +257,7 @@ function AiInsightsTab() {
         <button className="btn sm" onClick={() => nav("/easm/anomalies")}><Icon name="activity" size={13} />Anomalies</button>
         <button className="btn sm" onClick={() => nav("/easm/ai")}><Icon name="sparkle" size={13} />Ask the surface</button>
       </div>
-      {remote && srv.error && <ErrNote error={srv.error} onRetry={srv.reload} />}
+      {srv.error && <ErrNote error={srv.error} onRetry={srv.reload} />}
       {body}
     </div>
   );

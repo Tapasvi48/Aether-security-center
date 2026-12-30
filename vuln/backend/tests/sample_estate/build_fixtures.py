@@ -1,8 +1,8 @@
-"""Regenerates scripts/fixtures/inventory_*.csv - the demo asset inventory, one file per LOB.
+"""Regenerates tests/sample_estate/fixtures/inventory_*.csv - the test fixture's asset inventory, one file per LOB.
 
-The files are committed; run this only to change the demo estate:
+The files are committed; run this only to change the fixture estate:
 
-    /home/user/venv/bin/python scripts/build_demo_fixtures.py
+    /home/user/venv/bin/python tests/sample_estate/build_fixtures.py
 
 Deliberate edge cases (the domain rules the platform must hold):
   * the same private IP in two LOBs belongs to two different machines (Core Network and Radio

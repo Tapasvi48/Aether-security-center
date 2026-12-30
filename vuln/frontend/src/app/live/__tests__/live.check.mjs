@@ -8,7 +8,7 @@
  *     node src/app/live/__tests__/live.check.mjs
  *   (LIVE_ONLY=<regex> runs sign-in, the full load and the matching checks only.)
  *
- * Needs a seeded backend (backend/scripts/seed_demo.py) and an admin account. The modules are
+ * Needs a backend seeded with the test fixture (backend/tests/sample_estate/seed.py) and an admin account. The modules are
  * loaded through Vite (ssrLoadModule) so the check runs the exact TypeScript the console ships.
  * What it writes it undoes where the API allows: statuses and assignees are restored, the test
  * exception, SOP rule, compensating control, scan, LOB, tags, asset context and "[console check]"
@@ -16,7 +16,7 @@
  * Tracking notes cannot be deleted: each run adds one "Console check note" to one vulnerability.
  * Three helper accounts (console-temp@, console-partner-check@, console-analyst-check@) are created
  * or reset, then disabled again. It also renders every console route in live mode (server-side,
- * react-dom/server) and finally checks that the demo mode still works with no backend.
+ * react-dom/server).
  */
 import { createRequire } from "node:module";
 import { randomBytes } from "node:crypto";
@@ -77,10 +77,10 @@ platform.backendSlice.set({ baseUrl: API, timeoutSec: 60 });
 const ctx = {};
 
 /* ================================================================ session */
-check("live mode switches on with a backend URL", () => {
-  eq(sync.initMode(), true, "initMode");
+check("the console runs on the backend", () => {
+  sync.initMode();
   eq(store_.isLiveMode(), true, "store live mode");
-  eq(core.vulnsSlice.get().length, 0, "vulns start empty in live mode (no demo data)");
+  eq(core.vulnsSlice.get().length, 0, "vulns start empty (no sample data)");
   eq(core.workflowsSlice.get().length, 3, "live workflows");
 });
 check("auth status: sign-in required, no setup", async () => {
@@ -807,18 +807,6 @@ check("LOB-scoped analyst: loads without errors and sees only their lines of bus
     if (u) await api.call("PATCH", `/api/users/${u.id}`, { body: { is_active: false } });
   }
 });
-check("with no backend configured the console is the demo again (seeded data, no sign-in)", () => {
-  platform.backendSlice.set({ baseUrl: "", timeoutSec: 15, forceDemo: true });
-  eq(sync.initMode(), false, "demo mode");
-  eq(store_.isLiveMode(), false, "store demo mode");
-  assert(core.vulnsSlice.get().length > 100 && !core.vulnsSlice.get().some((v) => v.live), "seeded demo vulnerabilities, no backend fields");
-  const { html, errors } = renderRoute("/vulnerabilities?tab=prioritized", null);
-  assert(!errors.length, errors[0]);
-  assert(!html.includes("Local only") && !html.includes("from the backend"), "no live-mode banners in the demo");
-  const home = render(h(appMod.ConsoleApp));
-  assert(!home.html.includes("Sign in") && !home.html.includes("Connecting to"), "no sign-in in the demo");
-});
-
 /* ---------------------------------------------------------------- run */
 // LIVE_ONLY=<regex> runs the sign-in and load checks plus the matching ones (for iterating on one area).
 const only = process.env.LIVE_ONLY ? new RegExp(process.env.LIVE_ONLY, "i") : null;

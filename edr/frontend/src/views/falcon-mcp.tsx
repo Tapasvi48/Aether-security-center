@@ -57,7 +57,6 @@ export default function FalconMcp({ full }: { full?: boolean } = {}) {
               : <button className="ml-1 underline-offset-2 opacity-80 hover:underline" onClick={() => connect()} disabled={busy}>connect</button>} />
           <Pill ok label="Hunts" value={`${soc?.library ?? "…"} tested${soc?.saved ? ` + ${soc.saved} saved` : ""}`} />
           <Pill ok label="Knowledge" value={`${soc?.kb_docs ?? "…"} documents`} />
-          {st.demo && <Pill ok label="Data" value="sample" />}
         </div>
       </div>
       <div className="mb-4 flex gap-1 overflow-x-auto rounded-2xl border border-border bg-surface p-1 shadow-card">

@@ -1,55 +1,41 @@
 /**
- * Where every EASM page reads its data.
- *
- * - demo:    the console runs without a backend → seeded slices (data/easm.ts), with a scan simulator.
- * - remote:  the console is connected to its backend → live/easm.ts loads and maps the real /api/easm routes, which the
- *            console backend serves itself (no separate EASM server).
- * Collections the EASM server has no route for (cloud inventory, attack paths, history) are derived from the live data or
- * shown empty in remote mode; configuration that only the console owns (rules, views, reports) stays in local slices.
+ * Where every EASM page reads its data: live/easm.ts loads and maps the real /api/easm routes, which the console backend
+ * serves itself (no separate EASM server). Collections the EASM server has no route for (cloud inventory, attack paths,
+ * history) are derived from the live data or shown empty; configuration that only the console owns (rules, views,
+ * reports) stays in local slices.
  */
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { backendSlice, backendBase } from "../../data/platform";
 import { daysAgo } from "../../data/rng";
 import {
-  targetsSlice, scansSlice, failuresSlice, nodesSlice, hostsSlice, portsSlice, webSlice, certsSlice, findingsSlice, changesSlice, alertsSlice, domainsSlice, subdomainsSlice,
-  takeoversSlice, candidatesSlice, identitiesSlice, leakedSlice, reconSlice, campaignsSlice, eaTicketsSlice, cloudSlice, pathsSlice, dailySlice, dnsSlice,
+  cloudSlice, dnsSlice,
   scoreBreakdown, isOpen, technologies, netblocks, asns,
   type EaHost, type EaTarget, type EaFinding, type EaTakeover, type LeakedCred, type AttackPath, type CloudResource, type DailyPoint, type EaDns,
 } from "../../data/easm";
-import { easmSampleSlice, remoteSlice, loadRemote, type RemoteKey, type RemoteRow } from "../../live/easm";
+import { remoteSlice, loadRemote, type RemoteKey, type RemoteRow } from "../../live/easm";
 import type { Slice } from "../../data/store";
 
-/** "connect" is kept in the type for older call sites; the embedded EASM never needs a separate server. */
-export type EaMode = "demo" | "remote" | "connect";
+/** Always "remote": the console backend serves the EASM routes itself (no separate server, no sample data). */
+export type EaMode = "remote";
 function useBase(): string {
   useSyncExternalStore(backendSlice.subscribe, () => backendSlice.get(), () => backendSlice.get());
   return backendBase();
 }
 export function useEaMode(): EaMode {
-  const sample = easmSampleSlice.use();
-  return useBase() && !sample ? "remote" : "demo";
+  return "remote";
 }
 export function eaModeNow(): EaMode {
-  return backendBase() && !easmSampleSlice.get() ? "remote" : "demo";
+  return "remote";
 }
 
-const DEMO: { [K in RemoteKey]: Slice<RemoteRow<K>[]> } = {
-  targets: targetsSlice, hosts: hostsSlice, ports: portsSlice, certs: certsSlice, web: webSlice, findings: findingsSlice, changes: changesSlice, alerts: alertsSlice, scans: scansSlice,
-  nodes: nodesSlice, takeovers: takeoversSlice, subdomains: subdomainsSlice, domains: domainsSlice, leaked: leakedSlice, identities: identitiesSlice, recon: reconSlice,
-  candidates: candidatesSlice, failures: failuresSlice, campaigns: campaignsSlice, tickets: eaTicketsSlice,
-};
 const EMPTY: never[] = [];
 
-export interface CollState<T> { rows: T[]; remote: boolean; loading: boolean; error?: string; at?: string; reload: () => void }
-/** One collection: seed data in demo mode, the server's rows in remote mode, nothing while a server must be connected. */
+export interface CollState<T> { rows: T[]; remote: true; loading: boolean; error?: string; at?: string; reload: () => void }
+/** One collection: the server's rows. */
 export function useColl<K extends RemoteKey>(k: K): CollState<RemoteRow<K>> {
-  const mode = useEaMode();
-  const demo = (DEMO[k] as Slice<RemoteRow<K>[]>).use();
   const base = useBase();
   const st = remoteSlice.useSelect((s) => s[k]);
-  useEffect(() => { if (mode === "remote" && (!st || st.base !== base) && !st?.loading) void loadRemote(k); }, [mode, base, k, st]);
-  if (mode === "demo") return { rows: demo, remote: false, loading: false, reload: () => {} };
-  if (mode === "connect") return { rows: EMPTY, remote: false, loading: false, reload: () => {} };
+  useEffect(() => { if ((!st || st.base !== base) && !st?.loading) void loadRemote(k); }, [base, k, st]);
   return { rows: (st?.base === base ? (st?.rows ?? EMPTY) : EMPTY) as RemoteRow<K>[], remote: true, loading: !st || !!st.loading, error: st?.error, at: st?.at, reload: () => void loadRemote(k) };
 }
 /** Text for an empty table: says when the server failed or is still answering, so "nothing here" is never shown by mistake. */
@@ -58,11 +44,9 @@ export function emptyNote(c: { loading?: boolean; error?: string }, none: string
   if (c.loading) return "Loading…";
   return none;
 }
-/** Local-only data (no server route): demo seed in demo mode, empty otherwise. */
-function useLocalData<T>(s: Slice<T[]>): T[] {
-  const mode = useEaMode();
-  const v = s.use();
-  return mode === "demo" ? v : (EMPTY as T[]);
+/** Local-only data (no server route): empty until the server has a route for it. */
+function useLocalData<T>(_s: Slice<T[]>): T[] {
+  return (EMPTY as T[]);
 }
 
 /* ---------------------------------------------------------------- attack paths derived from live data */
@@ -95,12 +79,11 @@ export function derivePaths(findings: EaFinding[], hosts: EaHost[], takeovers: E
 
 /* ---------------------------------------------------------------- the whole surface, with lookups */
 export function useEa() {
-  const mode = useEaMode();
   const targets = useColl("targets"), hosts = useColl("hosts"), ports = useColl("ports"), certs = useColl("certs"), web = useColl("web"), findings = useColl("findings");
   const changes = useColl("changes"), alerts = useColl("alerts"), scans = useColl("scans"), nodes = useColl("nodes"), takeovers = useColl("takeovers"), subdomains = useColl("subdomains");
   const domains = useColl("domains"), leaked = useColl("leaked"), identities = useColl("identities"), recon = useColl("recon"), candidates = useColl("candidates"), failures = useColl("failures");
   const campaigns = useColl("campaigns"), tickets = useColl("tickets");
-  const cloud = useLocalData<CloudResource>(cloudSlice), demoPaths = useLocalData<AttackPath>(pathsSlice), dailyDemo = useLocalData<DailyPoint>(dailySlice), dns = useLocalData<EaDns>(dnsSlice);
+  const cloud = useLocalData<CloudResource>(cloudSlice), dns = useLocalData<EaDns>(dnsSlice);
   const colls = { targets, hosts, ports, certs, web, findings, changes, alerts, scans, nodes, takeovers, subdomains, domains, leaked, identities, recon, candidates, failures, campaigns, tickets };
   const loading = Object.values(colls).some((c) => c.loading);
   const errors = Object.entries(colls).filter(([, c]) => c.error).map(([k, c]) => ({ k, error: c.error! }));
@@ -108,15 +91,15 @@ export function useEa() {
     const hostById = new Map(hosts.rows.map((h) => [h.id, h]));
     const targetById = new Map(targets.rows.map((t) => [t.id, t]));
     const score = scoreBreakdown(findings.rows, certs.rows, takeovers.rows, ports.rows, hosts.rows, leaked.rows);
-    const paths = mode === "remote" ? derivePaths(findings.rows, hosts.rows, takeovers.rows, leaked.rows) : demoPaths;
-    const daily: DailyPoint[] = dailyDemo.length ? dailyDemo : hosts.rows.length ? [{ at: daysAgo(0), score: score.score, assets: hosts.rows.length + subdomains.rows.length + web.rows.length, exposures: findings.rows.filter(isOpen).length, critical: findings.rows.filter((f) => isOpen(f) && f.severity === "critical").length, kev: findings.rows.filter((f) => isOpen(f) && f.kev).length, newAssets: 0, fixed: 0 }] : [];
+    const paths = derivePaths(findings.rows, hosts.rows, takeovers.rows, leaked.rows);
+    const daily: DailyPoint[] = hosts.rows.length ? [{ at: daysAgo(0), score: score.score, assets: hosts.rows.length + subdomains.rows.length + web.rows.length, exposures: findings.rows.filter(isOpen).length, critical: findings.rows.filter((f) => isOpen(f) && f.severity === "critical").length, kev: findings.rows.filter((f) => isOpen(f) && f.kev).length, newAssets: 0, fixed: 0 }] : [];
     return { hostById, targetById, score, paths, daily };
-  }, [mode, hosts.rows, targets.rows, findings.rows, certs.rows, takeovers.rows, ports.rows, leaked.rows, demoPaths, dailyDemo, subdomains.rows, web.rows]);
+  }, [hosts.rows, targets.rows, findings.rows, certs.rows, takeovers.rows, ports.rows, leaked.rows, subdomains.rows, web.rows]);
   const techs = useMemo(() => technologies(ports.rows, web.rows, findings.rows), [ports.rows, web.rows, findings.rows]);
   const blocks = useMemo(() => netblocks(hosts.rows, ports.rows, targets.rows), [hosts.rows, ports.rows, targets.rows]);
   const asnRows = useMemo(() => asns(hosts.rows, targets.rows), [hosts.rows, targets.rows]);
   return {
-    mode, loading, errors, colls,
+    mode: "remote" as EaMode, loading, errors, colls,
     targets: targets.rows, hosts: hosts.rows, ports: ports.rows, certs: certs.rows, web: web.rows, findings: findings.rows, changes: changes.rows, alerts: alerts.rows, scans: scans.rows,
     nodes: nodes.rows, takeovers: takeovers.rows, subdomains: subdomains.rows, domains: domains.rows, leaked: leaked.rows, identities: identities.rows, recon: recon.rows, candidates: candidates.rows,
     failures: failures.rows, campaigns: campaigns.rows, tickets: tickets.rows, cloud, dns, techs, netblocks: blocks, asns: asnRows, ...derived,

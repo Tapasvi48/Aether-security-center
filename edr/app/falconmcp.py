@@ -7,8 +7,7 @@ is listed with its input schema, can be run from the Falcon MCP page, and every 
 
 Safety: the managed server starts read-only (`--read-only`: tools that change the tenant are not even registered). Write tools
 appear only when "Allow write tools" is switched on, and each write call still needs an explicit confirmation. Secrets
-(client secret, API keys) never reach the browser. In sample-data mode the real falcon-mcp server runs against the sample
-database (app.mcp_sample_server)."""
+(client secret, API keys) never reach the browser."""
 import asyncio
 import json
 import os
@@ -75,22 +74,18 @@ def start():
         from .falcon import credentials
         cr = credentials()
         cid, secret, base, member = cr["client_id"], cr["client_secret"], cr["base_url"], cr["member_cid"]
-        if not config.DEMO and not (cid and secret):
+        if not (cid and secret):
             raise HTTPException(400, "Add the CrowdStrike API client under Sync & settings first: falcon-mcp uses the same credentials")
         port = cfg["port"]
         while not _free(port):
             port += 1
         key = secrets.token_urlsafe(24)
-        env = {**os.environ, "FALCON_CLIENT_ID": cid or "sample", "FALCON_CLIENT_SECRET": secret or "sample",
+        env = {**os.environ, "FALCON_CLIENT_ID": cid, "FALCON_CLIENT_SECRET": secret,
                "FALCON_BASE_URL": _base_url(base), "FALCON_MCP_API_KEY": key, "PYTHONUNBUFFERED": "1"}
         if member:
             env["FALCON_MEMBER_CID"] = member
-        if config.DEMO:
-            env["DEMO"] = "1"
-            cmd = [sys.executable, "-m", "app.mcp_sample_server"]
-        else:
-            exe = Path(sys.executable).with_name("falcon-mcp")
-            cmd = [str(exe)] if exe.exists() else [sys.executable, "-m", "falcon_mcp.server"]
+        exe = Path(sys.executable).with_name("falcon-mcp")
+        cmd = [str(exe)] if exe.exists() else [sys.executable, "-m", "falcon_mcp.server"]
         cmd += ["-t", "streamable-http", "--host", "127.0.0.1", "--port", str(port)]
         if cfg["read_only"]:
             cmd.append("--read-only")
@@ -98,7 +93,7 @@ def start():
             cmd += ["--modules", ",".join(cfg["modules"])]
         LOG.clear()
         LOG.append(f"$ falcon-mcp -t streamable-http --port {port}{' --read-only' if cfg['read_only'] else ''}"
-                   + (f" --modules {','.join(cfg['modules'])}" if cfg["modules"] else "") + (" (sample data)" if config.DEMO else ""))
+                   + (f" --modules {','.join(cfg['modules'])}" if cfg["modules"] else ""))
         proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(config.BASE_DIR))
         threading.Thread(target=_log_reader, args=(proc, [secret, key]), daemon=True).start()
         STATE.update(proc=proc, url=f"http://127.0.0.1:{port}/mcp", key=key, started_at=db.now_iso(), error=None, cfg=cfg, tools=None, info=None)
@@ -312,7 +307,7 @@ def status():
     return {"running": _running(), "mode": cfg["mode"], "url": STATE["url"] if cfg["mode"] == "external" else ("local" if STATE["url"] else None),
             "pid": p.pid if p and p.poll() is None else None, "started_at": STATE["started_at"], "error": STATE["error"],
             "read_only": cfg["read_only"], "modules": cfg["modules"], "port": cfg["port"], "counts": n, "server": STATE["info"],
-            "log": list(LOG)[-60:], "demo": config.DEMO, "external_url": _cfg()["url"], "external_key_set": bool(_cfg()["api_key"]),
+            "log": list(LOG)[-60:], "external_url": _cfg()["url"], "external_key_set": bool(_cfg()["api_key"]),
             "available_modules": _available_modules()}
 
 

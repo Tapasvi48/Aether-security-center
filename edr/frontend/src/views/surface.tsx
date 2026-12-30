@@ -84,7 +84,7 @@ export default function Surface() {
     <div>
       <PageHeader title="Attack surface"
         sub={<span title="Every public IP the console knows (inventory, communication matrix, CrowdStrike, VA scans, passive scans and your own ranges), grouped by /24 and by the BGP prefix that advertises it, with what the internet sees on each.">
-          Every public IP you own, by /24 and BGP prefix, with what the internet sees{data.demo ? <> · <span className="text-violet-fg">sample data</span></> : null}</span>}
+          Every public IP you own, by /24 and BGP prefix, with what the internet sees</span>}
         actions={<>
           <Button onClick={() => setCfg(true)}><Settings2 /> Your ranges & ASNs</Button>
           <Button onClick={() => run("/api/surface/enrich", { only_new: true }, "Looking up prefixes and GreyNoise")} disabled={job.running}><Globe2 /> Look up prefixes & WHOIS</Button>
@@ -109,7 +109,6 @@ export default function Surface() {
       <Card className="mb-4">
         <button className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-[12.5px] font-medium" onClick={() => setHow(!how)}>
           <Info className="size-4 text-accent-fg" /> How the surface is built and scanned
-          {data.demo && <span className="text-[11.5px] font-normal text-muted">· sample data mode: InternetDB, RIPEstat and GreyNoise answers are simulated</span>}
           <span className="ml-auto text-muted">{how ? "hide" : "show"}</span></button>
         {how && (
           <div className="grid gap-4 border-t border-border px-4 py-3 text-[12.5px] text-fg-2 md:grid-cols-3">

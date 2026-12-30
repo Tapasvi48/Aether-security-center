@@ -44,7 +44,6 @@ export default function Alerts() {
     <div>
       <PageHeader title="Alerts" sub="Recent alerts from CrowdStrike, Splunk Enterprise Security and Seceon NDR in one place, linked to the asset each one is about." />
       <SourceStatus onFetched={() => refetch()} />
-      {data.demo && <Callout tone="info" className="mb-4">Sample data mode: Splunk notables are simulated.</Callout>}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <DateRange label="Alerts" from={state.from === "all" ? undefined : from} to={state.to} onChange={(f, t) => set({ from: f ?? "all", to: t })} />
       </div>

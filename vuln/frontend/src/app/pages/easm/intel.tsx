@@ -7,17 +7,17 @@
 import { currentUser } from "../../data/core";
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { DataTable, SearchInput, Modal, Field, Seg, useToast, ConfirmDialog, FilterChip, type Column } from "../../ui/kit";
+import { DataTable, SearchInput, Modal, Field, Seg, useToast, ConfirmDialog, type Column } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { eaLobs, defaultEaLob } from "../../data/easm";
+import { eaLobs } from "../../data/easm";
 import {
-  dnsSlice, candidatesSlice, leakedSlice, asnPrefixes, logEa, targetsSlice, scopeOverlap,
-  type EaDns, type AttributionCandidate, type EaIdentity, type LeakedCred, type ReconEvent,
+  logEa, scopeOverlap,
+  type EaIdentity, type LeakedCred,
 } from "../../data/easm";
-import { isRemote, easmFetch, loadRemote } from "../../live/easm";
+import { easmFetch, loadRemote } from "../../live/easm";
 import { useColl } from "./store";
-import { Cell, ESelect, CopyMenu, LobTag, agoShort, fmtN, Brand, vendorOf, dateTime } from "./common";
-import { decideCandidate, addTarget } from "./actions";
+import { Cell, ESelect, CopyMenu, agoShort, fmtN, Brand, vendorOf, dateTime } from "./common";
+import { addTarget } from "./actions";
 import { useEaGet, invalidate, Pager, Ago, useDebounced, StatStrip, Stat } from "./inv";
 
 const errText = (e?: string) => (e ?? "").replace(/^HTTP \d+ from [^:]+: /, "");
@@ -28,21 +28,17 @@ interface DnsRow { id: string; host: string; type: string; value: string; lastSe
 const DNS_PAGE = 100;
 export function DnsTab() {
   const [sp] = useSearchParams();
-  const remote = isRemote();
-  const local = dnsSlice.use();
   const [q, setQ] = useState(sp.get("q") ?? "");
   const dq = useDebounced(q.trim(), 300);
   const [type, setType] = useState("");
   const [page, setPage] = useState(1);
-  const path = remote ? `/dns?page=${page}&size=${DNS_PAGE}${type ? `&type=${encodeURIComponent(type)}` : ""}${dq ? `&q=${encodeURIComponent(dq)}` : ""}` : null;
+  const path = `/dns?page=${page}&size=${DNS_PAGE}${type ? `&type=${encodeURIComponent(type)}` : ""}${dq ? `&q=${encodeURIComponent(dq)}` : ""}`;
   const srv = useEaGet<{ rows: SrvDns[]; total: number; types: string[] }>(path, 30_000);
-  const txt = useEaGet<{ rows: SrvDns[]; total: number }>(remote ? "/dns?type=TXT&size=2000" : null, 120_000);
-  const rows: DnsRow[] = remote
-    ? (srv.data?.rows ?? []).map((d, i) => ({ id: `${d.host}-${d.type}-${i}`, host: d.host, type: d.type, value: d.value, lastSeen: d.last_seen, firstSeen: d.first_seen }))
-    : local.filter((d) => (!type || d.type === type) && (!q || `${d.host} ${d.value}`.toLowerCase().includes(q.toLowerCase()))).map((d: EaDns) => ({ id: d.id, host: d.host, type: d.type, value: d.value, lastSeen: d.lastSeen }));
-  const types = remote ? srv.data?.types ?? ["A", "AAAA", "CNAME", "MX", "NS", "TXT"] : ["A", "CNAME", "MX", "TXT", "NS"];
+  const txt = useEaGet<{ rows: SrvDns[]; total: number }>("/dns?type=TXT&size=2000", 120_000);
+  const rows: DnsRow[] = (srv.data?.rows ?? []).map((d, i) => ({ id: `${d.host}-${d.type}-${i}`, host: d.host, type: d.type, value: d.value, lastSeen: d.last_seen, firstSeen: d.first_seen }));
+  const types = srv.data?.types ?? ["A", "AAAA", "CNAME", "MX", "NS", "TXT"];
   const domains = useColl("domains").rows;
-  const txtRecs = remote ? (txt.data?.rows ?? []) : local.filter((x) => x.type === "TXT");
+  const txtRecs = (txt.data?.rows ?? []);
   const mailIssues = domains.map((d) => {
     const mine = txtRecs.filter((x) => x.host === d.domain || x.host === `_dmarc.${d.domain}`);
     const spf = mine.find((x) => x.value.replace(/^"/, "").startsWith("v=spf1"));
@@ -50,10 +46,10 @@ export function DnsTab() {
     return { d: d.domain, spf: spf ? (/[~?]all/.test(spf.value) ? "soft-fail (~all)" : "ok") : "missing", dmarc: dmarc ? (/p=none/.test(dmarc.value) ? "monitor only" : "enforced") : "missing" };
   });
   const cols: Column<DnsRow>[] = [
-    { key: "h", header: "Name", sort: remote ? undefined : (d) => d.host, render: (d) => <Cell mono>{d.host}</Cell>, width: 280 },
-    { key: "t", header: "Type", sort: remote ? undefined : (d) => d.type, render: (d) => <span className="tag mono">{d.type}</span> },
+    { key: "h", header: "Name", sort: undefined, render: (d) => <Cell mono>{d.host}</Cell>, width: 280 },
+    { key: "t", header: "Type", sort: undefined, render: (d) => <span className="tag mono">{d.type}</span> },
     { key: "v", header: "Value", render: (d) => <Cell mono title={d.value}>{d.value}</Cell>, width: 380 },
-    { key: "seen", header: "Last seen", sort: remote ? undefined : (d) => d.lastSeen ?? "", render: (d) => <Ago at={d.lastSeen} /> },
+    { key: "seen", header: "Last seen", sort: undefined, render: (d) => <Ago at={d.lastSeen} /> },
   ];
   return (
     <div className="ea-grid-2-1">
@@ -63,9 +59,9 @@ export function DnsTab() {
           <Seg size="sm" value={type || "all"} onChange={(v) => { setType(v === "all" ? "" : v); setPage(1); }} options={["all", ...types].map((t) => ({ value: t, label: t === "all" ? "All" : t }))} />
           <span className="spacer" /><CopyMenu what="DNS records" rows={() => rows.map((d) => ({ name: d.host, type: d.type, value: d.value, last_seen: d.lastSeen ?? "" }))} />
         </div>
-        <DataTable rows={rows} columns={cols} rowKey={(d) => d.id} initialSort={remote ? undefined : { key: "h", dir: "asc" }} pageSize={remote ? DNS_PAGE : 50} dense
-          empty={<div className="ea-empty-sm">{srv.error ? errText(srv.error) : srv.loading ? "Loading DNS records…" : remote && !dq && !type ? "No DNS records recorded yet. They are collected when a domain seed is scanned." : "No records match."}</div>} />
-        {remote && <Pager page={page} size={DNS_PAGE} total={srv.data?.total ?? 0} onPage={setPage} loading={srv.loading} />}
+        <DataTable rows={rows} columns={cols} rowKey={(d) => d.id} initialSort={undefined} pageSize={DNS_PAGE} dense
+          empty={<div className="ea-empty-sm">{srv.error ? errText(srv.error) : srv.loading ? "Loading DNS records…" : !dq && !type ? "No DNS records recorded yet. They are collected when a domain seed is scanned." : "No records match."}</div>} />
+        <Pager page={page} size={DNS_PAGE} total={srv.data?.total ?? 0} onPage={setPage} loading={srv.loading} />
       </div>
       <div className="card"><div className="card-head"><h3>Mail authentication</h3></div><div className="card-body col" style={{ gap: 10 }}>
         {!mailIssues.length && <div className="small muted">No domain seeds yet.</div>}
@@ -75,7 +71,7 @@ export function DnsTab() {
             <span className="row small" style={{ gap: 6 }}>SPF <span className={`ea-pill ${m.spf === "ok" ? "live" : m.spf === "missing" ? "bad" : "demo"}`}>{m.spf}</span> DMARC <span className={`ea-pill ${m.dmarc === "enforced" ? "live" : m.dmarc === "missing" ? "bad" : "demo"}`}>{m.dmarc}</span></span>
           </div>
         ))}
-        <div className="small muted">Missing or soft SPF/DMARC lets anyone send mail that looks like it came from your brand domains.{remote ? " Read from the TXT records the server resolved." : ""}</div>
+        <div className="small muted">Missing or soft SPF/DMARC lets anyone send mail that looks like it came from your brand domains.{" Read from the TXT records the server resolved."}</div>
       </div></div>
     </div>
   );
@@ -89,7 +85,7 @@ const CAND_LABEL: Record<CandStatus | "all", string> = { pending: "Pending", own
 const reasonsOf = (r: SrvCand["reasons"]): SrvReason[] => { if (Array.isArray(r)) return r; if (typeof r === "string") { try { const j = JSON.parse(r); return Array.isArray(j) ? j : []; } catch { return [{ label: r }]; } } return []; };
 
 export function AttributionTab() {
-  return isRemote() ? <AttributionServer /> : <AttributionDemo />;
+  return <AttributionServer />;
 }
 
 function AttributionServer() {
@@ -193,46 +189,6 @@ function AttributionServer() {
   );
 }
 
-function AttributionDemo() {
-  const toast = useToast();
-  const cands = useColl("candidates").rows;
-  const [st, setSt] = useState<"pending" | "accepted" | "rejected" | "all">("pending");
-  const rows = cands.filter((c) => st === "all" || c.status === st).sort((a, b) => b.confidence - a.confidence);
-  const decide = async (c: AttributionCandidate, s: "accepted" | "rejected") => {
-    const r = await decideCandidate(c.id, s);
-    if (r.ok && s === "accepted" && (c.kind === "domain" || c.kind === "netblock" || c.kind === "ip")) {
-      const surface = "external";
-      if (!scopeOverlap(c.value, surface, c.lob ?? defaultEaLob(), targetsSlice.get()).covering.length) {
-        const a = await addTarget({ label: `${c.value} (attribution)`, value: c.value, owner: currentUser(), lob: c.lob ?? defaultEaLob(), tags: ["attribution"], scheduleMinutes: 10080, maxIps: 1024, profile: "standard", surface, note: `Accepted from attribution review: ${c.reason}`, autoscan: false, confirmOverlap: true });
-        if (a.ok) { toast(`${c.value} accepted and added as a seed`, "check"); return; }
-      }
-    }
-    toast(r.message, r.ok ? "check" : "alert");
-  };
-  return (
-    <>
-      <div className="ea-filters">
-        <Seg size="sm" value={st} onChange={setSt} options={[{ value: "pending", label: `Pending · ${cands.filter((c) => c.status === "pending").length}` }, { value: "accepted", label: "Accepted" }, { value: "rejected", label: "Rejected" }, { value: "all", label: "All" }]} />
-        <span className="small muted">Proposed from certificates, registrant data, DNS, favicons and BGP. Nothing is added or scanned until you accept it.</span>
-      </div>
-      {rows.length === 0 && <div className="card"><div className="ea-empty-sm"><Icon name="checkCircle" size={18} /> Nothing waiting for review.</div></div>}
-      <div className="ea-cats">
-        {rows.map((c) => (
-          <section key={c.id} className="card ea-cat" style={{ cursor: "default" }}>
-            <div className="row" style={{ gap: 8 }}><span className="tag">{c.kind}</span><span className="mono strong ellipsis grow" title={c.value}>{c.value}</span><span className={`ea-pill ${c.status === "accepted" ? "live" : c.status === "rejected" ? "" : "demo"}`}>{c.status}</span></div>
-            <div className="small" style={{ color: "var(--ink-2)" }}>{c.reason}</div>
-            <div className="ea-chips">{c.signals.map((s) => <span key={s} className="tag">{s}</span>)}</div>
-            <div className="row small" style={{ gap: 8 }}><span className="muted">Confidence</span><span className="grow" style={{ height: 6, borderRadius: 6, background: "var(--surface-3)", overflow: "hidden" }}><span style={{ display: "block", height: "100%", width: `${c.confidence}%`, background: c.confidence >= 80 ? "var(--low)" : c.confidence >= 50 ? "var(--med)" : "var(--crit)" }} /></span><span className="mono">{c.confidence}%</span></div>
-            <div className="small muted">From seed {c.seed} · {agoShort(c.proposedAt)}{c.lob ? <> · <LobTag id={c.lob} /></> : null}</div>
-            {c.status === "pending" ? (
-              <div className="row"><button className="btn sm primary" onClick={() => void decide(c, "accepted")}><Icon name="check" size={13} />Accept</button><button className="btn sm" onClick={() => void decide(c, "rejected")}><Icon name="x" size={13} />Reject</button></div>
-            ) : <div><button className="btn sm ghost" onClick={() => candidatesSlice.set((l) => l.map((x) => (x.id === c.id ? { ...x, status: "pending" } : x)))}><Icon name="reset" size={13} />Back to pending</button></div>}
-          </section>
-        ))}
-      </div>
-    </>
-  );
-}
 
 /* ---------------------------------------------------------------- recon intelligence */
 export const RECON_TYPES: Record<string, { l: string; icon: string }> = {
@@ -260,7 +216,7 @@ function reconValue(e: SrvRecon): { main: string; sub?: string; url?: string } {
 }
 const RECON_PAGE = 100;
 export function ReconTab() {
-  return isRemote() ? <ReconServer /> : <ReconDemo />;
+  return <ReconServer />;
 }
 function ReconServer() {
   const targets = useColl("targets").rows;
@@ -298,29 +254,6 @@ function ReconServer() {
           <span className="spacer" /><CopyMenu what="recon events" rows={() => rows.map((e) => ({ kind: e.type, value: e._v.main, detail: e._v.sub ?? "", host: e.host ?? "", module: e.module ?? "", evidence: e.evidence ?? "", seed: e.seed ?? "", first_seen: e.first_seen ?? "", last_seen: e.last_seen ?? "" }))} /></div>}
         empty={<div className="ea-empty-sm">{g.error ? errText(g.error) : g.loading ? "Loading recon events…" : dq || type.length || seed ? "No events match." : "No recon events yet. Recursive recon runs when it is enabled for a scan."}</div>} />
       <Pager page={page} size={RECON_PAGE} total={g.data?.total ?? 0} onPage={setPage} loading={g.loading} />
-    </>
-  );
-}
-function ReconDemo() {
-  const recon = useColl("recon").rows;
-  const [type, setType] = useState<string[]>([]);
-  const [q, setQ] = useState("");
-  const counts = useMemo(() => { const m = new Map<string, number>(); for (const r of recon) m.set(r.type, (m.get(r.type) ?? 0) + 1); return [...m]; }, [recon]);
-  const rows = recon.filter((r) => (!type.length || type.includes(r.type)) && (!q || `${r.value} ${r.note} ${r.source}`.toLowerCase().includes(q.toLowerCase())));
-  const cols: Column<ReconEvent>[] = [
-    { key: "t", header: "Kind", sort: (r) => r.type, render: (r) => <span className="row small" style={{ gap: 6 }}><Icon name={RECON_TYPES[r.type]?.icon ?? "dot"} size={14} />{reconLabel(r.type)}</span>, width: 170 },
-    { key: "v", header: "What was found", sort: (r) => r.value, render: (r) => <Cell mono sub={r.note} title={r.value}>{vendorOf(r.value) ? <Brand name={vendorOf(r.value)}>{r.value}</Brand> : r.value}</Cell>, width: 420 },
-    { key: "s", header: "Found by", sort: (r) => r.source, render: (r) => <span className="small">{r.source}</span> },
-    { key: "a", header: "Seen", sort: (r) => r.at, render: (r) => <Ago at={r.at} /> },
-  ];
-  return (
-    <>
-      <div className="callout info"><Icon name="bot" size={18} style={{ marginTop: 2 }} /><div className="small" style={{ color: "var(--ink-2)" }}>What recursive recon found beyond hosts and ports. These are leads, not inventory: review each and add real assets as seeds.</div></div>
-      <DataTable rows={rows} columns={cols} rowKey={(r) => r.id} initialSort={{ key: "a", dir: "desc" }} pageSize={50} dense
-        toolbar={<div className="ea-toolbar"><SearchInput value={q} onChange={setQ} placeholder="Value, note or source" />
-          <FilterChip label="Kind" options={counts.map(([t, n]) => ({ value: t, label: reconLabel(t), count: n }))} selected={type} onChange={setType} />
-          <span className="spacer" /><CopyMenu what="recon events" rows={() => rows.map((r) => ({ kind: r.type, value: r.value, note: r.note, source: r.source, at: r.at }))} /></div>}
-        empty={<div className="ea-empty-sm">{recon.length ? "No events match." : "No recon events yet."}</div>} />
     </>
   );
 }
@@ -371,22 +304,15 @@ export function LeakImport({ onClose, onDone }: { onClose: () => void; onDone: (
     if (!accounts.length) return setErr("No e-mail addresses found. Paste one account per line (anything after a comma or colon is ignored, so passwords are never kept).");
     if (!source.trim()) return setErr("Name the breach or source");
     const src = source.trim().replace(/[",\r\n]/g, " ");
-    if (isRemote()) {
-      setBusy(true);
-      // the server takes CSV lines of account,source,breach_date
-      const csv = accounts.map((a) => `${a},${src},${date}`).join("\n");
-      const r = await easmFetch<{ ok: boolean; imported: number }>("/leaked/import", { method: "POST", body: { csv } });
-      setBusy(false);
-      if (!r.ok) return setErr(errText(r.error) || "Import failed");
-      loadRemote("leaked");
-      logEa("Imported breach data", `${r.data?.imported ?? accounts.length} account(s) from ${src}`);
-      onDone(r.data?.imported ?? accounts.length); onClose(); return;
-    }
-    const existing = new Set(leakedSlice.get().map((l) => l.account));
-    const add = accounts.filter((a) => !existing.has(a)).map((a, i) => ({ id: `lc-${Date.now()}-${i}`, account: a, domain: a.split("@")[1], source: src, breachDate: date || new Date().toISOString().slice(0, 10), firstSeen: new Date().toISOString() }));
-    leakedSlice.set((l) => [...add, ...l]);
-    logEa("Imported breach data", `${add.length} account(s) from ${src}`);
-    onDone(add.length); onClose();
+    setBusy(true);
+    // the server takes CSV lines of account,source,breach_date
+    const csv = accounts.map((a) => `${a},${src},${date}`).join("\n");
+    const r = await easmFetch<{ ok: boolean; imported: number }>("/leaked/import", { method: "POST", body: { csv } });
+    setBusy(false);
+    if (!r.ok) return setErr(errText(r.error) || "Import failed");
+    loadRemote("leaked");
+    logEa("Imported breach data", `${r.data?.imported ?? accounts.length} account(s) from ${src}`);
+    onDone(r.data?.imported ?? accounts.length); onClose(); return;
   };
   return (
     <Modal open onClose={onClose} title="Import breach data" footer={<><div className="spacer" /><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={() => void go()}>{busy ? "Importing…" : `Import ${accounts.length || ""}`}</button></>}>
@@ -416,15 +342,10 @@ export function AsnTab() {
     const m = asn.trim().match(/^as(?:n:?)?\s*(\d{1,10})$/i) ?? asn.trim().match(/^(\d{1,10})$/);
     if (!m) return setErr("Enter an AS number, e.g. AS64500");
     setErr(""); setBusy(true);
-    if (isRemote()) {
-      const r = await easmFetch<{ asn: string; holder: string; prefixes: string[] }>("/asn/resolve", { method: "POST", body: { asn: `AS${m[1]}` } });
-      setBusy(false);
-      if (!r.ok || !r.data) return setErr(r.error ?? "Lookup failed");
-      setRes({ asn: r.data.asn, holder: r.data.holder, prefixes: r.data.prefixes.map((c) => ({ cidr: c, addresses: 2 ** (32 - Number(c.split("/")[1] ?? 32)) })) });
-    } else {
-      setBusy(false);
-      setRes({ asn: `AS${m[1]}`, holder: m[1] === "64500" ? "TELECOMSEC-EXAMPLE (demo)" : `EXAMPLE-NET-${m[1]} (demo)`, prefixes: asnPrefixes(`AS${m[1]}`) });
-    }
+    const r = await easmFetch<{ asn: string; holder: string; prefixes: string[] }>("/asn/resolve", { method: "POST", body: { asn: `AS${m[1]}` } });
+    setBusy(false);
+    if (!r.ok || !r.data) return setErr(r.error ?? "Lookup failed");
+    setRes({ asn: r.data.asn, holder: r.data.holder, prefixes: r.data.prefixes.map((c) => ({ cidr: c, addresses: 2 ** (32 - Number(c.split("/")[1] ?? 32)) })) });
     setPick([]);
   };
   const covered = (c: string) => scopeOverlap(c, "external", lob, targets).covering[0];

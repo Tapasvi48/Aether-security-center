@@ -3,7 +3,7 @@
 `score_dedup_key` (app/prioritization/pipeline.py) makes an ordered set of external calls for
 one dedup_key - the intel feeds (KEV, EPSS, exploit intel, NVD/CWE) and then the on-prem model.
 Production never cares *how* it got the answer, only the answer, so the hot path passes no
-trace. The Prioritization Scoring Trace tool (a testing/demo page) passes a real ScoreTrace to
+trace. The Prioritization Scoring Trace tool (a testing page) passes a real ScoreTrace to
 see the plumbing: which call ran, with what parameters, returning what, and how long it took.
 
 The null-object NULL_TRACE lets every instrumented call site be single-path - `with

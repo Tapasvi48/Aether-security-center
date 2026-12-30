@@ -1,6 +1,6 @@
 """Explorer API tests (easm/ui_explorer.py): token search, every filter and facet parameter, sorting, paging, CSV
 export, parity with the older /vulns and /technologies endpoints, auth, and the time budget on a 1,500-host surface.
-Runs against a throw-away SQLite file filled by easm/scripts/seed_demo.py (198.18.0.0/15 benchmark addresses).
+Runs against a throw-away SQLite file filled by easm/tests/sample_data.py (198.18.0.0/15 benchmark addresses).
     python -m pytest -q easm/tests/test_ui_explorer.py
 """
 import csv
@@ -32,9 +32,9 @@ def setUpModule():
     _ORIG = db.DB_PATH
     _close()
     db.DB_PATH = os.path.join(_TMP, "easm.db")
-    from easm.scripts import seed_demo
+    from easm.tests import sample_data
     with mock.patch("sys.stdout", new_callable=io.StringIO):
-        seed_demo.main(["--hosts", "1500"])
+        sample_data.main(["--hosts", "1500"])
     c = db.get_conn()
     # edge rows: a spreadsheet-formula hostname, a passive-only finding, a cert that expired, a tagged / watched host
     c.execute("UPDATE hosts SET hostname='=HYPERLINK(\"x\")', tags='crown-jewel,dmz', watched=1 WHERE ip=(SELECT ip FROM hosts ORDER BY ip_num LIMIT 1)")

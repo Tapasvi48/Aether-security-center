@@ -4,8 +4,7 @@ editable SPL for each sync step.
 
 What is and isn't real:
   * MTTR is measured: closed_at - created_at over notables that reached Closed / Resolved in the window.
-  * MTTD (detection latency) is not exposed by the ES `notable` macro, so it is NULL in real mode and the UI shows "–".
-    Sample-data mode simulates it so the tiles render.
+  * MTTD (detection latency) is not exposed by the ES `notable` macro, so it is NULL and the UI shows "–".
   * Use cases come from the saved-searches REST endpoint; the field names are ES-specific and editable in Sync → Queries.
 Everything is server-side paged and indexed, and the SOAR endpoints authenticate with a generated key (settings
 `soar_api_key`) so they work whether or not the console itself sits behind Basic auth."""
@@ -16,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Body, Header, HTTPException, Request
 
 from .params import flag_param
-from . import config, db
+from . import db
 from . import splunk_sync as ss
 from . import attendance as att
 
@@ -74,7 +73,7 @@ def socops(request: Request):
             SUM(urgency IN ('critical','high') AND {OPEN_SQL}) open_crit_high,
             SUM(COALESCE(owner,'') IN ('','unassigned') AND {OPEN_SQL}) unassigned_open
             FROM splunk_notables WHERE created_at >= ?""", (iso(now() - timedelta(hours=24)), since))
-        # MTTR: closed notables in the window; MTTD: simulated detect latency where present
+        # MTTR: closed notables in the window; MTTD: detect latency where present
         mt = db.one(d, """SELECT AVG(mttr) mttr, COUNT(mttr) mttr_n, AVG(detect_latency_s) mttd, COUNT(detect_latency_s) mttd_n FROM (
             SELECT (julianday(closed_at)-julianday(created_at))*86400.0 mttr, detect_latency_s FROM splunk_notables
             WHERE created_at >= ? AND closed_at IS NOT NULL)""", (since,))
@@ -84,7 +83,7 @@ def socops(request: Request):
         trend = db.rows(d, """SELECT substr(created_at,1,10) day, COUNT(*) n, SUM(NOT (%s)) closed FROM splunk_notables
             WHERE created_at >= ? GROUP BY 1 ORDER BY 1""" % OPEN_SQL, (since,))
         workload = _workload(d, since)
-    return {"configured": ss.configured(), "demo": config.DEMO, "days": days,
+    return {"configured": ss.configured(), "days": days,
             "use_cases": {k: v or 0 for k, v in uc.items()}, "use_cases_by_domain": uc_dom, "use_case_changes_7d": changes_7d,
             "detections": {k: v or 0 for k, v in det.items()},
             "mttr_s": mt["mttr"], "mttr_n": mt["mttr_n"] or 0, "mttd_s": mt["mttd"], "mttd_n": mt["mttd_n"] or 0,

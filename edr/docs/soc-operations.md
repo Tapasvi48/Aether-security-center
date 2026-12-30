@@ -23,7 +23,7 @@ Headline lifecycle and workload metrics over a selectable window:
 | Metric | Source | Notes |
 |---|---|---|
 | **MTTR** | `closed_at − created_at` over closed notables | Measured. |
-| **MTTD** | detection latency per notable | **Not exposed by the ES `notable` macro** → "–" in real mode, simulated in sample data. |
+| **MTTD** | detection latency per notable | **Not exposed by the ES `notable` macro** → shown as "–". |
 | **Use cases** | `splunk_use_cases` | enabled / disabled / scheduled. |
 | **Detections** | `splunk_notables` | open, closed, crit/high, unassigned. |
 | **Analyst workload** | notables grouped by owner | the queue SOAR balances against. |

@@ -9,13 +9,12 @@
   * Analyst workload  - alerts per analyst in a date range: CrowdStrike (assigned_to on the Alerts API) and Splunk
                         Enterprise Security notables (owner), side by side and combined."""
 import bisect
-import hashlib
 import ipaddress
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from . import commatrix, config, db, splunk
+from . import commatrix, db, splunk
 from .exporter import xlsx_response
 
 router = APIRouter()
@@ -463,7 +462,6 @@ def asset_posture(ips: str = "", names: str = "", aids: str = ""):
 
 
 # ------------------------------------------------------------------ analyst workload (CrowdStrike + Splunk)
-DEMO_ANALYSTS = ["Priya Sharma", "Rahul Verma", "Ankit Mehta", "Neha Kapoor", "Vikram Rao"]
 CS_STATUS = {"new": "new", "in_progress": "in_progress", "closed": "closed", "reopened": "reopened"}
 
 
@@ -501,21 +499,6 @@ def _cs_workload(c, d_from, d_to, severity=""):
 def _splunk_workload(d_from, d_to, severity=""):
     """{analyst: counts} from ES notables in the range, or (None, reason) when Splunk is not connected."""
     cfg = splunk.settings()
-    if config.DEMO:
-        start = datetime.strptime(d_from, "%Y-%m-%d")
-        days = max(1, (datetime.strptime(d_to, "%Y-%m-%d") - start).days + 1)
-        out = {}
-        for k, name in enumerate(DEMO_ANALYSTS[1:] + ["Unassigned"]):
-            seed = int(hashlib.md5(f"{name}{d_from}{d_to}{severity}".encode()).hexdigest(), 16)
-            total = max(0, round(days * ((seed % 4) + (1.5 if name != "Unassigned" else 0.5)) * 0.35 * (0.35 if severity else 1)))
-            closed = 0 if name == "Unassigned" else total * (55 + seed % 40) // 100
-            prog = 0 if name == "Unassigned" else (total - closed) * (seed % 60) // 100
-            d = _blank(name)
-            d.update(total=total, closed=closed, in_progress=prog, new=total - closed - prog, crit=total * (seed % 9) // 100,
-                     high=total * (15 + seed % 20) // 100, mttr=round(2 + (seed % 400) / 10, 1) if closed else None,
-                     last=(start + timedelta(days=days - 1, hours=seed % 20)).strftime("%Y-%m-%dT%H:%M:%SZ") if total else None)
-            out[name.lower()] = d
-        return out, None
     if not cfg["url"]:
         return None, "Splunk is not connected"
     sevs = [x for x in (severity or "").split("|") if x]
@@ -567,7 +550,7 @@ def workload(d_from, d_to, severity=""):
     rows.sort(key=lambda r: (r["unassigned"], -r["total"]))
     assigned = [r for r in rows if not r["unassigned"]]
     kp = lambda src, k: sum(((r[src] or {}).get(k) or 0) for r in rows)  # noqa: E731
-    return {"rows": rows, "from": d_from, "to": d_to, "splunk_error": sp_err, "splunk_simulated": config.DEMO, "cs_fetched_at": cs_fetched,
+    return {"rows": rows, "from": d_from, "to": d_to, "splunk_error": sp_err, "cs_fetched_at": cs_fetched,
             "kpi": {"analysts": len(assigned), "total": sum(r["total"] for r in rows), "cs_total": kp("cs", "total"), "splunk_total": kp("splunk", "total"),
                     "closed": sum(r["closed"] for r in rows), "open": sum(r["open"] for r in rows),
                     "unassigned": sum(r["total"] for r in rows if r["unassigned"]),
@@ -586,8 +569,6 @@ def analyst_alerts(analyst: str, source: str = "crowdstrike", date_from: str = Q
     d_from, d_to = _range(date_from, date_to)
     if source == "splunk":
         cfg = splunk.settings()
-        if config.DEMO:
-            return {"rows": [], "note": "Sample data: Splunk alert lists are not simulated. With Splunk connected this lists the notables."}
         if not cfg["url"]:
             return {"rows": [], "note": "Splunk is not connected"}
         own = 'owner="unassigned" OR NOT owner=*' if analyst == "Unassigned" else f"owner={splunk._quote(analyst)}"

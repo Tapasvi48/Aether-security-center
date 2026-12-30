@@ -3,8 +3,11 @@
 #   http://<vm>:8080/        sign-in page (portal) with a tile per module
 #   http://<vm>:8080/easm/   EASM (read-only copy of the laptop's console)
 #   http://<vm>:8080/vuln/   vulnerability management (read-only copy)
-#   http://<vm>:8080/edr/    EDR asset console (read-only copy; EDR_ROLE= empty in .env: works on its own)
+#   http://<vm>:8080/edr/    Aether Security Center, the EDR asset console (read-only copy)
 # The laptop pushes its data through the same port (http://<vm>:8080/easm, /vuln, /edr).
+# Each module runs in one of two modes, set per module with `python3 sc.py mode <easm|vuln|edr|all> <sync|normal>`:
+#   sync    (default) a read-only copy of the laptop's console, filled by its pushes; the VM keeps its own users
+#   normal  a full console with its own data on the VM (normal-<module>.yml is added); laptop pushes are refused
 #
 # Only the gateway publishes a port. The consoles, the portal and the database sit on internal Docker networks.
 # In the bundle folder made on the laptop with `python3 scripts/sc.py bundle single`:
@@ -78,7 +81,7 @@ services:
       EASM_PORT: "8770"
       EASM_BASE_PATH: /easm
       TZ: ${TZ:-UTC}
-      EASM_ROLE: mirror
+      EASM_ROLE: mirror                 # sync-only copy; `sc.py mode easm normal` switches (normal-easm.yml)
       EASM_OFFLINE: "1"
       EASM_EGRESS_FILTER: "0"
       EASM_TRUST_PROXY: 172.16.0.0/12,192.168.0.0/16,10.0.0.0/8
@@ -137,7 +140,7 @@ services:
       TZ: ${TZ:-UTC}
       OFFLINE_MODE: "1"
       PUBLIC_INTEL_OFFLINE: "1"
-      VULN_ROLE: ${VULN_ROLE-mirror}
+      VULN_ROLE: mirror                 # sync-only copy; `sc.py mode vuln normal` switches (normal-vuln.yml)
       VULN_MIRROR_TOKEN: ${VULN_MIRROR_TOKEN:-}
       VULN_MIRROR_MAX_MB: ${VULN_MIRROR_MAX_MB:-4096}
       FORWARDED_ALLOW_IPS: "*"          # only the gateway reaches this container (internal network)
@@ -163,7 +166,7 @@ services:
     environment:
       TZ: ${TZ:-UTC}
       EDR_BASE_PATH: /edr
-      EDR_ROLE: ${EDR_ROLE-mirror}
+      EDR_ROLE: mirror                  # sync-only copy; `sc.py mode edr normal` switches (normal-edr.yml)
       EDR_MIRROR_TOKEN: ${EDR_MIRROR_TOKEN:-}
       EDR_MIRROR_MAX_MB: ${EDR_MIRROR_MAX_MB:-4096}
       APP_USERNAME: ${EDR_ADMIN_USER:-}
@@ -178,6 +181,7 @@ services:
     networks: [apps]
 
 networks:
+  egress: {}                            # used only by a module in normal mode (normal-<module>.yml)
   edge: {}                              # the published port
   apps:
     internal: true                      # consoles, portal, database: no route out of the VM at all

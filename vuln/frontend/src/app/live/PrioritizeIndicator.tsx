@@ -17,7 +17,7 @@ import { ConfirmDialog, PageLoading, Popover, Spinner, Toggle, cx, useToast } fr
 import { Icon } from "../ui/icons";
 import * as api from "./api";
 import { inBackground } from "../data/platform";
-import { isLive, loadCounts, loadDashboard, loadDetails, loadVulns } from "./sync";
+import { loadCounts, loadDashboard, loadDetails, loadVulns } from "./sync";
 import { ProgressRing } from "./ImportIndicator";
 import { JobProgress } from "./JobsUI";
 import { isActiveJob, jobPercent, setAutoPrioritize, startPrioritization, useActiveJob, useJob, usePrioritizationStatus } from "./jobs";
@@ -38,7 +38,6 @@ function useLegacyScoring(): api.ScoringProgress | null {
   const [p, setP] = useState<api.ScoringProgress | null>(null);
   const running = p?.status === "running" || !!p?.queue?.running;
   useEffect(() => {
-    if (!isLive()) return;
     let alive = true;
     const read = () => inBackground(() => api.vulns.scoringProgress()).then((x) => { if (alive) setP(x); }).catch(() => undefined);
     void read();
@@ -133,7 +132,7 @@ export function PendingPrioritizationBar({ lobId, lobName }: { lobId?: string | 
   const { status } = usePrioritizationStatus();
   const job = usePrioJob();
   const [busy, setBusy] = useState(false);
-  if (!isLive() || !status) return null;
+  if (!status) return null;
   const running = isActiveJob(job);
   const pct = job && running ? jobPercent(job) : null;
   if (!running && !status.pending_keys) return null;
@@ -174,7 +173,6 @@ export function PrioritizeIndicator() {
     wasRunning.current = running;
   }, [running]);
 
-  if (!isLive()) return null;
   const pct = job && running ? jobPercent(job) : null;
   const p = job?.progress;
   const pending = status?.pending_keys ?? 0;

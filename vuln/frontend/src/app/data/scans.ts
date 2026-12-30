@@ -4,24 +4,15 @@
  * (alt_targets) or Tenable.sc scan / policy (ipList). Off until an admin turns it on in the Tenable
  * integration settings. Demo mode records the request locally; live mode calls /api/scans/targeted.
  */
-import { createSlice, uid } from "./store";
+import { createSlice } from "./store";
 import { assetsSlice, casesSlice, lobsSlice, vulnsSlice, logActivity, type Asset, currentUser } from "./core";
-import { addCaseEvent } from "./remediation";
-import { isLive } from "../live/writes";
 import * as api from "../live/api";
 
 export type ScanSource = "tenable_io" | "tenable_sc";
 export const SCAN_SOURCE_LABEL: Record<ScanSource, string> = { tenable_io: "Tenable.io", tenable_sc: "Tenable.sc" };
 export type TargetedScanSettings = api.TargetedScanSettings;
 
-export const targetedScanSettingsSlice = createSlice<TargetedScanSettings>("targetedScanSettings", () => ({
-  enabled: false, default_source: "tenable_io", max_targets: 512,
-  lobs: [
-    { lob: "Core Network", tenable_io_scan_id: "", tenable_sc_scan_id: "1042", tenable_sc_policy_id: "", tenable_sc_repository_id: "" },
-    { lob: "Radio Access", tenable_io_scan_id: "", tenable_sc_scan_id: "1043", tenable_sc_policy_id: "", tenable_sc_repository_id: "" },
-    { lob: "Cloud Platform", tenable_io_scan_id: "311", tenable_sc_scan_id: "", tenable_sc_policy_id: "", tenable_sc_repository_id: "" },
-  ],
-}), { live: () => ({ enabled: false, default_source: "tenable_io", max_targets: 512, lobs: [] }) }); // live: read from the backend
+export const targetedScanSettingsSlice = createSlice<TargetedScanSettings>("targetedScanSettings", () => ({ enabled: false, default_source: "tenable_io", max_targets: 512, lobs: [] }), { live: () => ({ enabled: false, default_source: "tenable_io", max_targets: 512, lobs: [] }) }); // live: read from the backend
 
 export interface TargetedScan {
   id: string;
@@ -96,32 +87,14 @@ function scanFromApi(s: api.ApiTargetedScan, r: ScanRequest): TargetedScan {
 /** Ask Tenable to rescan the hosts for one LOB. Throws with the reason when nothing is sent (off, no scan id, nothing to scan). */
 export async function requestTargetedScan(r: ScanRequest, actor = currentUser()): Promise<TargetedScan> {
   let scan: TargetedScan;
-  if (isLive()) {
-    const s = await api.targetedScans.launch({
-      lob: r.lob, source: r.source ?? null, cve_ids: r.cves, case_id: r.caseLiveId ?? null, vulnerability_group_id: r.vulnLiveId ?? null,
-      advisory_id: r.advisoryId ?? null, product: r.product ?? null, vendor: r.vendor ?? null,
-    });
-    scan = scanFromApi(s, r);
-  } else {
-    const cfg = targetedScanSettingsSlice.get();
-    if (!cfg.enabled) throw new Error("Targeted scans are off. Turn on “Allow targeted scans” in the Tenable integration settings.");
-    const source = r.source ?? cfg.default_source;
-    const lc = cfg.lobs.find((l) => l.lob.toLowerCase() === r.lob.toLowerCase());
-    if (source === "tenable_io" && !lc?.tenable_io_scan_id) throw new Error(`No Tenable.io targeted scan id is set for ${r.lob} (Tenable integration settings).`);
-    if (source === "tenable_sc" && !lc?.tenable_sc_scan_id && !lc?.tenable_sc_policy_id) throw new Error(`No Tenable.sc targeted scan or policy id is set for ${r.lob} (Tenable integration settings).`);
-    const { targets, basis } = resolveTargets(r);
-    if (!targets.length) throw new Error(`No host in ${r.lob} is known to carry ${r.cves.slice(0, 3).join(", ") || "it"} or to run the affected product - nothing to scan.`);
-    if (targets.length > cfg.max_targets) throw new Error(`${targets.length} hosts is more than the ${cfg.max_targets} a targeted scan may cover; use the LOB's regular scan.`);
-    scan = {
-      id: uid("ts"), requestedAt: new Date().toISOString(), requestedBy: actor, source, lob: r.lob, status: "launched", cves: r.cves, basis, targets,
-      caseId: r.caseId, vulnIds: r.vulnIds ?? [], itemKey: r.itemKey, remoteRef: source === "tenable_io" ? `scan-${uid("u").slice(-8)}` : String(5000 + targetedScansSlice.get().length),
-      message: "Demo mode: nothing is sent to Tenable.",
-    };
-  }
+  const s = await api.targetedScans.launch({
+    lob: r.lob, source: r.source ?? null, cve_ids: r.cves, case_id: r.caseLiveId ?? null, vulnerability_group_id: r.vulnLiveId ?? null,
+    advisory_id: r.advisoryId ?? null, product: r.product ?? null, vendor: r.vendor ?? null,
+  });
+  scan = scanFromApi(s, r);
   targetedScansSlice.set((l) => [scan, ...l].slice(0, 300));
   const what = `${SCAN_SOURCE_LABEL[scan.source]} scan of ${scan.targets.length} ${scan.basis === "affected" ? "affected" : "product"} host${scan.targets.length === 1 ? "" : "s"} in ${scan.lob}`;
-  if (r.caseId && !isLive()) addCaseEvent(r.caseId, `requested a targeted ${what}`, actor);
-  if (r.caseId && isLive()) {
+  if (r.caseId) {
     const c = casesSlice.get().find((x) => x.id === r.caseId);
     if (c) { const { refreshLiveCase } = await import("../live/cases"); await refreshLiveCase(c).catch(() => undefined); }
   }
@@ -141,10 +114,10 @@ export async function loadTargetedScanSettings(): Promise<TargetedScanSettings> 
   return s;
 }
 
-/** Save the targeted scan settings (live: PUT /api/scans/targeted/settings; demo: local). */
+/** Save the targeted scan settings (live: PUT /api/scans/targeted/settings). */
 export async function saveTargetedScanSettings(s: TargetedScanSettings): Promise<TargetedScanSettings> {
   const clean: TargetedScanSettings = { ...s, lobs: s.lobs.filter((l) => l.lob.trim()).map((l) => ({ ...l, lob: l.lob.trim() })) };
-  const saved = isLive() ? await api.targetedScans.saveSettings(clean) : clean;
+  const saved = await api.targetedScans.saveSettings(clean);
   targetedScanSettingsSlice.set(saved);
   return saved;
 }

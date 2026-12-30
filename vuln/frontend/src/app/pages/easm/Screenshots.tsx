@@ -2,7 +2,7 @@
  * Screenshots: every crawled page of every web service, grouped by host and then by service, with a viewer that
  * shows the screenshot, the HTML the page served (sandboxed, no scripts, no network) and a link to the live page.
  * Remote: GET /page-shots (pages + service summaries), images from /shots/{file}, HTML from /page-html or
- * /web/snapshot. Demo: built from the web inventory.
+ * /web/snapshot.
  */
 import { useMemo, useState } from "react";
 import { PageHeader, SearchInput, Seg, FilterChip } from "../../ui/kit";
@@ -27,8 +27,7 @@ const HOSTS_PER_PAGE = 20;
 
 export function ScreenshotsPage() {
   const ea = useEa();
-  const remote = ea.mode === "remote";
-  const g = useEaGet<{ rows: SrvShot[]; total: number; services: SrvSvc[] }>(remote ? "/page-shots" : null);
+  const g = useEaGet<{ rows: SrvShot[]; total: number; services: SrvSvc[] }>("/page-shots");
   const [q, setQ] = useState("");
   const dq = useDebounced(q, 200).trim().toLowerCase();
   const [show, setShow] = useState<Show>("all");
@@ -41,27 +40,14 @@ export function ScreenshotsPage() {
   const { pages, svcs } = useMemo(() => {
     const svcs = new Map<string, Svc>();
     const pages: Page[] = [];
-    if (remote) {
-      for (const s of g.data?.services ?? []) svcs.set(`${s.ip}:${s.port}`, { ip: s.ip, port: s.port, scheme: s.scheme, host: s.host, title: s.title, server: s.server, tls: s.tls_grade, cdn: s.cdn, waf: s.waf, tech: (s.tech || "").split(/[,;]\s*/).filter(Boolean) });
-      for (const r of g.data?.rows ?? []) {
-        const home = r.path === "/";
-        pages.push({ id: `${r.ip}:${r.port}${r.path}`, url: r.url, title: r.title, ip: r.ip, port: r.port, path: r.path, host: r.host, status: r.status, file: r.file, htmlUrl: r.html_url,
-          snapshot: home && !r.html_url && svcs.has(`${r.ip}:${r.port}`), size: r.size, server: svcs.get(`${r.ip}:${r.port}`)?.server, kind: home ? "Home page" : "Page", lastSeen: r.last_seen ?? undefined, firstSeen: r.first_seen ?? undefined, stale: r.stale, error: r.error });
-      }
-    } else {
-      for (const w of ea.web) {
-        svcs.set(`${w.ip}:${w.port}`, { ip: w.ip, port: w.port, scheme: w.scheme, host: w.url.replace(/^https?:\/\//, "").split(/[:/]/)[0], title: w.title, server: w.server, tls: w.tlsGrade ?? "", cdn: w.cdn ?? "", waf: w.waf ?? "", tech: w.tech });
-        pages.push({ id: `${w.ip}:${w.port}/`, url: w.url, title: w.title, ip: w.ip, port: w.port, path: "/", host: w.ip, status: w.status, file: w.shotFile, htmlUrl: null, snapshot: true, server: w.server, kind: "Home page", lastSeen: w.lastSeen, firstSeen: w.firstSeen, stale: false, error: w.status >= 400, seed: w.shot });
-        w.pages.forEach((p, i) => {
-          let path = "/";
-          try { path = new URL(p.url).pathname.replace(/\/$/, "") || "/"; } catch { /* keep "/" */ }
-          if (path === "/") return;
-          pages.push({ id: `${w.ip}:${w.port}${path}`, url: p.url, title: p.title, ip: w.ip, port: w.port, path, host: w.ip, status: p.status, file: null, htmlUrl: null, server: w.server, kind: "Page", lastSeen: w.lastSeen, firstSeen: w.firstSeen, stale: false, error: p.status >= 400, seed: w.shot + i + 1 });
-        });
-      }
+    for (const s of g.data?.services ?? []) svcs.set(`${s.ip}:${s.port}`, { ip: s.ip, port: s.port, scheme: s.scheme, host: s.host, title: s.title, server: s.server, tls: s.tls_grade, cdn: s.cdn, waf: s.waf, tech: (s.tech || "").split(/[,;]\s*/).filter(Boolean) });
+    for (const r of g.data?.rows ?? []) {
+      const home = r.path === "/";
+      pages.push({ id: `${r.ip}:${r.port}${r.path}`, url: r.url, title: r.title, ip: r.ip, port: r.port, path: r.path, host: r.host, status: r.status, file: r.file, htmlUrl: r.html_url,
+        snapshot: home && !r.html_url && svcs.has(`${r.ip}:${r.port}`), size: r.size, server: svcs.get(`${r.ip}:${r.port}`)?.server, kind: home ? "Home page" : "Page", lastSeen: r.last_seen ?? undefined, firstSeen: r.first_seen ?? undefined, stale: r.stale, error: r.error });
     }
     return { pages, svcs };
-  }, [remote, g.data, ea.web]);
+  }, [true, g.data, ea.web]);
   const lobOfIp = (ip: string) => { const h = hostByIp.get(ip); return h ? ea.lobOf(h) : undefined; };
 
   const shown = useMemo(() => pages.filter((p) => {
@@ -93,7 +79,7 @@ export function ScreenshotsPage() {
   return (
     <EaFrame wide>
       <PageHeader title="Screenshots" crumbs={[{ label: "External ASM", to: "/easm" }, { label: "Inventory", to: "/easm/assets" }, { label: "Screenshots" }]} actions={<>
-        {remote && <button className="btn" disabled={g.loading} onClick={g.reload}><Icon name="refresh" size={14} />{g.loading ? "Loading…" : "Reload"}</button>}
+        <button className="btn" disabled={g.loading} onClick={g.reload}><Icon name="refresh" size={14} />{g.loading ? "Loading…" : "Reload"}</button>
         <CopyMenu what="pages" rows={() => shown.map((p) => ({ ip: p.ip, port: p.port, host: p.host, path: p.path, url: p.url, title: p.title, status: p.status ?? "", screenshot: p.file ? "yes" : "no", saved_html: p.htmlUrl ? "yes" : "no", stale: p.stale, first_seen: p.firstSeen ?? "", last_seen: p.lastSeen ?? "" }))} />
       </>} />
       <StatStrip>
@@ -120,9 +106,9 @@ export function ScreenshotsPage() {
           <button className="btn sm ghost" onClick={clear}>Clear all</button>
         </div>
       )}
-      {remote && g.loading && !g.data ? <div className="card ea-loading"><span className="ea-pulse" /> Loading crawled pages from the EASM server…</div>
-        : remote && g.error && !g.data ? <div className="card ea-empty-sm">{emptyNote({ error: g.error }, "")}</div>
-        : !byHost.length ? <div className="card ea-empty-sm">{pages.length ? "No page matches these filters." : remote ? "No pages have been crawled yet. Web services are screenshotted when a scan reaches the web step." : "No web services in the inventory."}</div>
+      {g.loading && !g.data ? <div className="card ea-loading"><span className="ea-pulse" /> Loading crawled pages from the EASM server…</div>
+        : g.error && !g.data ? <div className="card ea-empty-sm">{emptyNote({ error: g.error }, "")}</div>
+        : !byHost.length ? <div className="card ea-empty-sm">{pages.length ? "No page matches these filters." : "No pages have been crawled yet. Web services are screenshotted when a scan reaches the web step."}</div>
         : (
           <div className="col" style={{ gap: 14 }}>
             {byHost.slice(0, limit).map(([ip, list]) => {
@@ -152,7 +138,7 @@ export function ScreenshotsPage() {
                           <span className="xs muted">{fmtN(pl.filter((p) => p.file).length)} screenshot{pl.filter((p) => p.file).length === 1 ? "" : "s"} · {fmtN(pl.filter((p) => p.htmlUrl).length)} saved HTML</span>
                         </div>
                         <div className="ea-sg">
-                          {pl.map((p) => <PageCard key={p.id} p={p} remote={remote} onOpen={(tab) => setView({ i: indexOf.get(p.id) ?? 0, tab })} />)}
+                          {pl.map((p) => <PageCard key={p.id} p={p} remote={true} onOpen={(tab) => setView({ i: indexOf.get(p.id) ?? 0, tab })} />)}
                         </div>
                       </div>
                     );

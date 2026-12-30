@@ -14,12 +14,9 @@ Sync steps (each reads only what it needs; a step is skipped while its data is f
   coverage     Splunk hosts matched to assets (IP or host name), and     after hosts / inventory
                the coverage numbers (logging / silent / never per LOB)
 Splunk needs: the management port (8089) reachable, a token whose role may search the log indexes (capability `search`);
-for notables the `notable` index / ES; for forwarders and license read access to `_internal` (optional — skipped when denied).
-Sample-data mode simulates every step from the sample assets."""
+for notables the `notable` index / ES; for forwarders and license read access to `_internal` (optional — skipped when denied)."""
 import hashlib
 import json
-import math
-import random
 import threading
 import time
 from collections import OrderedDict
@@ -28,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from .params import int_param, int_list
-from . import config, db
+from . import db
 from .splunk import settings as sp_settings
 
 router = APIRouter()
@@ -271,48 +268,8 @@ def _run(c, key, full, n=0):
     return spl(c, q["query"], q["earliest"], q["latest"])
 
 
-# ------------------------------------------------------------------ sample data (demo)
-DEMO_SOURCES = [("wineventlog", "WinEventLog:Security", 0.55), ("wineventlog", "WinEventLog:System", 0.2), ("linux_secure", "linux_secure", 0.45),
-                ("os", "syslog", 0.3), ("firewall", "pan:traffic", 0.05), ("crowdstrike", "CrowdStrike:Event:Streams:JSON", 0.35),
-                ("proxy", "bluecoat:proxysg", 0.03), ("network", "cisco:ios", 0.12)]
-DEMO_EPS = {"wineventlog": 1450, "linux_secure": 620, "os": 380, "firewall": 4200, "crowdstrike": 900, "proxy": 2600, "network": 310}
-
-
-def _rng(*k):
-    return random.Random(int(hashlib.md5("|".join(map(str, k)).encode()).hexdigest()[:12], 16))
-
-
-def _demo_assets():
-    with db.get_conn() as c:
-        return db.rows(c, """SELECT r.ip, r.name, r.edr_status FROM asset_registry r WHERE r.ip LIKE '%.%' AND (r.in_inventory=1 OR r.in_edr=1)
-                             ORDER BY r.ip_num LIMIT 50000""")
-
-
-def demo_hosts(window_h):
-    out, t = [], now()
-    for a in _demo_assets():
-        r = _rng(a["ip"])
-        p = 0.92 if a["edr_status"] in ("Online", "Offline") else 0.45  # most protected hosts also log; unprotected ones often don't
-        if r.random() > p:
-            continue
-        host = (a["name"] or "").split(",")[0].strip() or a["ip"]
-        silent = r.random() < 0.08  # stopped logging some days ago
-        last = t - timedelta(hours=r.uniform(30, 24 * 6) if silent else r.uniform(0, 2))
-        srcs = [s for s in DEMO_SOURCES if r.random() < s[2]] or [DEMO_SOURCES[3]]
-        ev = 0 if silent else int(r.uniform(2_000, 90_000) * window_h / 24)
-        out.append({"host": host if r.random() < 0.8 else a["ip"], "last": last, "first": t - timedelta(days=r.uniform(20, 400)), "count": ev,
-                    "sources": srcs})
-    for k in range(60):  # hosts logging to Splunk that no inventory / CrowdStrike knows (shadow log sources)
-        r = _rng("shadow", k)
-        out.append({"host": f"unk-{['web', 'db', 'app', 'fw'][k % 4]}-{k:03d}", "last": t - timedelta(minutes=r.uniform(1, 600)),
-                    "first": t - timedelta(days=r.uniform(1, 90)), "count": int(r.uniform(500, 40_000) * window_h / 24), "sources": [DEMO_SOURCES[k % 8]]})
-    return out
-
-
 # ------------------------------------------------------------------ steps
 def step_connect(c, full, prog):
-    if config.DEMO and not configured():
-        return "Sample data: simulated Splunk Enterprise 9.3 with Enterprise Security"
     res = list(_run(c, "connect", full))
     info = res[0] if res else {}
     return f"Connected to {info.get('serverName', 'Splunk')} {info.get('version', '')}".strip()
@@ -322,15 +279,11 @@ def step_hosts(c, full, prog):
     """Last event and 24 h events per host — one tstats over the last 24 h, merged into what we have (hosts that went quiet
     keep their last event time, so 'silent for N days' stays right)."""
     t = iso(now())
-    if config.DEMO and not configured():
-        rows = [(h["host"], db.norm_hostname(h["host"]), iso(h["first"]), iso(h["last"]), h["count"]) for h in demo_hosts(24)
-                if h["last"] > now() - timedelta(hours=24)]
-    else:
-        rows = []
-        for i, r in enumerate(_run(c, "hosts", full)):
-            rows.append((r.get("host"), db.norm_hostname(r.get("host")), _ts(r.get("first")), _ts(r.get("last")), int(float(r.get("count") or 0))))
-            if i % 20000 == 0:
-                prog(f"{i:,} hosts read")
+    rows = []
+    for i, r in enumerate(_run(c, "hosts", full)):
+        rows.append((r.get("host"), db.norm_hostname(r.get("host")), _ts(r.get("first")), _ts(r.get("last")), int(float(r.get("count") or 0))))
+        if i % 20000 == 0:
+            prog(f"{i:,} hosts read")
     with db.get_conn() as d:
         ensure(d)
         d.execute("UPDATE splunk_hosts SET events_24h=0")
@@ -345,29 +298,20 @@ def step_inventory(c, full, prog):
     """Per host and per index / sourcetype over 7 days (once a day): which log types each host sends, and the source list."""
     t = iso(now())
     per_host, per_src = {}, {}
-    if config.DEMO and not configured():
-        for h in demo_hosts(24 * 7):
-            per_host[h["host"]] = (iso(h["first"]), iso(h["last"]), h["count"], sorted({s[0] for s in h["sources"]}), [s[1] for s in h["sources"]])
-            for idx, st, _ in h["sources"]:
-                s = per_src.setdefault((idx, st), [0, set(), iso(h["first"]), iso(h["last"])])
-                s[0] += h["count"] // len(h["sources"])
-                s[1].add(h["host"])
-                s[2], s[3] = min(s[2], iso(h["first"])), max(s[3], iso(h["last"]))
-    else:
-        for i, r in enumerate(_run(c, "inventory", full)):
-            host, idx, st, n = r.get("host"), r.get("index"), r.get("sourcetype"), int(float(r.get("count") or 0))
-            first, last = _ts(r.get("first")), _ts(r.get("last"))
-            h = per_host.setdefault(host, [first, last, 0, set(), set()])
-            h[0], h[1], h[2] = min(h[0] or first, first or h[0]), max(h[1] or "", last or ""), h[2] + n
-            h[3].add(idx)
-            h[4].add(st)
-            s = per_src.setdefault((idx, st), [0, set(), first, last])
-            s[0] += n
-            s[1].add(host)
-            s[2], s[3] = min(s[2] or first, first or s[2]), max(s[3] or "", last or "")
-            if i % 50000 == 0:
-                prog(f"{i:,} host / source rows read")
-        per_host = {k: (v[0], v[1], v[2], sorted(v[3]), sorted(v[4])) for k, v in per_host.items()}
+    for i, r in enumerate(_run(c, "inventory", full)):
+        host, idx, st, n = r.get("host"), r.get("index"), r.get("sourcetype"), int(float(r.get("count") or 0))
+        first, last = _ts(r.get("first")), _ts(r.get("last"))
+        h = per_host.setdefault(host, [first, last, 0, set(), set()])
+        h[0], h[1], h[2] = min(h[0] or first, first or h[0]), max(h[1] or "", last or ""), h[2] + n
+        h[3].add(idx)
+        h[4].add(st)
+        s = per_src.setdefault((idx, st), [0, set(), first, last])
+        s[0] += n
+        s[1].add(host)
+        s[2], s[3] = min(s[2] or first, first or s[2]), max(s[3] or "", last or "")
+        if i % 50000 == 0:
+            prog(f"{i:,} host / source rows read")
+    per_host = {k: (v[0], v[1], v[2], sorted(v[3]), sorted(v[4])) for k, v in per_host.items()}
     with db.get_conn() as d:
         ensure(d)
         d.execute("UPDATE splunk_hosts SET events_7d=0")
@@ -386,17 +330,8 @@ def step_eps(c, full, prog):
     """Hourly events per index, from the newest stored hour on (14 days kept)."""
     start, end = _eps_window(c, full)
     rows = []
-    if config.DEMO and not configured():
-        h = start
-        while h < end:
-            for idx, base in DEMO_EPS.items():
-                diurnal = 0.55 + 0.45 * math.sin((h.hour - 6) / 24 * 2 * math.pi) + (0.15 if h.weekday() < 5 else -0.2)
-                spike = 2.4 if _rng(idx, iso(h)).random() < 0.01 else 1
-                rows.append((idx, iso(h), int(base * 3600 * max(0.15, diurnal) * spike * _rng(idx, h.day).uniform(0.9, 1.1))))
-            h += timedelta(hours=1)
-    else:
-        for r in _run(c, "eps", full):
-            rows.append((r.get("index"), _ts(r.get("_time")) or r.get("_time"), int(float(r.get("count") or 0))))
+    for r in _run(c, "eps", full):
+        rows.append((r.get("index"), _ts(r.get("_time")) or r.get("_time"), int(float(r.get("count") or 0))))
     with db.get_conn() as d:
         d.executemany("INSERT OR REPLACE INTO splunk_eps(idx, hour, events) VALUES (?,?,?)", rows)
         d.execute("DELETE FROM splunk_eps WHERE hour < ?", (iso(now() - timedelta(days=14)),))
@@ -404,54 +339,29 @@ def step_eps(c, full, prog):
     return f"{hours:,} new hour(s) of EPS" if hours else "EPS already up to date"
 
 
-DEMO_RULES = [("Brute Force Access Behavior Detected", "high", "access"), ("Excessive Failed Logins", "medium", "access"),
-              ("Unusual Volume of Outbound Traffic", "high", "network"), ("Windows Security Log Cleared", "critical", "endpoint"),
-              ("New Local Admin Account", "high", "endpoint"), ("Suspicious DNS Query to Rare Domain", "medium", "network"),
-              ("Host With Multiple Infections", "critical", "endpoint"), ("Geographically Improbable Access", "medium", "identity"),
-              ("Threat Activity Detected (Threat Intel match)", "high", "threat"), ("Abnormally High Number of Endpoint Changes", "low", "endpoint")]
-
-
 def step_notables(c, full, prog):
     """ES notables since the last fetch; once a day the last 7 days again, so status / owner changes made in ES are picked up."""
     earliest, redo = _notable_window(c, full)
     rows, t = [], iso(now())
-    if config.DEMO and not configured():
-        hosts = [h["host"] for h in demo_hosts(24)][:400]
-        start = datetime.strptime(earliest, ISO).replace(tzinfo=timezone.utc)
-        n = int((now() - start).total_seconds() / 3600 * 1.6)
-        for k in range(n):
-            r = _rng("notable", earliest[:13], k)
-            when = start + timedelta(seconds=r.uniform(0, (now() - start).total_seconds()))
-            rule, urg, dom = DEMO_RULES[r.randrange(len(DEMO_RULES))]
-            host = hosts[r.randrange(len(hosts))] if hosts else "host"
-            age_h = (now() - when).total_seconds() / 3600
-            status = "Closed" if age_h > 72 and r.random() < 0.7 else "In Progress" if r.random() < 0.3 else "New"
-            rows.append((hashlib.md5(f"{iso(when)}{k}{rule}".encode()).hexdigest(), iso(when), rule, urg, dom, f"10.{r.randrange(256)}.{r.randrange(256)}.{r.randrange(256)}",
-                         host, r.choice(["svc_backup", "j.smith", "administrator", "", ""]), host, status,
-                         r.choice(["Priya Sharma", "Arjun Mehta", "Wei Chen", "Sofia Alvarez", "unassigned"]) if status != "New" else "unassigned"))
-    else:
-        try:
-            it = _run(c, "notables", full)
-            first = next(it, None)
-            res = ([first] if first else []) + list(it)
-        except ValueError as e:  # no `notable` macro (no ES): plain index
-            if "notable" not in str(e).lower():
-                raise
-            res = list(_run(c, "notables", full, 1))
-        for r in res:
-            eid = r.get("event_id") or hashlib.md5(json.dumps(r, sort_keys=True).encode()).hexdigest()
-            rows.append((eid, r.get("t"), r.get("rule_name") or r.get("search_name"), str(r.get("urgency") or "").lower(), r.get("security_domain"),
-                         _mv(r.get("src")), _mv(r.get("dest")), _mv(r.get("user")), _mv(r.get("host")), r.get("status_label") or r.get("status"),
-                         r.get("owner")))
-    demo_mode = config.DEMO and not configured()
+    try:
+        it = _run(c, "notables", full)
+        first = next(it, None)
+        res = ([first] if first else []) + list(it)
+    except ValueError as e:  # no `notable` macro (no ES): plain index
+        if "notable" not in str(e).lower():
+            raise
+        res = list(_run(c, "notables", full, 1))
+    for r in res:
+        eid = r.get("event_id") or hashlib.md5(json.dumps(r, sort_keys=True).encode()).hexdigest()
+        rows.append((eid, r.get("t"), r.get("rule_name") or r.get("search_name"), str(r.get("urgency") or "").lower(), r.get("security_domain"),
+                     _mv(r.get("src")), _mv(r.get("dest")), _mv(r.get("user")), _mv(r.get("host")), r.get("status_label") or r.get("status"),
+                     r.get("owner")))
     params = []
     for r in rows:
         status = str(r[9] or "").lower()
         closed_at = t if status in ("closed", "resolved") else None
-        # MTTD (detection latency) is not available from the notable macro, so it stays NULL in real mode and the
-        # dashboard shows "–". In sample-data mode it is simulated so the metric has something to render.
-        mttd = _rng("mttd", r[0]).uniform(60, 3 * 3600) if demo_mode else None
-        params.append((*r, t, t, closed_at, mttd))
+        # MTTD (detection latency) is not available from the notable macro, so it stays NULL and the dashboard shows "–"
+        params.append((*r, t, t, closed_at, None))
     with db.get_conn() as d:
         ensure(d)
         # first_fetch_at: when the console first saw the notable. closed_at: stamped the first time status becomes
@@ -473,14 +383,7 @@ def step_notables(c, full, prog):
 
 def step_indexes(c, full, prog):
     t = iso(now())
-    if config.DEMO and not configured():
-        res = [{"title": i, "currentDBSizeMB": DEMO_EPS[i] * 86400 * 0.6 / 1e5 * 30, "totalEventCount": DEMO_EPS[i] * 86400 * 30,
-                "maxTime": iso(now() - timedelta(seconds=_rng(i).uniform(1, 120))), "minTime": iso(now() - timedelta(days=90)),
-                "frozenTimePeriodInSecs": 86400 * (365 if i in ("wineventlog", "firewall") else 90), "disabled": "0"} for i in DEMO_EPS]
-        res.append({"title": "legacy_app", "currentDBSizeMB": 1200, "totalEventCount": 9_100_000, "maxTime": iso(now() - timedelta(days=9)),
-                    "minTime": iso(now() - timedelta(days=300)), "frozenTimePeriodInSecs": 86400 * 180, "disabled": "0"})
-    else:
-        res = list(_run(c, "indexes", full))
+    res = list(_run(c, "indexes", full))
     rows = [(r.get("title"), float(r.get("currentDBSizeMB") or 0), int(float(r.get("totalEventCount") or 0)), r.get("maxTime"), r.get("minTime"),
              round(float(r.get("frozenTimePeriodInSecs") or 0) / 86400, 1), 1 if str(r.get("disabled")) in ("1", "true") else 0, t)
             for r in res if r.get("title") and not str(r.get("title")).startswith("_")]
@@ -492,15 +395,7 @@ def step_indexes(c, full, prog):
 
 
 def step_forwarders(c, full, prog):
-    if config.DEMO and not configured():
-        res = []
-        for h in demo_hosts(24)[:3000]:
-            r = _rng("fwd", h["host"])
-            if r.random() < 0.7:
-                res.append({"hostname": h["host"], "sourceIp": "", "version": r.choice(["9.3.1", "9.2.2", "9.1.4", "8.2.12"]),
-                            "os": r.choice(["Windows", "Linux"]), "fwdType": "uf", "last": h["last"].timestamp()})
-    else:
-        res = list(_run(c, "forwarders", full))
+    res = list(_run(c, "forwarders", full))
     rows = [(r.get("hostname"), r.get("sourceIp") or "", r.get("version"), r.get("os"), r.get("fwdType"), _ts(r.get("last"))) for r in res if r.get("hostname")]
     with db.get_conn() as d:
         ensure(d)
@@ -510,16 +405,9 @@ def step_forwarders(c, full, prog):
 
 
 def step_license(c, full, prog):
-    days = 30 if full or not c["last"].get("license_at") else 3
     rows = []
-    if config.DEMO and not configured():
-        for k in range(1, days + 1):
-            day = (now() - timedelta(days=k)).strftime("%Y-%m-%d")
-            for idx, eps in DEMO_EPS.items():
-                rows.append((day, idx, round(eps * 86400 * 450 / 1e9 * _rng(idx, day).uniform(0.85, 1.15), 2)))
-    else:
-        for r in _run(c, "license", full):
-            rows.append((r.get("day"), r.get("idx"), round(float(r.get("b") or 0) / 1024 ** 3, 3)))
+    for r in _run(c, "license", full):
+        rows.append((r.get("day"), r.get("idx"), round(float(r.get("b") or 0) / 1024 ** 3, 3)))
     with db.get_conn() as d:
         ensure(d)
         d.executemany("INSERT OR REPLACE INTO splunk_license(day, idx, gb) VALUES (?,?,?)", rows)
@@ -528,47 +416,25 @@ def step_license(c, full, prog):
     return f"{len({r[0] for r in rows})} day(s) of license usage"
 
 
-DEMO_USE_CASES = [  # (name, domain, severity, enabled) — a stand-in detection catalogue for sample-data mode
-    ("Brute Force Access Behavior Detected", "access", "high", 1), ("Excessive Failed Logins", "access", "medium", 1),
-    ("Unusual Volume of Outbound Traffic", "network", "high", 1), ("Windows Security Log Cleared", "endpoint", "critical", 1),
-    ("New Local Admin Account", "endpoint", "high", 1), ("Suspicious DNS Query to Rare Domain", "network", "medium", 1),
-    ("Host With Multiple Infections", "endpoint", "critical", 1), ("Geographically Improbable Access", "identity", "medium", 1),
-    ("Threat Activity Detected (Threat Intel match)", "threat", "high", 1), ("Abnormally High Number of Endpoint Changes", "endpoint", "low", 1),
-    ("Potential Ransomware Note Written", "endpoint", "critical", 1), ("Disabled Account Authentication", "identity", "medium", 1),
-    ("Cloud IAM Policy Changed", "cloud", "high", 1), ("Lateral Movement - PsExec", "endpoint", "high", 1),
-    ("Data Exfiltration to Personal Storage", "network", "high", 0), ("Impossible Travel - VPN", "identity", "medium", 1),
-    ("Kerberoasting Activity", "identity", "high", 1), ("DNS Tunneling Detected", "network", "medium", 0)]
-
-
 def step_use_cases(c, full, prog):
     """The detection catalogue (ES correlation searches / scheduled saved searches). Each sync records what changed —
     detections added, removed, enabled, disabled or edited — so the SOC can see its coverage drift over time."""
     t = iso(now())
-    if config.DEMO and not configured():
-        wk = int(now().strftime("%W"))  # let the catalogue drift a little week to week so the change feed is non-empty
-        rows = []
-        for i, (name, dom, sev, en) in enumerate(DEMO_USE_CASES):
-            if i == len(DEMO_USE_CASES) - 1 and wk % 2:  # one detection toggles every other week
-                en = 1 - en
-            rows.append({"name": name, "app": "DA-ESS-ContentUpdate" if i % 3 else "SA-Custom", "enabled": en, "cron": "*/5 * * * *",
-                         "actions": "notable" + (",email" if sev in ("critical", "high") else ""), "description": "",
-                         "domain": dom, "severity": sev, "mitre": "", "scheduled": 1})
-    else:
-        rows = []
-        for r in _run(c, "use_cases", full):
-            ann = r.get("action.correlationsearch.annotations") or ""
-            mitre = ""
-            if ann:
-                try:
-                    mi = json.loads(ann).get("mitre_attack") or []
-                    mitre = ", ".join(mi) if isinstance(mi, list) else str(mi)
-                except ValueError:
-                    pass
-            rows.append({"name": r.get("action.correlationsearch.label") or r.get("title"), "app": r.get("eai:acl.app"),
-                         "enabled": 0 if str(r.get("disabled")) in ("1", "true") else 1, "cron": r.get("cron_schedule"),
-                         "actions": _mv(r.get("actions")), "description": (r.get("description") or "")[:500],
-                         "domain": r.get("action.notable.param.security_domain") or "", "severity": (r.get("action.notable.param.severity") or "").lower(),
-                         "mitre": mitre, "scheduled": 1 if str(r.get("is_scheduled")) in ("1", "true") else 0})
+    rows = []
+    for r in _run(c, "use_cases", full):
+        ann = r.get("action.correlationsearch.annotations") or ""
+        mitre = ""
+        if ann:
+            try:
+                mi = json.loads(ann).get("mitre_attack") or []
+                mitre = ", ".join(mi) if isinstance(mi, list) else str(mi)
+            except ValueError:
+                pass
+        rows.append({"name": r.get("action.correlationsearch.label") or r.get("title"), "app": r.get("eai:acl.app"),
+                     "enabled": 0 if str(r.get("disabled")) in ("1", "true") else 1, "cron": r.get("cron_schedule"),
+                     "actions": _mv(r.get("actions")), "description": (r.get("description") or "")[:500],
+                     "domain": r.get("action.notable.param.security_domain") or "", "severity": (r.get("action.notable.param.severity") or "").lower(),
+                     "mitre": mitre, "scheduled": 1 if str(r.get("is_scheduled")) in ("1", "true") else 0})
     rows = [r for r in rows if r["name"]]
     changes, nown = [], len(rows)
     with db.get_conn() as d:
@@ -774,7 +640,7 @@ def _splunk_summary():
             LEFT JOIN (SELECT asset_ip, MAX(last_seen) ls FROM splunk_hosts WHERE asset_ip IS NOT NULL GROUP BY asset_ip) s ON s.asset_ip=r.ip
             WHERE r.in_inventory=1 OR r.in_edr=1 GROUP BY 1 ORDER BY assets DESC""", (cut, cut))
         lastrun = db.one(d, "SELECT * FROM splunk_runs WHERE status<>'running' ORDER BY id DESC LIMIT 1")
-    return {"configured": configured(), "demo": config.DEMO, "coverage": {k: v or 0 for k, v in cov.items()},
+    return {"configured": configured(), "coverage": {k: v or 0 for k, v in cov.items()},
             "hosts": {k: v or 0 for k, v in hosts.items()}, "eps": {"now": round(eps_now, 1), "avg_24h": round(eps["avg_24h"] or 0, 1),
                                                                    "peak_7d": round(peak["peak"] or 0, 1), "peak_at": peak["hour"]},
             "license": {"yesterday_gb": round(lic_y or 0, 2), "avg_gb": round(lic["avg_gb"] or 0, 2), "max_gb": round(lic["max_gb"] or 0, 2)},
@@ -1028,7 +894,7 @@ def splunk_sync_status():
     with db.get_conn() as d:
         ensure(d)
         runs = db.rows(d, "SELECT id, started_at, finished_at, status, full, message FROM splunk_runs ORDER BY id DESC LIMIT 15")
-    return {**STATUS, "configured": configured(), "demo": config.DEMO, "minutes": c["minutes"], "silent_hours": c["silent_hours"],
+    return {**STATUS, "configured": configured(), "minutes": c["minutes"], "silent_hours": c["silent_hours"],
             "last": c["last"], "runs": runs, "schedule": [{"key": k, "label": l, "every_minutes": i} for k, l, i in STEPS]}
 
 
@@ -1044,13 +910,13 @@ def splunk_sync_plan(full: bool = False):
         out.append({"key": key, "label": label, "every_minutes": interval or c["minutes"], "each_sync": not interval, "due": due,
                     "last_ok": c["last"].get(f"{key}_ok"), "optional": key in OPTIONAL, "note": LOCAL_NOTE.get(key),
                     "queries": queries(key, c, full)})
-    return {"full": full, "index_filter": _idx(c), "url": c["url"] or None, "simulated": config.DEMO and not configured(),
+    return {"full": full, "index_filter": _idx(c), "url": c["url"] or None,
             "endpoint": "/services/search/v2/jobs/export (output_mode=json, streamed)", "steps": out}
 
 
 @router.post("/api/splunk/sync")
 def splunk_sync_start(data: dict = Body(default={})):
-    if not configured() and not config.DEMO:
+    if not configured():
         raise HTTPException(400, "Connect Splunk first (URL and token)")
     if not run_sync(full=bool((data or {}).get("full"))):
         return {"ok": False, "message": "A Splunk sync is already running"}

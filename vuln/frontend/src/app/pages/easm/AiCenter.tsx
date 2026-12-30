@@ -2,65 +2,17 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { PageHeader, Card, PageLoading, DataTable, Spinner, type Column } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { isOpen, CATEGORIES, type EaFinding } from "../../data/easm";
 import { easmFetch } from "../../live/easm";
 import { EaFrame } from "./frame";
-import { useEa, type Ea } from "./store";
+import { useEa } from "./store";
 import { Sev, Kev, Epss, CopyMenu, fmtN, openFinding } from "./common";
 import {
-  useEaGet, Panel, Updated, ErrNote, DemoNote, RiskBarV, openIp, demoPriorities, demoInsights, asSev, riskColor, riskLevel, insightLink, SEV_VAR,
+  useEaGet, Panel, Updated, ErrNote, RiskBarV, openIp, asSev, riskColor, riskLevel, insightLink, SEV_VAR,
   type AiSummary, type AiQuery, type AiQueryRow, type AiFilters, type AiPriority,
 } from "./dashkit";
 
 const EXAMPLES = ["critical known-exploited findings", "exposed redis or mongodb", "risky database ports", "high severity on public hosts", "telnet", "outdated software"];
-const PORT_WORDS: Record<string, number> = {
-  mysql: 3306, mariadb: 3306, postgres: 5432, postgresql: 5432, redis: 6379, mongo: 27017, mongodb: 27017, elastic: 9200, elasticsearch: 9200, kibana: 5601, memcached: 11211,
-  mssql: 1433, oracle: 1521, rdp: 3389, vnc: 5900, ssh: 22, telnet: 23, ftp: 21, smtp: 25, dns: 53, https: 443, http: 80, kafka: 9092, docker: 2375, kubernetes: 6443, winrm: 5985, snmp: 161, ldap: 389, smb: 445, nfs: 2049,
-};
-const DB_PORTS = [3306, 5432, 6379, 27017, 9200, 11211, 1433, 1521];
-const STOP = new Set("show me all the find with having are is scan assets asset i want please that which what how many give let us my and or on for in to a an of at by be do does has have host hosts vuln vulns vulnerability vulnerabilities finding findings service services port ports open list tell about any get from there these those risk risky severity level issues problems currently still".split(" "));
-const isPrivate = (ip: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(ip);
 
-/** The server's plain-language parser (ml.parse_query + apply_query), run over the sample inventory in demo mode. */
-function localQuery(ea: Ea, text: string): AiQuery {
-  const low = text.toLowerCase();
-  const f: AiFilters = { severities: [], kev: false, ports: [], category: null, term: "", raw: text, exposed: false, no_endpoint: false, expiring: false, risky: false, admin: false };
-  const used: string[] = [];
-  for (const s of ["critical", "high", "medium", "low"]) if (new RegExp(`\\b${s}\\b`).test(low)) { f.severities!.push(s); used.push(s); }
-  for (const k of ["known exploited", "known-exploited", "actively exploited", "exploited", "kev"]) if (low.includes(k)) { f.kev = true; used.push(k); }
-  for (const k of ["internet", "public", "exposed", "exposure", "external", "externally"]) if (new RegExp(`\\b${k}\\b`).test(low)) { f.exposed = true; used.push(k); }
-  for (const k of ["no endpoint", "unmanaged", "agentless", "no identity"]) if (low.includes(k)) { f.no_endpoint = true; used.push(k); }
-  if (/\brisky?\b/.test(low)) { f.risky = true; used.push("risky", "risk"); }
-  const cat = CATEGORIES.find((c) => new RegExp(`\\b${c.split(/[\s/]/)[0].toLowerCase()}\\b`).test(low));
-  if (cat) { f.category = cat; used.push(cat.toLowerCase()); }
-  for (const m of low.matchAll(/port\s*[:=]?\s*(\d{1,5})/g)) f.ports!.push(Number(m[1]));
-  for (const [w, p] of Object.entries(PORT_WORDS)) if (new RegExp(`\\b${w}\\b`).test(low)) { f.ports!.push(p); used.push(w); }
-  if (/\b(databases?|dbs?|sql|datastore)\b/.test(low)) { f.ports!.push(...DB_PORTS); used.push("database", "databases", "db", "dbs", "sql", "datastore"); }
-  const ips = low.match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g) ?? [];
-  for (const m of low.replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, " ").matchAll(/(?<!\w)(\d{1,5})(?!\w)/g)) { const v = Number(m[1]); if (v > 0 && v <= 65535) f.ports!.push(v); }
-  f.ports = [...new Set(f.ports)];
-  let rest = ` ${low.replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, " ")} `;
-  for (const p of used) for (const t of p.split(/\s+/)) if (t) rest = rest.replace(new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "g"), " ");
-  rest = rest.replace(/\b\d{1,5}\b/g, " ");
-  f.term = [...new Set([...rest.split(/\s+/).filter((w) => w.length > 1 && !STOP.has(w)), ...ips])].join(" ");
-  const terms = (f.term || "").split(/\s+/).filter(Boolean);
-  const hostBy = new Map(ea.hosts.map((h) => [h.id, h]));
-  const R: Record<string, number> = { critical: 5, high: 4, medium: 3, low: 2, info: 1 };
-  let rows = ea.findings.filter(isOpen).filter((x) => {
-    const h = hostBy.get(x.hostId);
-    if (f.severities!.length && !f.severities!.includes(x.severity)) return false;
-    if (f.kev && !x.kev) return false;
-    if (f.category && x.category !== f.category) return false;
-    if (f.ports!.length && (x.port == null || !f.ports!.includes(x.port))) return false;
-    if (f.risky && !f.severities!.length && !(x.severity === "critical" || x.severity === "high" || x.kev)) return false;
-    return terms.every((t) => `${x.name} ${x.vulnId} ${h?.hostname ?? ""} ${x.ip}`.toLowerCase().includes(t));
-  });
-  if (f.exposed) rows = rows.filter((x) => !isPrivate(x.ip));
-  if (f.no_endpoint) rows = rows.filter((x) => !hostBy.get(x.hostId)?.hostname);
-  rows = rows.sort((a, b) => R[b.severity] - R[a.severity] || b.cvss - a.cvss).slice(0, 200);
-  const out: AiQueryRow[] = rows.map((x: EaFinding) => { const h = hostBy.get(x.hostId); return { id: x.id, findingId: x.id, ip: x.ip, port: x.port ?? null, vuln_id: x.vulnId, name: x.name, severity: x.severity, cvss: x.cvss, epss: x.epss, kev: x.kev, category: x.category, status: x.status, hostname: h?.hostname ?? "", org: h?.org ?? "", host_risk: h?.risk ?? 0 }; });
-  return { filters: f, count: out.length, rows: out };
-}
 
 function filterChips(f?: AiFilters): string[] {
   if (!f) return [];
@@ -78,29 +30,13 @@ function filterChips(f?: AiFilters): string[] {
   return c;
 }
 
-function demoSummary(ea: Ea): AiSummary {
-  const prio = demoPriorities(ea, 200);
-  const fo = ea.findings.filter(isOpen);
-  const crit = fo.filter((f) => f.severity === "critical").length, high = fo.filter((f) => f.severity === "high").length, kev = fo.filter((f) => f.kev).length;
-  const risky = ea.ports.filter((p) => p.state === "open" && p.risk >= 80).length;
-  const exposed = ea.hosts.filter((h) => h.up && !isPrivate(h.ip)).length;
-  const score = Math.max(0, Math.min(100, Math.round(Math.min(40, crit * 12 + high * 5 + Math.max(0, fo.length - crit - high)) + Math.min(20, kev * 10) + Math.min(20, risky * 4) + Math.min(20, exposed))));
-  const wk = Date.now() - 7 * 864e5, wk2 = Date.now() - 14 * 864e5;
-  const cur = ea.changes.filter((c) => new Date(c.at).getTime() >= wk).length, prev = ea.changes.filter((c) => { const t = new Date(c.at).getTime(); return t >= wk2 && t < wk; }).length;
-  const bits = [`${exposed} internet-reachable host${exposed === 1 ? "" : "s"}`, `${fo.length} open finding${fo.length === 1 ? "" : "s"}`];
-  if (risky) bits.push(`${risky} high-risk service${risky === 1 ? "" : "s"} exposed`);
-  if (kev) bits.push(`${kev} known-exploited`);
-  return { headline: `${riskLevel(score)} risk: ${bits.join(", ")}.`, risk_level: riskLevel(score), score, top_priorities: prio.slice(0, 5), insight_count: demoInsights(ea).length, open_vulns: fo.length, kev_count: kev, exposed_assets: exposed, trending_up: cur > prev };
-}
 
 export function AiCenterPage() {
   const ea = useEa();
   const nav = useNavigate();
-  const remote = ea.mode === "remote";
   const [sp, setSp] = useSearchParams();
   const srv = useEaGet<AiSummary>("/ai/summary");
-  const demo = useMemo(() => (remote ? undefined : demoSummary(ea)), [remote, ea]);
-  const sum = remote ? srv.data : demo;
+  const sum = srv.data;
   const [text, setText] = useState(sp.get("q") ?? "");
   const [ask, setAsk] = useState<{ q: string; busy: boolean; res?: AiQuery; error?: string }>({ q: "", busy: false });
   const [hist, setHist] = useState<string[]>([]);
@@ -112,7 +48,6 @@ export function AiCenterPage() {
     setText(q);
     setHist((h) => [q, ...h.filter((x) => x !== q)].slice(0, 8));
     const my = ++seq.current;
-    if (!remote) { setAsk({ q, busy: false, res: localQuery(ea, q) }); return; }
     setAsk({ q, busy: true });
     const r = await easmFetch<AiQuery>(`/ai/query?q=${encodeURIComponent(q)}`);
     if (my !== seq.current) return;
@@ -121,7 +56,7 @@ export function AiCenterPage() {
   };
   // a question in the address runs once the page has its data
   const first = useRef(false);
-  useEffect(() => { if (!first.current && sp.get("q") && (!remote || !ea.loading)) { first.current = true; void run(sp.get("q") ?? ""); } }); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!first.current && sp.get("q") && (!ea.loading)) { first.current = true; void run(sp.get("q") ?? ""); } }); // eslint-disable-line react-hooks/exhaustive-deps
 
   const known = useMemo(() => new Set(ea.findings.map((f) => f.id)), [ea.findings]);
   const rows = ask.res?.rows ?? [];
@@ -140,11 +75,10 @@ export function AiCenterPage() {
 
   return (
     <EaFrame wide>
-      <PageHeader title="AI center" crumbs={[{ label: "External ASM", to: "/easm" }, { label: "AI center" }]} actions={remote ? <Updated at={srv.at} onReload={srv.reload} loading={srv.loading} /> : undefined} />
+      <PageHeader title="AI center" crumbs={[{ label: "External ASM", to: "/easm" }, { label: "AI center" }]} actions={<Updated at={srv.at} onReload={srv.reload} loading={srv.loading} />} />
       <div className="ea-dash">
-        {!remote && <DemoNote>Sample data. Questions are answered in the browser over the sample inventory; with the console backend they go to the server.</DemoNote>}
-        {remote && srv.error && <ErrNote error={srv.error} onRetry={srv.reload} />}
-        {remote && srv.loading && !srv.data ? <Card><PageLoading label="Reading the attack surface…" /></Card> : (
+        {srv.error && <ErrNote error={srv.error} onRetry={srv.reload} />}
+        {srv.loading && !srv.data ? <Card><PageLoading label="Reading the attack surface…" /></Card> : (
           <Card><div className="card-body row" style={{ gap: 20, alignItems: "center", flexWrap: "wrap" }}>
             <div className="ea-score-ring" style={{ width: 104, height: 104 }}>
               <svg width={104} height={104} viewBox="0 0 104 104" role="img" aria-label={`Risk score ${score}`}><circle cx={52} cy={52} r={44} fill="none" stroke="var(--surface-3)" strokeWidth={9} /><circle cx={52} cy={52} r={44} fill="none" stroke={col} strokeWidth={9} strokeLinecap="round" strokeDasharray={`${(score / 100) * 2 * Math.PI * 44} ${2 * Math.PI * 44}`} transform="rotate(-90 52 52)" /></svg>

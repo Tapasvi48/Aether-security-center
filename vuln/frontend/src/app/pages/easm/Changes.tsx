@@ -2,16 +2,16 @@
  * Changes: one stream of alerts and baseline changes, grouped by day.
  * Remote: GET /events (paged, up to CAP rows), GET /events/{id} for the drawer, POST /events/{id}/state (resolve / reopen,
  * a remark is required to close), PUT /alerts/{id} (acknowledge), POST /baseline/accept.
- * Demo: built from the changes and alerts collections.
+ *
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { PageHeader, SearchInput, ConfirmDialog, Drawer, Seg, FilterChip, PageLoading, useToast } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
 import { personName } from "../../data/core";
-import { baselineSlice, changesSlice, SEV_RANK, SEVS, type ChangeKind, type EaSev } from "../../data/easm";
-import { isRemote, easmFetch, reloadRemote } from "../../live/easm";
-import { useColl, useEaMode } from "./store";
+import { baselineSlice, SEV_RANK, SEVS, type ChangeKind, type EaSev } from "../../data/easm";
+import { easmFetch, reloadRemote } from "../../live/easm";
+import { useColl } from "./store";
 import { EaFrame } from "./frame";
 import { Sev, CopyMenu, ChipX, agoShort, dateShort, dateTime, openHost, BarList, SEV_COLOR, fmtN, cap } from "./common";
 import { acceptBaseline, setAlertStatus } from "./actions";
@@ -45,7 +45,7 @@ export function kindMeta(kind: string): { label: string; icon: string; tone: str
   if (k.includes("dns") || k.includes("sub")) return { label: "DNS change", icon: "globe", tone: "var(--info)" };
   return { label: cap(k.replace(/_/g, " ") || "change"), icon: "activity", tone: "var(--ink-3)" };
 }
-/** Same grouping the server uses for its event type, so demo mode reads the same. */
+/** Same grouping the server uses for its event type. */
 export function eventType(kind: string) {
   const k = (kind || "").toLowerCase();
   if (k.startsWith("new_vuln")) return "Network Vulnerability";
@@ -78,11 +78,8 @@ const WINDOWS = [{ value: "1", label: "24 h" }, { value: "7", label: "7 days" },
 const STATUS_LABEL: Record<string, string> = { open: "Open", ack: "Acknowledged", closed: "Closed", all: "All" };
 const normStatus = (s: unknown): EvStatus => (s === "ack" || s === "closed" ? s : "open");
 
-/** The event stream. Remote: GET /events?status=… paged in 200s up to CAP. Demo: alerts plus changes not already alerted. */
+/** The event stream. Remote: GET /events?status=… paged in 200s up to CAP. */
 function useEvents(status: string) {
-  const mode = useEaMode();
-  const alerts = useColl("alerts").rows;
-  const changes = useColl("changes").rows;
   const [remote, setRemote] = useState<{ rows: Ev[]; total: number; loading: boolean; error?: string }>({ rows: [], total: 0, loading: true });
   const load = useCallback(async () => {
     setRemote((s) => ({ ...s, loading: true, error: undefined }));
@@ -98,18 +95,7 @@ function useEvents(status: string) {
     }
     setRemote({ rows: rows.map((r) => ({ ...r, severity: sevOf(r.severity), status: normStatus(r.status), event_type: r.event_type || eventType(r.kind) })), total, loading: false });
   }, [status]);
-  useEffect(() => { if (mode === "remote") void load(); }, [mode, load]);
-  const demo = useMemo(() => {
-    if (mode === "remote") return [] as Ev[];
-    const out: Ev[] = alerts.map((a) => ({ id: `A${a.id}`, src: "alert" as const, at: a.at, updated_at: a.ackedAt ?? a.at, kind: a.kind, title: a.title, detail: a.detail, severity: a.severity, ip: a.ip, port: a.port ?? null, status: a.status, remark: a.remark, delivery: a.delivery, event_type: eventType(a.kind), evidence: "active" }));
-    const seen = new Set(alerts.map((a) => a.changeId).filter(Boolean));
-    for (const c of changes) {
-      if (seen.has(c.id)) continue;
-      out.push({ id: `C${c.id}`, src: "change", at: c.at, kind: c.kind, title: c.detail, detail: c.detail, severity: c.severity, ip: c.ip, port: c.port ?? null, status: c.acknowledged ? "closed" : "open", event_type: eventType(c.kind), evidence: "active", before: c.before, after: c.after });
-    }
-    return out.filter((e) => !status || e.status === status);
-  }, [mode, alerts, changes, status]);
-  if (mode !== "remote") return { rows: demo, total: demo.length, loading: false, error: undefined as string | undefined, reload: () => {}, remote: false };
+  useEffect(() => { void load(); }, [load]);
   return { ...remote, reload: () => void load(), remote: true };
 }
 
@@ -165,20 +151,13 @@ export function ChangesPage() {
   }, [rows, days]);
 
   const setStatus = (s: string) => { const n = new URLSearchParams(sp); if (s === "open") n.delete("status"); else n.set("status", s); setSp(n, { replace: true }); };
-  const after = () => { ev.reload(); if (isRemote()) reloadRemote("alerts", "changes"); };
-  /** Moves events between open and closed. Remote: POST /events/{id}/state; demo: the alerts / changes collections. */
+  const after = () => { ev.reload(); reloadRemote("alerts", "changes"); };
+  /** Moves events between open and closed. Remote: POST /events/{id}/state. */
   const setState = async (ids: string[], st: "open" | "closed", remark: string): Promise<boolean> => {
-    if (isRemote()) {
-      for (const id of ids) {
-        const r = await easmFetch(`/events/${encodeURIComponent(id)}/state`, { method: "POST", body: { state: st, remark } });
-        if (!r.ok) { toast(r.error ?? "Update failed", "alert"); after(); return false; }
-      }
-      return true;
+    for (const id of ids) {
+      const r = await easmFetch(`/events/${encodeURIComponent(id)}/state`, { method: "POST", body: { state: st, remark } });
+      if (!r.ok) { toast(r.error ?? "Update failed", "alert"); after(); return false; }
     }
-    const aIds = ids.filter((i) => i.startsWith("A")).map((i) => i.slice(1));
-    const cIds = new Set(ids.filter((i) => i.startsWith("C")).map((i) => i.slice(1)));
-    if (aIds.length) { const r = await setAlertStatus(aIds, st, remark || undefined); if (!r.ok) { toast(r.message, "alert"); return false; } }
-    if (cIds.size) changesSlice.set((l) => l.map((c) => (cIds.has(c.id) ? { ...c, acknowledged: st === "closed" } : c)));
     return true;
   };
   /** Acknowledge: an alert moves to acknowledged (remark optional); a baseline change is marked reviewed, which closes it. */
@@ -342,16 +321,14 @@ function Kvs({ rows }: { rows: { label: string; value: unknown }[] }) {
 }
 /** One event: what changed (before / after), the asset, the scan that saw it, and this asset's other events. Remote: GET /events/{id}. */
 function EventDrawer({ ev, hostId, busy, onClose, onAck, onResolve, onReopen }: { ev: Ev; hostId?: string; busy: boolean; onClose: () => void; onAck: () => void; onResolve: () => void; onReopen: () => void }) {
-  const remote = isRemote();
   const [d, setD] = useState<EvDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
-    if (!remote) return;
     let live = true;
     setD(null); setErr(null);
     void easmFetch<EvDetail>(`/events/${encodeURIComponent(ev.id)}`).then((r) => { if (!live) return; if (r.ok && r.data) setD(r.data); else setErr(r.error ?? "Could not load the event"); });
     return () => { live = false; };
-  }, [ev.id, remote]);
+  }, [ev.id, true]);
   const e: Ev = d?.event ? { ...ev, ...d.event, severity: sevOf(d.event.severity), status: normStatus(d.event.status), event_type: d.event.event_type || ev.event_type } : ev;
   const k = kindMeta(e.kind);
   const asset = d?.asset;
@@ -373,14 +350,13 @@ function EventDrawer({ ev, hostId, busy, onClose, onAck, onResolve, onReopen }: 
       </div>
       {e.detail && e.detail !== e.title && <div className="small" style={{ color: "var(--ink-2)" }}>{e.detail}</div>}
       {e.remark && <div className="callout info"><Icon name="message" size={16} /><div className="small"><b>Remark.</b> {e.remark}</div></div>}
-      {remote && !d && !err && <PageLoading compact label="Loading details…" />}
+      {!d && !err && <PageLoading compact label="Loading details…" />}
       {err && <div className="small" style={{ color: "var(--crit)" }}>{err}</div>}
       {d?.diff && (d.diff.before.length > 0 || d.diff.after.length > 0) && (
         <div className="ea-sec"><h4><Icon name="flow" size={15} />What changed{d.diff.subject ? ` · ${d.diff.subject}` : ""}</h4>
           <div className="ea-rk-diff"><div className="b"><div className="h">Before</div><Kvs rows={d.diff.before} /></div><div className="a"><div className="h">After</div><Kvs rows={d.diff.after} /></div></div>
         </div>
       )}
-      {!remote && (e.before || e.after) && <div className="ea-rk-diff"><div className="b"><div className="h">Before</div><span className="mono small">{e.before || "—"}</span></div><div className="a"><div className="h">After</div><span className="mono small">{e.after || "—"}</span></div></div>}
       {assetRows.length > 0 && <div className="ea-sec"><h4><Icon name="server" size={15} />Asset</h4><Kvs rows={assetRows} /></div>}
       {d?.provenance && (
         <div className="ea-sec"><h4><Icon name="refresh" size={15} />Seen by scan #{d.provenance.id}</h4>

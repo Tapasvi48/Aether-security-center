@@ -64,9 +64,9 @@ export default function NdrView() {
           Network detections, incidents and NEDR assets vs. the inventory and the EDR{s.last_pull ? <> · last pull {fmtRel(s.last_pull)}</> : null}</span>}
         actions={<>
           {tab !== "settings" && <Button onClick={() => go("settings")}><Settings2 /> Settings</Button>}
-          <Button variant="primary" disabled={st?.running || (!s.configured && !s.demo)} onClick={() => sync(false)}><RefreshCw className={st?.running ? "animate-spin" : ""} /> {st?.running ? "Pulling…" : "Pull now"}</Button>
+          <Button variant="primary" disabled={st?.running || !s.configured} onClick={() => sync(false)}><RefreshCw className={st?.running ? "animate-spin" : ""} /> {st?.running ? "Pulling…" : "Pull now"}</Button>
         </>} />
-      {!s.configured && !s.demo && tab !== "settings" && (
+      {!s.configured && tab !== "settings" && (
         <Callout tone="warn" className="mb-4"><Unplug className="mr-1 inline size-4" /> The Seceon API is not connected{s.hub?.webhook_ready ? " (alerts still arrive by webhook)" : ""}.
           {" "}<button className="underline" onClick={() => go("settings")}>Add the Seceon URL and credentials</button> to pull incidents, NEDR assets, indicators, traffic and collector health.</Callout>
       )}
@@ -89,8 +89,7 @@ export default function NdrView() {
 
 function ConnBadge({ hub }: { hub: any }) {
   if (!hub) return null;
-  const sample = hub.detail === "Sample data";
-  return <Badge tone={sample ? "violet" : hub.connected ? "good" : hub.configured ? "warn" : "neutral"} title={hub.detail} className="text-[11px] font-semibold">
+  return <Badge tone={hub.connected ? "good" : hub.configured ? "warn" : "neutral"} title={hub.detail} className="text-[11px] font-semibold">
     {hub.connected ? <CheckCircle2 className="size-3" /> : <XCircle className="size-3" />}{hub.detail}</Badge>;
 }
 
@@ -424,7 +423,7 @@ function SettingsTab({ st, sync }: { st: any; sync: (full?: boolean) => void }) 
       <div className="min-w-0 space-y-4">
         <Card className="p-4">
           <div className="mb-1 flex items-center gap-2 text-[14px] font-semibold"><PlugZap className="size-4 text-accent-fg" /> Seceon API connection
-            {a.configured ? <Badge tone="good">configured</Badge> : a.simulated ? <Badge tone="info">sample data</Badge> : <Badge tone="warn">not configured</Badge>}</div>
+            {a.configured ? <Badge tone="good">configured</Badge> : <Badge tone="warn">not configured</Badge>}</div>
           <p className="mb-3 text-[12px] text-muted">Nothing is called except this URL (and the OAuth token URL when chosen). Secrets are stored on the console's server and never shown again.</p>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Seceon URL" hint="e.g. https://seceon.corp.local (the aiXDR / OTM console)" className="sm:col-span-2"><Input value={v.url || ""} placeholder="https://" onChange={(e) => upd({ url: e.target.value })} /></Field>
@@ -505,8 +504,8 @@ function SettingsTab({ st, sync }: { st: any; sync: (full?: boolean) => void }) 
         <div className="flex flex-wrap gap-2">
           <Button variant="primary" loading={busy === "save"} onClick={save}><Save /> Save</Button>
           <Button loading={busy === "test"} onClick={runTest}><Activity /> Test connection</Button>
-          <Button disabled={st?.running || (!a.configured && !a.demo)} onClick={() => sync(false)}><RefreshCw /> Pull now</Button>
-          <Button disabled={st?.running || (!a.configured && !a.demo)} onClick={() => sync(true)}>Full pull</Button>
+          <Button disabled={st?.running || !a.configured} onClick={() => sync(false)}><RefreshCw /> Pull now</Button>
+          <Button disabled={st?.running || !a.configured} onClick={() => sync(true)}>Full pull</Button>
         </div>
         {test && (
           <Card className="p-4">

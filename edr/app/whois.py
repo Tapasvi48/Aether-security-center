@@ -8,13 +8,12 @@ block already looked up are answered from the cache without asking again. Only t
 Marks: each public IP can be marked "enterprise" (address space the organisation owns or runs) or "non-enterprise" (ISP
 pools, cloud / third-party space, customer links). They are set from the Attack surface and Internet DB scan pages, for the
 selected rows or for everything a filter (WHOIS name, description, search…) matches."""
-import hashlib
 import ipaddress
 import time
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import config, db
+from . import db
 
 router = APIRouter()
 CLASSES = ("enterprise", "non-enterprise")
@@ -105,8 +104,6 @@ def _cidr(d, start, end):
 
 def rdap(ip):
     """WHOIS network of one IP: dict(handle, start_num, end_num, cidr, name, descr, org, country, rir) or raises."""
-    if config.DEMO:
-        return _demo(ip)
     from .surface import _s
     for attempt in range(4):
         r = _s().get(RDAP.format(ip=ip), timeout=20, headers={"Accept": "application/rdap+json"})
@@ -127,31 +124,6 @@ def rdap(ip):
                 "end_num": int(ipaddress.ip_address(end)), "cidr": _cidr(d, start, end), "name": d.get("name") or "",
                 "descr": _descr(d), "org": _org(d), "country": d.get("country") or "", "rir": rir, **_details(d)}
     raise LookupError("rate limited by the WHOIS (RDAP) service, try again later")
-
-
-def _demo(ip):
-    """Sample data: the documentation ranges stand in for an enterprise data centre, an ISP-provided link and ISP pools."""
-    ipaddress.ip_address(ip)  # a valid address, or ValueError
-    net = ipaddress.ip_network(f"{ip}/24", strict=False)
-    p = str(ip)
-    if p.startswith("198.51.100."):
-        name, descr, org = "EXAMPLEBANK-DC", "Example Bank Ltd - primary data centre internet edge", "Example Bank Ltd"
-    elif p.startswith("203.0.113."):
-        name, descr, org = "EXAMPLE-ISP-CUST", "Leased line to Example Bank Ltd, static allocation", "Example ISP Pvt Ltd"
-    elif p.startswith("192.0.2."):
-        name, descr, org = "EXAMPLE-CLOUD-NET", "Example Cloud public compute range", "Example Cloud Inc"
-    else:
-        h = int(hashlib.md5(str(net).encode()).hexdigest(), 16) % 3
-        name, descr, org = [("EXAMPLE-ISP-POOL", "Broadband customer pool", "Example ISP Pvt Ltd"),
-                            ("EXAMPLE-MOBILE", "Mobile data subscribers (CGNAT)", "Example Mobile Ltd"),
-                            ("EXAMPLE-HOSTING", "Shared hosting customers", "Example Hosting LLC")][h]
-    dom = org.lower().split()[0] + ".example"
-    return {"handle": f"SAMPLE-{net}", "start_num": int(net.network_address), "end_num": int(net.broadcast_address), "cidr": str(net),
-            "name": name, "descr": descr, "org": org, "country": "IN", "rir": "APNIC (sample)",
-            "emails": f"noc@{dom}, abuse@{dom}", "abuse": f"abuse@{dom}", "address": f"{org}, Example Tower, Mumbai, India",
-            "phones": "+91-22-0000-0000", "contacts": f"{org} (registrant), NOC Team (technical), Abuse desk (abuse)",
-            "remarks": descr, "status": "active", "net_type": "ASSIGNED PA", "registered": "2015-04-01", "changed": "2024-11-12",
-            "parent": f"SAMPLE-{ipaddress.ip_network(f'{ip}/16', strict=False)}"}
 
 
 def lookup(ips, refresh=False, progress=None):
@@ -182,8 +154,7 @@ def lookup(ips, refresh=False, progress=None):
                     c.execute(f"INSERT OR REPLACE INTO whois_nets({', '.join(cols)}, fetched_at) VALUES ({','.join('?' * (len(cols) + 1))})",
                               [w.get(k, "") for k in cols] + [now])
                 nets.append((w["start_num"], w["end_num"], handle))
-                if not config.DEMO:
-                    time.sleep(0.3)  # be gentle with the registries
+                time.sleep(0.3)  # be gentle with the registries
             except Exception as e:  # noqa: BLE001
                 err = str(e)[:200]
                 errors += 1

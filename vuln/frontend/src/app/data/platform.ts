@@ -4,9 +4,9 @@
  */
 import { APP_BASE } from "../../basePath";
 import { useSyncExternalStore } from "react";
-import { createSlice, isLiveMode, uid } from "./store";
+import { createSlice, uid } from "./store";
 import { assetsSlice, vulnsSlice, casesSlice, findingsSlice, ticketsSlice, workflowsSlice, notificationsSlice, logActivity, currentUser, type Asset, type Vulnerability, type RemediationCase, type Ticket, type Finding, type ScoredVuln, type CasePriority } from "./core";
-import { mulberry32, pick, int, chance, daysAgo, DAY, NOW } from "./rng";
+import { DAY, NOW } from "./rng";
 
 /* =========================================================================================
    Query language
@@ -210,78 +210,12 @@ export const RULE_TEMPLATES: RuleTemplate[] = [
     query: "FIND UnifiedIdentity WITH nhi = true AND aiPlatform != null AND public = true" },
 ];
 
-const ME = "tapasvi@telecomsec.io";
 
-function seedRules(): AlertRule[] {
-  const ctx = currentCtx();
-  const mk = (t: RuleTemplate, i: number, extra: Partial<AlertRule> = {}): AlertRule => {
-    const r = runQuery(t.query, ctx);
-    const count = r.ok ? r.count : 0;
-    return {
-      id: `rule-${i + 1}`, name: t.name, description: t.description, query: t.query, severity: t.severity, schedule: t.schedule, enabled: true,
-      templateId: t.id, lastEvaluated: daysAgo(t.schedule === "hourly" ? 0.03 + i * 0.01 : 0.4 + i * 0.1), matchCount: count,
-      actions: { emails: ["secops@telecomsec.io"], slackChannel: "#vuln-alerts" }, createdAt: daysAgo(90 - i * 9), createdBy: i % 2 ? "priya.nair@telecomsec.io" : ME,
-      history: Array.from({ length: 14 }, (_, d) => ({ at: daysAgo(13 - d), count: Math.max(0, Math.round(count * (0.7 + 0.3 * Math.sin(d + i)) + (d > 10 ? 0 : -1))) })),
-      ...extra,
-    };
-  };
-  return [
-    mk(RULE_TEMPLATES[0], 0, { actions: { emails: ["secops@telecomsec.io", "priya.nair@telecomsec.io"], slackChannel: "#vuln-alerts", ticketWorkflowId: "wf-uvm" } }),
-    mk(RULE_TEMPLATES[4], 1),
-    mk(RULE_TEMPLATES[5], 2, { actions: { emails: ["lena.hoffmann@telecomsec.io"], slackChannel: "#remediation" } }),
-    mk(RULE_TEMPLATES[1], 3, { actions: { emails: ["maria.lopez@telecomsec.io"] } }),
-    mk(RULE_TEMPLATES[2], 4, { actions: { emails: ["iam-team@telecomsec.io"], slackChannel: "#iam" } }),
-    mk(RULE_TEMPLATES[3], 5, { actions: { emails: ["iam-team@telecomsec.io"], slackChannel: "#ai-asm" } }),
-    mk(RULE_TEMPLATES[6], 6, { enabled: false }),
-  ];
-}
 
-function seedAlerts(rules: AlertRule[]): Alert[] {
-  const ctx = currentCtx();
-  const r = mulberry32(77);
-  const out: Alert[] = [];
-  rules.forEach((rule, i) => {
-    const res = runQuery(rule.query, ctx);
-    if (!res.ok || !res.count || !rule.enabled) return;
-    const first = daysAgo(2 + i * 3.3);
-    const status: AlertStatus = i === 3 ? "acknowledged" : "open";
-    out.push({
-      id: `ALR-${2401 + i}`, ruleId: rule.id, title: rule.name, severity: rule.severity, status,
-      assetIds: res.assetIds.slice(0, 200), vulnIds: res.vulnIds.slice(0, 200), firstSeen: first, lastSeen: rule.lastEvaluated ?? daysAgo(0.1),
-      acknowledgedBy: status === "acknowledged" ? "maria.lopez@telecomsec.io" : undefined,
-      snoozedUntil: i === 2 ? new Date(NOW + 2 * DAY).toISOString() : undefined,
-      events: [
-        { id: uid("ev"), at: first, actor: "system", text: `Rule matched ${res.count} ${res.cls === "UnifiedVulnerability" ? "vulnerabilities" : res.cls === "RemediationCase" ? "cases" : "entities"}` },
-        ...(status === "acknowledged" ? [{ id: uid("ev"), at: daysAgo(1), actor: "maria.lopez@telecomsec.io", text: "acknowledged the alert" }] : []),
-        ...(i === 2 ? [{ id: uid("ev"), at: daysAgo(0.5), actor: "lena.hoffmann@telecomsec.io", text: "snoozed for 3 days" }] : []),
-      ],
-    });
-  });
-  // a few historical alerts
-  const histNames = [
-    ["Spike in new critical findings", "High"], ["Expired TLS certificate on edge", "Medium"], ["Telnet enabled on network element", "High"],
-    ["Default SNMP community on core router", "High"], ["Unmanaged device joined prod VLAN", "Medium"],
-  ] as const;
-  const devices = ctx.assets.filter((a) => a.class === "UnifiedDevice");
-  // Historical alerts point at devices; with no devices (an empty estate) there are none.
-  if (!devices.length) return out;
-  histNames.forEach(([t, sev], k) => {
-    const assets = Array.from({ length: int(r, 1, 6) }, () => pick(r, devices).id);
-    const first = daysAgo(int(r, 8, 40));
-    const dismissed = k % 2 === 0;
-    out.push({
-      id: `ALR-${2380 + k}`, ruleId: "", title: t, severity: sev, status: dismissed ? "dismissed" : "acknowledged",
-      assetIds: [...new Set(assets)], vulnIds: ctx.vulns.length && chance(r, 0.6) ? [pick(r, ctx.vulns).id] : [], firstSeen: first, lastSeen: daysAgo(int(r, 3, 7)),
-      acknowledgedBy: dismissed ? undefined : "sam.chen@telecomsec.io",
-      events: [{ id: uid("ev"), at: first, actor: "system", text: "Alert raised by a rule that has since been deleted" }, { id: uid("ev"), at: daysAgo(3), actor: "sam.chen@telecomsec.io", text: dismissed ? "dismissed the alert: expected behaviour" : "acknowledged the alert" }],
-    });
-  });
-  return out;
-}
 
 /** Live mode: no rules or alerts until the user creates a rule (templates stay in RULE_TEMPLATES). */
-export const alertRulesSlice = createSlice<AlertRule[]>("platform.alertRules", seedRules, { live: () => [] });
-export const alertsSlice = createSlice<Alert[]>("platform.alerts", () => seedAlerts(alertRulesSlice.get()), { live: () => [] });
+export const alertRulesSlice = createSlice<AlertRule[]>("platform.alertRules", () => [], { live: () => [] });
+export const alertsSlice = createSlice<Alert[]>("platform.alerts", () => [], { live: () => [] });
 
 export function nextAlertId() {
   const n = Math.max(2400, ...alertsSlice.get().map((a) => Number(a.id.split("-")[1]) || 0)) + 1;
@@ -312,12 +246,8 @@ export function evaluateRule(ruleId: string): { ok: boolean; count: number; erro
     alertsSlice.set((l) => [a, ...l]);
   }
   // actions
-  const teamsCfg = focusConfigSlice.get().teams;
-  const teamsOn = !!rule.actions.teams && teamsCfg.url.configured && !!integrationsSlice.get().find((s) => s.id === "teams")?.connected;
-  const via = [rule.actions.emails.length ? `email to ${rule.actions.emails.length}` : "", rule.actions.slackChannel ? `Slack ${rule.actions.slackChannel}` : "", teamsOn ? `Teams ${teamsCfg.channel}` : ""].filter(Boolean).join(", ");
-  if (isNew && teamsOn) {
-    focusConfigSlice.set((c) => ({ ...c, teams: { ...c.teams, sent: [{ id: uid("tm"), at: now, event: "critical" as const, title: `Alert rule fired: ${rule.name} (${res.count} matches)`, mode: "demo" as const, ok: true }, ...c.teams.sent].slice(0, 50) } }));
-  }
+  // The backend has no Teams route yet: a rule never claims to have posted to Teams.
+  const via = [rule.actions.emails.length ? `email to ${rule.actions.emails.length}` : "", rule.actions.slackChannel ? `Slack ${rule.actions.slackChannel}` : ""].filter(Boolean).join(", ");
   if (isNew && via) {
     notificationsSlice.set((l) => [{ id: uid("n"), title: `Alert rule fired: ${rule.name}`, body: `${res.count} matches. Notified via ${via}.`, at: now, read: false, link: "/alerts", tone: rule.severity === "Critical" ? "crit" : rule.severity === "High" ? "high" : "info" }, ...l]);
   }
@@ -605,30 +535,7 @@ const FW_SEED: { id: string; name: string; short: string; version: string; categ
     ] },
 ];
 
-/** Restrict a query's main clause to one line of business (frameworks scoped to part of the estate). */
-function scopeQuery(q: string, lob: string): string {
-  if (/^FIND\s+RemediationCase/i.test(q)) return q;
-  const cond = `lob = '${lob}'`;
-  const [main, rel] = q.split(/\s+(?=THAT\s)/);
-  const scoped = /\sWITH\s/i.test(main) ? main.split(/\s+OR\s+/).map((g) => `${g} AND ${cond}`).join(" OR ") : `${main} WITH ${cond}`;
-  return rel ? `${scoped} ${rel}` : scoped;
-}
 
-function seedFrameworks(): Framework[] {
-  const r = mulberry32(4242);
-  return FW_SEED.map((f, fi) => {
-    const reqs: Requirement[] = [];
-    f.sections.forEach(([section, list]) => list.forEach(([code, title, description, query, expect, o]) => {
-      reqs.push({
-        id: `${f.id}-${code.replace(/[^A-Za-z0-9]+/g, "-").replace(/-+$/, "").toLowerCase()}`, code, title, description, section,
-        query: query && f.scope ? scopeQuery(query, f.scope) : query, expect, auto: !!query, status: o?.s ?? "unknown", priority: o?.p, ai: o?.ai, notes: "",
-        evidence: chance(r, 0.35) ? [{ id: uid("evd"), at: daysAgo(int(r, 5, 80)), by: f.owner, note: pick(r, ["Screenshot of the policy page from the GRC tool.", "Quarterly access review sign-off.", "Change ticket CHG-4471 with CAB approval.", "Scanner coverage report exported from Tenable.sc.", "Vendor attestation letter."]), fileName: chance(r, 0.5) ? pick(r, ["access-review-q3.pdf", "policy-v4.docx", "coverage-report.csv", "cab-minutes.pdf"]) : undefined }] : [],
-        reviewedAt: chance(r, 0.55) ? daysAgo(int(r, 3, 120)) : undefined, reviewedBy: f.owner,
-      });
-    }));
-    return { id: f.id, name: f.name, short: f.short, description: f.description, version: f.version, category: f.category, owner: f.owner, lastReview: daysAgo(6 + fi * 9), sections: f.sections.map((s) => s[0]), requirements: reqs };
-  });
-}
 /**
  * Live mode: the same framework and requirement catalog, with no owner, evidence, review or
  * preset status and no demo LOB scoping. Requirements with an evidence query follow the live data;
@@ -646,7 +553,7 @@ function catalogFrameworks(): Framework[] {
     return { id: f.id, name: f.name, short: f.short, description: f.description, version: f.version, category: f.category, owner: "", lastReview: "", sections: f.sections.map((s) => s[0]), requirements: reqs };
   });
 }
-export const frameworksSlice = createSlice<Framework[]>("platform.frameworks", seedFrameworks, { live: catalogFrameworks });
+export const frameworksSlice = createSlice<Framework[]>("platform.frameworks", catalogFrameworks, { live: catalogFrameworks });
 
 /** Effective status: follows the evidence query when `auto` is on. */
 export function reqStatus(req: Requirement, ctx: QueryCtx): { status: ReqStatus; count?: number; error?: string; noData?: boolean } {
@@ -705,7 +612,6 @@ export interface SyncJob { id: string; instanceId: string; startedAt: string; du
 export interface Instance { id: string; name: string; region?: string; schedule: Schedule | "manual"; createdAt: string; createdBy: string; config: Record<string, string>; enabled: boolean }
 export interface IntegrationState { id: string; connected: boolean; instances: Instance[]; jobs: SyncJob[]; lastSync?: string; settings: { ingestInformational: boolean; autoClose: boolean; tagPrefix: string; ownershipFromTags: boolean } }
 
-const CONNECTED = ["tenable-io", "tenable-sc", "qualys", "crowdstrike", "sentinelone", "wiz", "aws", "okta", "azure-ad", "google-workspace", "jira", "servicenow", "github", "cisa-kev", "epss", "nvd", "slack", "teams"];
 const SOURCE_NAME: Record<string, string> = { "tenable-io": "Tenable.io", "tenable-sc": "Tenable.sc", qualys: "Qualys", crowdstrike: "CrowdStrike", sentinelone: "SentinelOne", wiz: "Wiz", okta: "Okta", "azure-ad": "Azure AD", "google-workspace": "Google Workspace", aws: "AWS IAM", github: "GitHub" };
 
 /** Entities by class an integration contributes, from the live data where it can be derived. */
@@ -724,36 +630,14 @@ export function entityCounts(id: string): Record<string, number> {
   if (id === "aws") out.UnifiedDevice = assets.filter((a) => a.deviceId?.startsWith("arn:aws")).length;
   if (id === "jira") out.Ticket = ticketsSlice.get().filter((t) => t.workflowId !== "wf-snow").length;
   if (id === "servicenow") out.Ticket = ticketsSlice.get().filter((t) => t.workflowId === "wf-snow").length;
-  if (id === "github" && !isLiveMode()) { out.CodeRepo = 214; out.Finding = (out.Finding ?? 0) + 1180; }
   if (id === "cisa-kev") out.ThreatIntel = vulnsSlice.get().filter((v) => v.kev).length;
   if (id === "epss" || id === "nvd") out.ThreatIntel = vulnsSlice.get().filter((v) => v.cve.startsWith("CVE")).length;
-  if (id === "slack" && !isLiveMode()) out.Notification = 1264;
-  if (id === "teams" && !isLiveMode()) out.Notification = 412;
   return out;
 }
 
-function seedIntegrations(): IntegrationState[] {
-  const r = mulberry32(9090);
-  return INTEGRATIONS.map((d) => {
-    const connected = CONNECTED.includes(d.id);
-    const instances: Instance[] = connected ? [{ id: `${d.id}-1`, name: d.id === "aws" ? "aws-prod (412938…)" : `${d.name} — production`, region: d.regions?.[0], schedule: d.category === "Threat intel" ? "daily" : pick(r, ["hourly", "daily"] as const), createdAt: daysAgo(int(r, 60, 400)), createdBy: pick(r, ["tapasvi@telecomsec.io", "sam.chen@telecomsec.io", "priya.nair@telecomsec.io"]), config: Object.fromEntries(d.fields.filter((f) => !f.secret).map((f) => [f.key, f.placeholder ?? `${f.key}-${int(r, 100, 999)}`])), enabled: true }] : [];
-    if (d.id === "aws") instances.push({ id: "aws-2", name: "aws-uat (998214…)", region: "eu-west-1", schedule: "daily", createdAt: daysAgo(120), createdBy: "sam.chen@telecomsec.io", config: { roleArn: "arn:aws:iam::998214000000:role/ReadOnly" }, enabled: true });
-    if (d.id === "tenable-sc") instances.push({ id: "tenable-sc-2", name: "Tenable.sc — Mumbai DC", schedule: "daily", createdAt: daysAgo(210), createdBy: "dan.okafor@telecomsec.io", config: { url: "https://tsc-mum.corp.local" }, enabled: true });
-    const jobs: SyncJob[] = [];
-    instances.forEach((inst) => {
-      const step = inst.schedule === "hourly" ? 1 / 24 : 1;
-      for (let k = 0; k < 12; k++) {
-        const failed = chance(r, 0.06);
-        jobs.push({ id: uid("job"), instanceId: inst.id, startedAt: daysAgo(0.02 + k * step + r() * 0.01), durationSec: int(r, 18, 900), created: failed ? 0 : int(r, 0, 60), updated: failed ? 0 : int(r, 40, 1500), deleted: failed ? 0 : int(r, 0, 12), status: failed ? "failed" : chance(r, 0.08) ? "partial" : "success", message: failed ? pick(r, ["401 Unauthorized: credential expired", "Rate limited by provider (429)", "Timed out after 15 minutes"]) : undefined });
-      }
-    });
-    jobs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-    return { id: d.id, connected, instances, jobs, lastSync: jobs[0]?.startedAt, settings: { ingestInformational: false, autoClose: true, tagPrefix: d.id, ownershipFromTags: d.category === "Cloud" } };
-  });
-}
 /** Live mode: nothing connected, no instances or sync history until the user adds them. */
 const emptyIntegrations = (): IntegrationState[] => INTEGRATIONS.map((d) => ({ id: d.id, connected: false, instances: [], jobs: [], settings: { ingestInformational: false, autoClose: true, tagPrefix: d.id, ownershipFromTags: d.category === "Cloud" } }));
-export const integrationsSlice = createSlice<IntegrationState[]>("platform.integrations", seedIntegrations, { live: emptyIntegrations });
+export const integrationsSlice = createSlice<IntegrationState[]>("platform.integrations", emptyIntegrations, { live: emptyIntegrations });
 export function patchIntegration(id: string, fn: (s: IntegrationState) => IntegrationState) {
   integrationsSlice.set((l) => l.map((s) => (s.id === id ? fn(s) : s)));
 }
@@ -766,13 +650,13 @@ export const NHI_TYPE_COLORS: Record<string, string> = {
 export const AI_PLATFORMS = ["Anthropic", "AWS SageMaker", "Foqal Agent", "Intercom", "OpenAI", "AWS Bedrock", "Cursor"];
 
 /* =========================================================================================
-   Backend connection (optional). Empty base URL = demo mode: every integration action is
-   simulated in the browser. When set (here, or VITE_API_BASE_URL at build time) the console
-   runs in live mode: it signs in and reads and writes the FastAPI backend (src/app/live).
-   The session token is kept in this browser (like the classic app) and dropped on a 401 or
-   sign-out. No credential is seeded.
+   Backend connection. The console always reads and writes the FastAPI backend (src/app/live):
+   the address set here, else VITE_API_BASE_URL at build time, else the origin the page came
+   from (the image serves the build and the API on one port). It signs in first. The session
+   token is kept in this browser (like the classic app) and dropped on a 401 or sign-out. No
+   credential is seeded.
    ========================================================================================= */
-export interface BackendConn { baseUrl: string; timeoutSec: number; lastCheck?: { at: string; ok: boolean; detail: string }; /** Ignore VITE_API_BASE_URL and stay on demo data. */ forceDemo?: boolean }
+export interface BackendConn { baseUrl: string; timeoutSec: number; lastCheck?: { at: string; ok: boolean; detail: string } }
 /** Seconds a request waits for the backend. Above the backend's own statement timeout (30 s), so a
  *  slow read ends with the server's explanation (a 503) rather than a bare client-side timeout. */
 export const DEFAULT_BACKEND_TIMEOUT_SEC = 45;
@@ -804,6 +688,10 @@ export function envBackendUrl(): string {
   }
   return v;
 }
+/** No address set and none built in: the API is where the page came from, under the console's prefix. */
+function sameOrigin(): string {
+  try { return window.location.origin + APP_BASE; } catch { return ""; }
+}
 /** A backend address saved before the one-port gateway as this page's own origin with no path ("http://vm:8080")
  *  means this console: it is now under the prefix ("http://vm:8080/vuln"), where the gateway sends /vuln/api. */
 function onThisPrefix(url: string): string {
@@ -816,15 +704,14 @@ function onThisPrefix(url: string): string {
 }
 export function backendBase(): string {
   const b = backendSlice.get();
-  const url = (b.baseUrl.trim() ? onThisPrefix(b.baseUrl.trim()) : "") || (b.forceDemo ? "" : envBackendUrl());
+  const url = (b.baseUrl.trim() ? onThisPrefix(b.baseUrl.trim()) : "") || envBackendUrl() || sameOrigin();
   return url.replace(/\/+$/, "");
 }
 export function isBackendUrl(u: string) { return /^https?:\/\/[^\s/]+/i.test(u.trim()); }
-export const DEMO_NOTE = "Demo mode: no backend connected";
 /** Fired when the backend answers 401 to a signed-in call: the token is dropped and the console shows sign-in. */
 export const SIGNED_OUT_EVENT = "tsuvm-live-signed-out";
 
-export interface BackendResult<T = unknown> { ok: boolean; status: number; data?: T; error?: string; demo?: boolean; ms?: number }
+export interface BackendResult<T = unknown> { ok: boolean; status: number; data?: T; error?: string; ms?: number }
 function fmtDetail(d: unknown): string {
   if (typeof d === "string") return d;
   if (Array.isArray(d)) return d.map((x) => (x && typeof x === "object" && "msg" in x ? `${((x as { loc?: unknown[] }).loc ?? []).slice(1).join(".")}: ${(x as { msg: string }).msg}` : String(x))).join("; ");
@@ -885,7 +772,6 @@ export async function backendFetch<T = unknown>(path: string, init: { method?: s
 }
 async function backendFetchOnce<T = unknown>(path: string, init: { method?: string; body?: unknown; timeoutSec?: number } = {}): Promise<BackendResult<T>> {
   const base = backendBase();
-  if (!base) return { ok: false, status: 0, demo: true, error: DEMO_NOTE };
   if (!isBackendUrl(base)) return { ok: false, status: 0, error: `"${base}" is not an http(s) URL` };
   const timeoutSec = init.timeoutSec ?? backendTimeoutSec();
   const ctrl = new AbortController();
@@ -930,7 +816,6 @@ async function backendFetchOnce<T = unknown>(path: string, init: { method?: stri
 export function backendUpload<T = unknown>(path: string, form: FormData | Blob, onProgress?: (sent: number, total: number) => void, timeoutSec = 3600,
   signal?: AbortSignal): Promise<BackendResult<T> & { detail?: string; aborted?: boolean }> {
   const base = backendBase();
-  if (!base) return Promise.resolve({ ok: false, status: 0, demo: true, error: DEMO_NOTE });
   if (!isBackendUrl(base)) return Promise.resolve({ ok: false, status: 0, error: `"${base}" is not an http(s) URL` });
   if (typeof XMLHttpRequest === "undefined") return backendFetch<T>(path, { method: "POST", body: form, timeoutSec });
   const started = Date.now();
@@ -972,7 +857,7 @@ export function backendUpload<T = unknown>(path: string, form: FormData | Blob, 
 }
 export async function checkBackend(): Promise<BackendResult<{ status: string }>> {
   const r = await backendFetch<{ status: string }>("/api/health");
-  if (!r.demo) backendSlice.set((b) => ({ ...b, lastCheck: { at: new Date().toISOString(), ok: r.ok, detail: r.ok ? `Healthy (${r.ms} ms)` : r.error ?? "failed" } }));
+  backendSlice.set((b) => ({ ...b, lastCheck: { at: new Date().toISOString(), ok: r.ok, detail: r.ok ? `Healthy (${r.ms} ms)` : r.error ?? "failed" } }));
   return r;
 }
 
@@ -1021,7 +906,7 @@ export const CS_CLOUDS: Record<CsCloud, string> = { "US-1": "https://api.crowdst
 export interface CsConfig { cloud: CsCloud; clientId: SecretStatus; clientSecret: SecretStatus; spotlight: boolean; hosts: boolean; intel: boolean; schedule: Schedule | "manual"; fullSync: boolean; telecomActors: string }
 
 export interface TeamsEvents { kev: boolean; critical: boolean; sla: boolean; ticket: boolean }
-export interface TeamsMessage { id: string; at: string; event: keyof TeamsEvents | "test"; title: string; mode: "demo" | "backend"; ok: boolean; detail?: string }
+export interface TeamsMessage { id: string; at: string; event: keyof TeamsEvents | "test"; title: string; mode: "backend"; ok: boolean; detail?: string }
 export interface TeamsConfig { mode: "webhook" | "workflow"; url: SecretStatus; channel: string; events: TeamsEvents; minRiskPct: number; mention: string; sent: TeamsMessage[] }
 
 export interface FocusConfigs { jira: JiraConfig; servicenow: SnowConfig; crowdstrike: CsConfig; teams: TeamsConfig }
@@ -1038,12 +923,14 @@ const VIT_STATES: SnowStateRow[] = [
   { state: "awaiting_implementation", label: "Awaiting Implementation", vulnStatus: "in_progress" }, { state: "deferred", label: "Deferred", vulnStatus: "risk_accepted" },
   { state: "resolved", label: "Resolved", vulnStatus: "resolved" }, { state: "closed", label: "Closed", vulnStatus: "resolved" },
 ];
-function seedFocus(): FocusConfigs {
+/** Neutral defaults with nothing configured (no account, secret or sent message); the backend's saved settings load over them. */
+function liveFocus(): FocusConfigs {
+  const none = { configured: false };
   return {
     jira: {
-      server: "https://your-site.atlassian.net", email: "vm-bot@telecomsec.io", token: { configured: true, hint: "••••demo", source: "demo" }, projectKey: "VMT", issueType: "Task",
+      server: "", email: "", token: none, projectKey: "VMT", issueType: "Task",
       syncIntervalSec: 300, channel: "jira", autoCreate: true, autoCreateMin: "High",
-      priorityMap: { Critical: "Highest", High: "High", Medium: "Medium", Low: "Low" }, labels: "telecomsec, vulnerability", componentsFrom: "lob", componentsFixed: "",
+      priorityMap: { Critical: "Highest", High: "High", Medium: "Medium", Low: "Low" }, labels: "vulnerability", componentsFrom: "lob", componentsFixed: "",
       fieldMap: [
         { id: "f1", source: "Case title", jiraField: "summary", transform: "[{priority}] {title}" },
         { id: "f2", source: "Case priority", jiraField: "priority", transform: "Priority mapping below" },
@@ -1056,34 +943,15 @@ function seedFocus(): FocusConfigs {
       ],
     },
     servicenow: {
-      instanceUrl: "https://your-instance.service-now.com", authType: "basic", username: "svc_telecomsec", password: { configured: true, hint: "••••demo", source: "demo" }, clientId: "", clientSecret: { configured: false },
+      instanceUrl: "", authType: "basic", username: "", password: none, clientId: "", clientSecret: none,
       table: "sn_vul_vulnerable_item", query: "active=true^assignment_groupISNOTEMPTY", assignmentGroups: {}, defaultGroup: "Vulnerability Management",
-      stateMap: { incident: INCIDENT_STATES, sn_vul_vulnerable_item: VIT_STATES }, intervalHours: 4, enabled: true,
+      stateMap: { incident: INCIDENT_STATES, sn_vul_vulnerable_item: VIT_STATES }, intervalHours: 4, enabled: false,
     },
-    crowdstrike: { cloud: "US-1", clientId: { configured: true, hint: "••••demo", source: "demo" }, clientSecret: { configured: true, hint: "••••demo", source: "demo" }, spotlight: true, hosts: true, intel: true, schedule: "hourly", fullSync: false, telecomActors: "LIGHT BASIN, VELVET CHOLLIMA, HAFNIUM" },
-    teams: {
-      mode: "workflow", url: { configured: true, hint: "••••demo", source: "demo" }, channel: "Security / Vulnerability alerts",
-      events: { kev: true, critical: true, sla: true, ticket: false }, minRiskPct: 70, mention: "@VM on-call",
-      sent: [
-        { id: "tm-1", at: daysAgo(0.4), event: "kev", title: "New KEV match: CVE-2025-24813 on 14 assets", mode: "demo", ok: true },
-        { id: "tm-2", at: daysAgo(1.3), event: "sla", title: "SLA breach: 3 critical cases past due (Packet Core Ops)", mode: "demo", ok: true },
-        { id: "tm-3", at: daysAgo(2.8), event: "critical", title: "Critical prioritized vulnerability: risk 91 on pgw-03", mode: "demo", ok: true },
-      ],
-    },
+    crowdstrike: { cloud: "US-1", clientId: none, clientSecret: none, spotlight: true, hosts: true, intel: true, schedule: "hourly", fullSync: false, telecomActors: "LIGHT BASIN, VELVET CHOLLIMA, HAFNIUM" },
+    teams: { mode: "workflow", url: none, channel: "Security / Vulnerability alerts", events: { kev: true, critical: true, sla: true, ticket: false }, minRiskPct: 70, mention: "", sent: [] },
   };
 }
-/** Live mode: the same defaults with nothing configured (no account, secret or sent message). */
-function liveFocus(): FocusConfigs {
-  const d = seedFocus();
-  const none = { configured: false };
-  return {
-    jira: { ...d.jira, server: "", email: "", token: none, labels: "vulnerability" },
-    servicenow: { ...d.servicenow, instanceUrl: "", username: "", password: none, enabled: false },
-    crowdstrike: { ...d.crowdstrike, clientId: none, clientSecret: none },
-    teams: { ...d.teams, url: none, mention: "", sent: [] },
-  };
-}
-export const focusConfigSlice = createSlice<FocusConfigs>("platform.focusConfig", seedFocus, { live: liveFocus });
+export const focusConfigSlice = createSlice<FocusConfigs>("platform.focusConfig", liveFocus, { live: liveFocus });
 export function patchFocus<K extends FocusId>(id: K, fn: (c: FocusConfigs[K]) => FocusConfigs[K]) {
   focusConfigSlice.set((s) => ({ ...s, [id]: fn(s[id]) }));
 }
@@ -1146,26 +1014,7 @@ export const RISKY_REASON: Partial<Record<SvcCategory, string>> = {
   Management: "Management plane reachable from the internet", Signalling: "Telecom signalling port exposed",
   Database: "Database listener exposed", "File sharing": "File sharing exposed",
 };
-const TLS_PORTS = new Set([443, 8443, 636, 5061, 6443]);
-const LOB_ZONE: Record<string, string> = { "Core Network": "core.telecomsec.io", "Radio Access": "ran.telecomsec.io", "Enterprise IT": "corp.telecomsec.io", "Cloud Platform": "apps.telecomsec.io", "Billing & BSS": "billing.telecomsec.io", "Capital Markets": "markets.telecomsec.io" };
-const ISSUERS = ["DigiCert TLS RSA SHA256 2020 CA1", "Let's Encrypt R11", "Sectigo RSA Domain Validation", "TelecomSec Internal CA G2", "GlobalSign GCC R3 DV TLS CA 2020"];
 
-function baselinePorts(a: Asset): number[] {
-  const nt = (a.nodeType ?? "").toLowerCase();
-  if (/hss|pcrf|dra/.test(nt)) return [443, 3868, 22, 161];
-  if (/mme|amf/.test(nt)) return [443, 3868, 2123, 22];
-  if (/sgw|pgw|smf|upf/.test(nt)) return [2123, 2152, 443, 161, 22];
-  if (/ims/.test(nt)) return [5060, 5061, 443, 22];
-  if (/enodeb|gnodeb|bbu|son|oss/.test(nt)) return [443, 830, 161, 22, 2905];
-  if (/domain controller/.test(nt)) return [443, 389, 636, 3389];
-  if (/mail/.test(nt)) return [443, 25, 3389];
-  if (/file server/.test(nt)) return [443, 445, 3389];
-  if (/workstation|laptop/.test(nt)) return [3389, 5900, 443];
-  if (/k8s|ingress/.test(nt)) return [443, 6443, 8080];
-  if (/ci runner|cloud vm/.test(nt)) return [443, 22, 9200, 8443];
-  if (/billing|charging|crm|mediation/.test(nt)) return [443, 1521, 8443, 22];
-  return [443, 8443, 22, 6379];
-}
 
 export interface TlsCert { id: string; assetId: string; host: string; port: number; issuer: string; expiresAt: string; daysLeft: number; selfSigned: boolean }
 export interface ExposedService {
@@ -1189,21 +1038,14 @@ export function buildAttackSurface(assets: Asset[], findings: Finding[], scored:
   for (const f of findings) { const l = fByAsset.get(f.assetId); if (l) l.push(f); else fByAsset.set(f.assetId, [f]); }
   const exposed: ExposedAsset[] = [];
   const certs: TlsCert[] = [];
-  const lobIdx = (l: string) => Math.max(0, Object.keys(LOB_ZONE).indexOf(l));
   // Live mode shows only what the data says: the host's own name and IP and the ports a scan found.
-  const live = isLiveMode();
   for (const a of assets) {
     if (a.class !== "UnifiedDevice" || !a.public) continue;
-    const h = hashNum(a.id);
-    const nets = ["203.0.113", "198.51.100", "192.0.2"];
-    const publicIp = live ? a.ip ?? "" : `${nets[lobIdx(a.lob) % 3]}.${1 + Math.floor(h * 253)}`;
-    const zone = LOB_ZONE[a.lob] ?? "telecomsec.io";
-    const fqdn = live ? (a.hostname ?? a.displayName).toLowerCase() : `${(a.hostname ?? a.displayName).toLowerCase().replace(/[^a-z0-9-]/g, "-")}.${zone}`;
+    const publicIp = a.ip ?? "";
+    const fqdn = (a.hostname ?? a.displayName).toLowerCase();
     const mine = (fByAsset.get(a.id) ?? []).filter((f) => f.state === "open");
     const portSet = new Map<number, Finding[]>();
     for (const f of mine) { if (!f.port) continue; const l = portSet.get(f.port) ?? []; l.push(f); portSet.set(f.port, l); }
-    const base = live ? [] : baselinePorts(a);
-    base.forEach((p, i) => { if (!portSet.has(p) && (i === 0 || hashNum(a.id + ":" + p) < 0.55)) portSet.set(p, []); });
     const services: ExposedService[] = [];
     for (const [port, fs] of portSet) {
       const wk = WELL_KNOWN[port] ?? { svc: "service", proto: "tcp" as const, cat: "Other" as SvcCategory };
@@ -1212,13 +1054,7 @@ export function buildAttackSurface(assets: Asset[], findings: Finding[], scored:
       const detected = fs.map((f) => Date.parse(f.detectedAt)).filter(Number.isFinite);
       const firstSeen = detected.length ? new Date(Math.min(...detected)).toISOString() : new Date(NOW - Math.round(3 + hashNum(a.id + "/" + port) * 240) * DAY).toISOString();
       const risky = !!RISKY_REASON[wk.cat] || port === 23;
-      let tls: TlsCert | undefined;
-      if (TLS_PORTS.has(port) && !live) {
-        const hh = hashNum(a.id + "#" + port);
-        const daysLeft = Math.round(hh * 420 - 25);
-        tls = { id: `${a.id}-${port}`, assetId: a.id, host: port === 443 ? fqdn : `${fqdn}:${port}`, port, issuer: ISSUERS[Math.floor(hashNum(a.id + "iss") * ISSUERS.length)], expiresAt: new Date(NOW + daysLeft * DAY).toISOString(), daysLeft, selfSigned: hh > 0.9 };
-        certs.push(tls);
-      }
+      const tls: TlsCert | undefined = undefined;
       services.push({ key: `${a.id}:${port}`, assetId: a.id, port, proto: wk.proto, service: wk.svc, category: wk.cat, risky, reason: port === 23 ? "Cleartext management protocol" : RISKY_REASON[wk.cat], firstSeen, vulnIds, worstSeverity: worst, tls, fromScan: fs.length > 0 });
     }
     services.sort((x, y) => Number(y.risky) - Number(x.risky) || (SEV_RANK_AS[y.worstSeverity ?? ""] ?? 0) - (SEV_RANK_AS[x.worstSeverity ?? ""] ?? 0) || x.port - y.port);
@@ -1229,14 +1065,7 @@ export function buildAttackSurface(assets: Asset[], findings: Finding[], scored:
   exposed.sort((x, y) => y.maxRisk - x.maxRisk);
   const services = exposed.flatMap((e) => e.services);
   const domains: DomainRow[] = exposed.filter((e) => e.fqdn).map((e) => ({ fqdn: e.fqdn, zone: e.fqdn.split(".").slice(1).join("."), assetId: e.asset.id, ip: e.publicIp, lob: e.asset.lob, record: "A" as const, tls: e.services.find((s) => s.port === 443)?.tls, status: "live" as const, firstSeen: e.firstExposed }));
-  const apex: DomainRow[] = live ? [] : [
-    { fqdn: "telecomsec.io", zone: "telecomsec.io", record: "A", ip: "203.0.113.10", status: "live", firstSeen: daysAgo(2400) },
-    { fqdn: "www.telecomsec.io", zone: "telecomsec.io", record: "CNAME", target: "telecomsec.io", status: "live", firstSeen: daysAgo(2400) },
-    { fqdn: "my.telecomsec.io", zone: "telecomsec.io", record: "CNAME", target: "selfcare.billing.telecomsec.io", lob: "Billing & BSS", status: "live", firstSeen: daysAgo(900) },
-    { fqdn: "old-vpn.corp.telecomsec.io", zone: "corp.telecomsec.io", record: "CNAME", target: "vpn-legacy.cloudapp.example.net", lob: "Enterprise IT", status: "dangling", firstSeen: daysAgo(1300) },
-    { fqdn: "promo-2023.telecomsec.io", zone: "telecomsec.io", record: "CNAME", target: "promo-2023.storage.example.net", status: "dangling", firstSeen: daysAgo(700) },
-    { fqdn: "status.apps.telecomsec.io", zone: "apps.telecomsec.io", record: "CNAME", target: "statuspage.example.org", lob: "Cloud Platform", status: "live", firstSeen: daysAgo(400) },
-  ];
+  const apex: DomainRow[] = [];
   const out = { exposed, services, certs: certs.sort((x, y) => x.daysLeft - y.daysLeft), domains: [...apex, ...domains] };
   asCache = { k, out };
   return out;

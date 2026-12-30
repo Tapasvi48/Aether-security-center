@@ -26,7 +26,7 @@ CQLQ = re.compile(r"\b(cql|lql|logscale|ng-?siem|event search|hunting query|hunt
                   r"query (?:for|to find)|hunt for|threat hunt|telemetry)\b", re.I)
 NOT_CQL = re.compile(r"\b(detections?|alerts?|incidents?|vulnerab\w*|cves?|patch\w*|offline|stale|sensor version|contained|rfm|reduced functionality|"
                      r"actors?|adversary|custom iocs?|lob|exposed|exposure|riskiest|risk|owner|owns|timeline|posture|coverage|edr|spotlight)\b", re.I)
-DET_ID = re.compile(r"\b(demo:[\w:.-]+|[a-f0-9]{32}:ind:[\w:-]+|ldt:[a-f0-9]{32}:\d+)\b", re.I)
+DET_ID = re.compile(r"\b([a-f0-9]{32}:ind:[\w:-]+|ldt:[a-f0-9]{32}:\d+)\b", re.I)
 
 
 @db.schema_once  # once per database / schema, not per request (each CREATE counted as a write)

@@ -96,10 +96,3 @@ analyst_id?}`) pick the least-loaded **Active** analyst with spare capacity. Bot
 
 Tables: `attendance_log` (one row per status; `ended_at` NULL = current), `attendance_leave`. Columns added to
 `splunk_analysts`: `status_until`, `status_by`, `login`.
-
-## Sample data
-
-`DEMO=1` adds three analysts to the five-person roster (8 in all), linked to their emails. It also adds about a day and
-a half of status history relative to the current time: shifts, tea and lunch breaks (some auto-returned), stand-ups,
-incident work, one analyst in training, one in a meeting, one on break, one off shift, one on planned leave today. Leave
-is also planned in the coming weeks.

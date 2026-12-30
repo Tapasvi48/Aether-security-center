@@ -9,7 +9,7 @@ from collections import OrderedDict
 
 from fastapi import APIRouter, Request
 
-from . import config, db
+from . import db
 from .params import int_list
 from .exporter import xlsx_response
 
@@ -185,7 +185,7 @@ def _summary(c):
     lobs = db.rows(c, """SELECT l.id, l.name, COUNT(*) n FROM spotlight_vulns s JOIN host_map hm ON hm.aid=s.aid JOIN lobs l ON l.id=hm.lob_id
                          GROUP BY l.id ORDER BY n DESC""")
     return {**{k: (v or 0) if k != "fetched_at" else v for k, v in s.items()}, "in_scanner": both, "spotlight_only": only_spot,
-            "lobs": lobs, "demo": config.DEMO}
+            "lobs": lobs}
 
 
 @router.get("/api/spotlight")

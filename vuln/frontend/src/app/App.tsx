@@ -1,9 +1,7 @@
 /**
- * TelecomSec UVM console. With no backend configured it runs entirely in the browser on seeded
- * data, so it can be hosted as a static page (demo mode). With a backend URL (Settings →
- * Integrations → Backend connection, or VITE_API_BASE_URL at build time) it runs in live mode:
- * sign-in first, then every vulnerability management and prioritization screen reads and writes
- * the FastAPI backend (src/app/live).
+ * TelecomSec UVM console: sign-in first, then every vulnerability management and prioritization
+ * screen reads and writes the FastAPI backend (src/app/live) - the page's own origin, or the
+ * address in Settings → Integrations → Backend connection / VITE_API_BASE_URL at build time.
  */
 import { MemoryRouter, Navigate, Route, Routes } from "react-router-dom";
 import "./styles/app.css";
@@ -47,8 +45,7 @@ export function ConsoleRoutes() {
 }
 
 export function ConsoleApp() {
-  const live = initMode();
-  if (!live) return <ConsoleRoutes />;
+  initMode();
   return (
     <LiveGate
       console={(s) => <LiveSessionCtx.Provider value={s}><ConsoleRoutes /></LiveSessionCtx.Provider>}

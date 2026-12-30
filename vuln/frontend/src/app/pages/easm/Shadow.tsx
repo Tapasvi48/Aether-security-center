@@ -26,13 +26,12 @@ export function ShadowPage() {
   const [sp, setSp] = useSearchParams();
   const nav = useNavigate();
   const ea = useEa();
-  const remote = ea.mode === "remote";
   const raw = sp.get("tab");
-  const unv = useEaGet<UnvData>(remote ? "/hosts?attribution=unverified&size=5000" : null, 60_000);
+  const unv = useEaGet<UnvData>("/hosts?attribution=unverified&size=5000", 60_000);
   if (raw === "recon") return <Navigate to="/easm/discovery?tab=recon" replace />;
   const tab = ((["shadow", "takeovers", "leaked", "identities"] as Tab[]).find((t) => t === raw) ?? "shadow") as Tab;
   const go = (t: Tab) => setSp(t === "shadow" ? {} : { tab: t });
-  const unvIps = remote ? unv.data?.total ?? 0 : ea.hosts.filter((h) => h.surface === "external" && h.attribution === "unverified").length;
+  const unvIps = unv.data?.total ?? 0;
   const unclaimed = ea.subdomains.filter((s) => s.live && s.attribution === "unverified").length;
   const openTo = ea.takeovers.filter((t) => t.state === "open");
   const confirmed = openTo.filter((t) => t.fingerprint === "confirmed").length;
@@ -47,8 +46,8 @@ export function ShadowPage() {
         <Stat label="Unattributed IPs" icon="cpu" value={fmtN(unvIps)} tone={unvIps ? "high" : undefined} sub="nobody has said who owns them" onClick={() => go("shadow")} active={tab === "shadow"} />
         <Stat label="Unclaimed live names" icon="globe" value={fmtN(unclaimed)} sub="sub-domains that answer" onClick={() => go("shadow")} />
         <Stat label="Takeover risk" icon="alert" value={fmtN(openTo.length)} tone={confirmed ? "crit" : openTo.length ? "high" : undefined} sub={`${fmtN(confirmed)} confirmed`} onClick={() => go("takeovers")} active={tab === "takeovers"} />
-        <Stat label={remote ? "Leaked accounts" : "Leaked accounts to reset"} icon="key" value={fmtN(newLeaks.length)} tone={privLeaks ? "crit" : newLeaks.length ? "high" : undefined} sub={`${fmtN(privLeaks)} privileged`} onClick={() => go("leaked")} active={tab === "leaked"} />
-        {(!remote || ea.cloud.length > 0) && <Stat label="Unsanctioned cloud" icon="cloud" value={fmtN(unsanctioned)} tone={unsanctioned ? "high" : undefined} sub="outside managed accounts" onClick={() => go("shadow")} />}
+        <Stat label={"Leaked accounts"} icon="key" value={fmtN(newLeaks.length)} tone={privLeaks ? "crit" : newLeaks.length ? "high" : undefined} sub={`${fmtN(privLeaks)} privileged`} onClick={() => go("leaked")} active={tab === "leaked"} />
+        {(ea.cloud.length > 0) && <Stat label="Unsanctioned cloud" icon="cloud" value={fmtN(unsanctioned)} tone={unsanctioned ? "high" : undefined} sub="outside managed accounts" onClick={() => go("shadow")} />}
       </StatStrip>
       <Tabs value={tab} onChange={go} tabs={[
         { value: "shadow", label: "Unattributed assets", count: unvIps + unclaimed + unsanctioned },
@@ -69,7 +68,6 @@ export function ShadowPage() {
 interface UnvRow { id: string; ip: string; hostname: string; org: string; asn: string; country: string; risk: number; ports: number; firstSeen?: string; inv: "yes" | "no" | "unknown"; edr: string; host?: EaHost }
 function ShadowIt({ unv }: { unv: Got<UnvData> }) {
   const ea = useEa();
-  const remote = ea.mode === "remote";
   const toast = useToast();
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<string[]>([]);
@@ -78,14 +76,12 @@ function ShadowIt({ unv }: { unv: Got<UnvData> }) {
   const [state, setState] = useState<string[]>(["unsanctioned"]);
   const hostByIp = useMemo(() => new Map(ea.hosts.filter((h) => h.surface === "external").map((h) => [h.ip, h])), [ea.hosts]);
   const openPorts = useMemo(() => { const m = new Map<string, number>(); for (const p of ea.ports) if (p.state === "open") m.set(p.hostId, (m.get(p.hostId) ?? 0) + 1); return m; }, [ea.ports]);
-  const hosts: UnvRow[] = useMemo(() => remote
-    ? (unv.data?.rows ?? []).map((r) => {
+  const hosts: UnvRow[] = useMemo(() => (unv.data?.rows ?? []).map((r) => {
       const x = r as SrvHostRow & { hostname?: string; org?: string; asn?: string; country?: string; open_ports?: number; ports?: unknown[] };
       const h = hostByIp.get(r.ip);
       return { id: h?.id ?? hostIdFor(r.ip), ip: r.ip, hostname: x.hostname ?? "", org: x.org ?? "", asn: x.asn ?? "", country: x.country ?? "", risk: r.risk ?? 0, ports: x.open_ports ?? x.ports?.length ?? 0, firstSeen: r.first_seen, inv: r.asset ? "yes" : "no", edr: (r.asset?.edr_status || "unknown").toLowerCase(), host: h };
-    })
-    : ea.hosts.filter((h) => h.surface === "external" && h.attribution === "unverified").map((h) => ({ id: h.id, ip: h.ip, hostname: h.hostname, org: h.org, asn: h.asn, country: h.country, risk: h.risk, ports: openPorts.get(h.id) ?? 0, firstSeen: h.firstSeen, inv: "unknown" as const, edr: "unknown", host: h })),
-  [remote, unv.data, ea.hosts, openPorts, hostByIp]);
+    }),
+  [true, unv.data, ea.hosts, openPorts, hostByIp]);
   const ql = q.toLowerCase();
   const shownHosts = hosts.filter((h) => !q || `${h.ip} ${h.hostname} ${h.org} ${h.asn}`.toLowerCase().includes(ql));
   const mark = async (a: Attribution) => {
@@ -105,7 +101,7 @@ function ShadowIt({ unv }: { unv: Got<UnvData> }) {
     { key: "n", header: "Network", sort: (h) => h.org, render: (h) => <Cell sub={h.asn}>{h.org || "—"}</Cell> },
     { key: "c", header: "Country", sort: (h) => h.country, render: (h) => <span className="small">{h.country || "—"}</span> },
     { key: "p", header: "Open ports", sort: (h) => h.ports, render: (h) => <span className="mono small">{h.ports}</span> },
-    { key: "inv", header: "Console", sort: (h) => h.inv, render: (h) => <span className="row" style={{ gap: 4 }}><InvPill s={h.inv} />{h.inv === "yes" && <EdrPill s={h.edr} />}</span>, hidden: !remote },
+    { key: "inv", header: "Console", sort: (h) => h.inv, render: (h) => <span className="row" style={{ gap: 4 }}><InvPill s={h.inv} />{h.inv === "yes" && <EdrPill s={h.edr} />}</span>, hidden: false },
     { key: "f", header: "First seen", sort: (h) => h.firstSeen ?? "", render: (h) => <Ago at={h.firstSeen} /> },
   ];
   const cloud = ea.cloud.filter((c) => (!q || `${c.name} ${c.account} ${c.kind} ${c.issue ?? ""}`.toLowerCase().includes(ql))
@@ -146,9 +142,9 @@ function ShadowIt({ unv }: { unv: Got<UnvData> }) {
       </Card>
       <Card title="Names that answer but nobody owns" sub="Decide who owns each one; owned names are scanned on the parent seed's schedule">
         <DataTable rows={unverified} columns={sCols} rowKey={(s) => s.id} onRowClick={(s) => openEntity("subdomain", s.id)} initialSort={{ key: "f", dir: "desc" }} pageSize={10} dense empty={<div className="ea-empty-sm"><Icon name="checkCircle" size={16} /> Every live sub-domain has an owner.</div>} />
-        {remote && <div className="ea-inv-note" style={{ padding: "6px 14px" }}>The server returns at most 500 sub-domains per request, so a very large estate may show only part of the list.</div>}
+        <div className="ea-inv-note" style={{ padding: "6px 14px" }}>The server returns at most 500 sub-domains per request, so a very large estate may show only part of the list.</div>
       </Card>
-      {(!remote || ea.cloud.length > 0) && (
+      {(ea.cloud.length > 0) && (
         <Card title="Cloud resources outside the CMDB" sub="Public endpoints attributed to the operator through certificates, DNS and account IDs">
           <DataTable rows={cloud} columns={cols} rowKey={(c) => c.id} onRowClick={(c) => openEntity("cloud", c.id)} initialSort={{ key: "r", dir: "desc" }} pageSize={15} dense
             toolbar={<div className="ea-toolbar">
@@ -158,7 +154,7 @@ function ShadowIt({ unv }: { unv: Got<UnvData> }) {
             empty={<div className="ea-empty-sm">No cloud resources match.</div>} />
         </Card>
       )}
-      {remote && !ea.cloud.length && <div className="ea-inv-note">The EASM server does not inventory cloud accounts. Cloud-hosted IPs still appear in the inventory with their provider.</div>}
+      {!ea.cloud.length && <div className="ea-inv-note">The EASM server does not inventory cloud accounts. Cloud-hosted IPs still appear in the inventory with their provider.</div>}
     </>
   );
 }
@@ -234,13 +230,11 @@ function Takeovers() {
 /* ---------------------------------------------------------------- leaked credentials */
 function Leaked() {
   const ea = useEa();
-  const remote = ea.mode === "remote";
   const toast = useToast();
-  const [st, setSt] = useState<string[]>(remote ? [] : ["new"]);
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<string[]>([]);
   const [imp, setImp] = useState(false);
-  const rows = ea.leaked.filter((l) => (remote || !st.length || st.includes(l.status ?? "new")) && (!q || `${l.account} ${l.source}`.toLowerCase().includes(q.toLowerCase())));
+  const rows = ea.leaked.filter((l) => (!q || `${l.account} ${l.source}`.toLowerCase().includes(q.toLowerCase())));
   const ids = new Set(ea.identities.filter((i) => i.privileged).map((i) => i.value.toLowerCase()));
   const priv = (l: LeakedCred) => l.privileged || ids.has(l.account.toLowerCase());
   const set = (s: NonNullable<LeakedCred["status"]>) => { const r = setLeakedStatus(sel, s); toast(r.message, r.ok ? "check" : "alert"); setSel([]); };
@@ -250,20 +244,19 @@ function Leaked() {
     { key: "e", header: "Exposure", sort: (l) => l.exposure ?? "unknown", render: (l) => <span className={`ea-pill ${l.exposure === "plaintext" || l.exposure === "cookie" ? "bad" : ""}`}>{cap(l.exposure ?? "unknown")}</span> },
     { key: "s", header: "Breach / source", sort: (l) => l.source, render: (l) => <Cell>{l.source}</Cell> },
     { key: "d", header: "Breach date", sort: (l) => l.breachDate, render: (l) => <span className="small">{l.breachDate ? dateShort(l.breachDate) : "—"}</span> },
-    { key: "st", header: "Status", sort: (l) => l.status ?? "new", render: (l) => <span className={`ea-pill ${(l.status ?? "new") === "new" ? "demo" : l.status === "reset" ? "live" : ""}`}>{l.status === "reset" ? "Password reset" : cap(l.status ?? "new")}</span>, hidden: remote },
+    { key: "st", header: "Status", sort: (l) => l.status ?? "new", render: (l) => <span className={`ea-pill ${(l.status ?? "new") === "new" ? "demo" : l.status === "reset" ? "live" : ""}`}>{l.status === "reset" ? "Password reset" : cap(l.status ?? "new")}</span>, hidden: true },
     { key: "f", header: "Imported", sort: (l) => l.firstSeen, render: (l) => <Ago at={l.firstSeen} /> },
   ];
   return (
     <>
-      <div className="callout info"><Icon name="key" size={18} style={{ marginTop: 2 }} /><div className="small" style={{ color: "var(--ink-2)" }}>Accounts on the operator's domains that appear in breach data. Only the address, breach name, date and exposure type are kept, never the password. Force a reset and confirm MFA for each.{remote ? " The EASM server keeps no reset status, so track resets in your ticketing system." : " Then mark it reset."}</div></div>
-      {sel.length > 0 && !remote && <div className="ea-bulk"><span className="strong">{sel.length} selected</span>
+      <div className="callout info"><Icon name="key" size={18} style={{ marginTop: 2 }} /><div className="small" style={{ color: "var(--ink-2)" }}>Accounts on the operator's domains that appear in breach data. Only the address, breach name, date and exposure type are kept, never the password. Force a reset and confirm MFA for each.{" The EASM server keeps no reset status, so track resets in your ticketing system."}</div></div>
+      {sel.length > 0 && false && <div className="ea-bulk"><span className="strong">{sel.length} selected</span>
         <button className="btn sm primary" onClick={() => set("reset")}><Icon name="check" size={13} />Password reset done</button>
         <button className="btn sm" onClick={() => set("ignored")}>Ignore (account gone)</button>
         <button className="btn sm" onClick={() => set("new")}>Reopen</button>
         <span className="spacer" /><button className="btn sm ghost" onClick={() => setSel([])}>Clear</button></div>}
-      <DataTable rows={rows} columns={cols} rowKey={(l) => l.id} selectable={!remote} selected={sel} onSelectedChange={setSel} initialSort={{ key: "p", dir: "desc" }} pageSize={25} dense
+      <DataTable rows={rows} columns={cols} rowKey={(l) => l.id} selectable={false} selected={sel} onSelectedChange={setSel} initialSort={{ key: "p", dir: "desc" }} pageSize={25} dense
         toolbar={<div className="ea-toolbar"><SearchInput value={q} onChange={setQ} placeholder="Account or breach" />
-          {!remote && <FilterChip label="Status" options={(["new", "reset", "ignored"] as const).map((s) => ({ value: s, label: s === "reset" ? "Password reset" : cap(s), count: ea.leaked.filter((l) => (l.status ?? "new") === s).length }))} selected={st} onChange={setSt} />}
           <span className="spacer" />
           <CopyMenu what="leaked accounts" rows={() => rows.map((l) => ({ account: l.account, privileged: priv(l), exposure: l.exposure ?? "unknown", source: l.source, breach_date: l.breachDate, status: l.status ?? "new" }))} />
           <button className="btn sm" onClick={() => setImp(true)}><Icon name="upload" size={13} />Import breach data</button></div>}

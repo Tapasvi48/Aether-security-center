@@ -12,7 +12,7 @@ import { chipValues, PROP_BY_KEY, PROPS, relationshipGraph, resolveProp, sharedI
 import { columnsFor, csvRows, headerFor, HostType, renderCell } from "./cells";
 import { RelationshipGraph } from "./Graph";
 import { termToText } from "./query";
-import { isLive, liveSaveAssets } from "../../live/writes";
+import { liveSaveAssets } from "../../live/writes";
 import { LiveAssets } from "../../live/LiveAssets";
 
 export type ExplorerView = "all" | "devices" | "identities" | "vulnerabilities";
@@ -77,7 +77,7 @@ function lastSeenOk(sel: string, iso: unknown) {
  */
 export function Explorer({ view }: { view: ExplorerView }) {
   const [mode, setMode] = useLocalState<"all" | "explorer">("assets.live.mode", "all");
-  if (!isLive() || (view !== "all" && view !== "devices")) return <EntityExplorer view={view} />;
+  if ((view !== "all" && view !== "devices")) return <EntityExplorer view={view} />;
   const modeSwitch = (
     <Seg size="sm" value={mode} onChange={setMode} options={[{ value: "all", label: "Every asset" }, { value: "explorer", label: "Explorer" }]} />
   );
@@ -218,7 +218,7 @@ function EntityExplorer({ view, modeSwitch }: { view: ExplorerView; modeSwitch?:
     const ids = new Set(selected);
     assetsSlice.set((list) => list.map((a) => (ids.has(a.id) ? fn(a) : a)));
     // Live mode: fields the backend stores are saved there (scores follow at the next prioritization run).
-    if (live && isLive()) void liveSaveAssets([...ids], live);
+    if (live) void liveSaveAssets([...ids], live);
   };
 
   return (

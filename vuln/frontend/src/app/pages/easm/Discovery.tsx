@@ -2,9 +2,9 @@ import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { PageHeader, Tabs, useToast } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { settingsSlice, dnsSlice, ipNum, parseScope } from "../../data/easm";
+import { settingsSlice, ipNum, parseScope } from "../../data/easm";
 import { EaFrame } from "./frame";
-import { useColl, useEaMode } from "./store";
+import { useColl } from "./store";
 import { fmtN } from "./common";
 import { saveSettings } from "./actions";
 import { SeedsTab } from "./seeds";
@@ -16,18 +16,15 @@ type Tab = "seeds" | "review" | "recon" | "exclusions" | "asn" | "dns";
 export function DiscoveryPage() {
   const [sp, setSp] = useSearchParams();
   const tab = ((["seeds", "review", "recon", "exclusions", "asn", "dns"] as Tab[]).find((t) => t === sp.get("tab")) ?? "seeds") as Tab;
-  const mode = useEaMode();
   const targets = useColl("targets").rows;
   const cands = useColl("candidates").rows;
-  const dns = dnsSlice.use();
   const excl = String(settingsSlice.use().scan_exclusions ?? "");
   const recon = useColl("recon").rows;
-  const remote = mode === "remote";
-  const candCounts = useEaGet<{ counts: Record<string, number> }>(remote ? "/attribution/candidates?status=pending&min_score=101" : null, 30_000);
-  const reconTotal = useEaGet<{ total: number }>(remote ? "/recon/events?size=1" : null, 60_000);
-  const pending = remote ? candCounts.data?.counts?.pending ?? cands.filter((c) => c.status === "pending").length : cands.filter((c) => c.status === "pending").length;
-  const owned = remote ? candCounts.data?.counts?.owned ?? 0 : cands.filter((c) => c.status === "accepted").length;
-  const leads = remote ? reconTotal.data?.total ?? recon.length : recon.length;
+  const candCounts = useEaGet<{ counts: Record<string, number> }>("/attribution/candidates?status=pending&min_score=101", 30_000);
+  const reconTotal = useEaGet<{ total: number }>("/recon/events?size=1", 60_000);
+  const pending = candCounts.data?.counts?.pending ?? cands.filter((c) => c.status === "pending").length;
+  const owned = candCounts.data?.counts?.owned ?? 0;
+  const leads = reconTotal.data?.total ?? recon.length;
   const blocked = targets.filter((t) => t.status === "blocked").length;
   const exclN = excl.split(/[,\n]/).filter((x) => x.trim()).length;
   const go = (t: Tab) => setSp(t === "seeds" ? {} : { tab: t });
@@ -47,7 +44,7 @@ export function DiscoveryPage() {
         { value: "recon", label: "Recon intelligence", count: leads },
         { value: "exclusions", label: "Exclusions", count: exclN },
         { value: "asn", label: "ASN lookup" },
-        { value: "dns", label: "DNS & mail", count: remote ? undefined : dns.length },
+        { value: "dns", label: "DNS & mail", count: undefined },
       ]} />
       {tab === "seeds" && <SeedsTab />}
       {tab === "review" && <AttributionTab />}

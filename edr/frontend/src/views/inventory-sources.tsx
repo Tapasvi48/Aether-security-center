@@ -13,14 +13,13 @@ import { SimpleTable } from "@/components/data-table";
 const ICON: Record<string, any> = { manual: Upload, servicenow: Database, jaspersoft: FileText };
 const STATUS: Record<string, [any, string]> = {
   connected: ["good", "Connected"], empty: ["warn", "No uploads yet"], planned: ["neutral", "Planned"],
-  error: ["crit", "Error"], untested: ["warn", "Not tested"], off: ["neutral", "Not configured"], sample: ["good", "Sample data"],
+  error: ["crit", "Error"], untested: ["warn", "Not tested"], off: ["neutral", "Not configured"],
 };
 const INTERVALS: [string, string][] = [["60", "Every hour"], ["180", "Every 3 hours"], ["360", "Every 6 hours"], ["720", "Every 12 hours"], ["1440", "Once a day"], ["0", "Manual only"]];
 
 function snStatus(sn: any): string {
   if (!sn) return "off";
   const st = sn.state || {};
-  if (sn.demo) return "sample";
   if (!st.configured) return "off";
   if (st.connected) return "connected";
   return st.last_ok === false ? "error" : "untested";
@@ -156,7 +155,6 @@ function ServiceNowSheet({ s, tab, setTab, onClose }: { s: any; tab: string; set
         <Button size="sm" onClick={doTest} loading={busy === "test"} disabled={!!busy}>Save & test</Button>
         <Button size="sm" variant="primary" onClick={save} loading={busy === "save"} disabled={!!busy}><Save /> Save</Button>
       </>}>
-      {s.demo && <Callout className="mb-3">Sample data mode: the CMDB is simulated — nothing is called. Settings can still be edited.</Callout>}
       <Tabs value={tab} onChange={setTab} tabs={[{ id: "connection", label: "Connection" }, { id: "map", label: "Field map" }, { id: "lob", label: "LOB rules" }, { id: "runs", label: "Sync log" }]} />
       {tab === "connection" && (
         <div className="space-y-3">

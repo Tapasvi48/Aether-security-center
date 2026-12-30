@@ -57,18 +57,16 @@ Uses whatever is installed, automatically:
 | **nuclei** | non-intrusive templates against discovered services (needs `nuclei -update-templates`; the pipeline says out loud when templates are absent) |
 | httpx / naabu / masscan | faster web + port probing when present |
 
-The simulator that produces fake discovery results runs **only** when `EASM_DEMO` is set explicitly (for exploring
-the UI on sample data). In a normal deployment a missing engine is reported as skipped — the scan log and the
-connector tests say so, and no findings are invented to fill the gap.
+There is no simulator and no sample-data mode: a missing engine is reported as skipped — the scan log and the connector
+tests say so, and no findings are invented to fill the gap.
 
 ## Run
 
 ```bash
 ./easm/run.sh            # real scanning (needs nmap on PATH); http://127.0.0.1:8770
-./easm/run.sh --demo     # simulated results + asset context from data/demo.db
 ```
 
-Environment: `EASM_PORT` (default 8770), `EASM_DB_PATH` (default `easm/data/easm.db`), `EASM_DEMO=1` forces the simulator,
+Environment: `EASM_PORT` (default 8770), `EASM_DB_PATH` (default `easm/data/easm.db`),
 `EASM_CONSOLE_DB` sets the read-only console database for asset context.
 
 ## Interface

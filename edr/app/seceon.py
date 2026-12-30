@@ -13,7 +13,7 @@ import secrets
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from . import config, db, inventory
+from . import db, inventory
 
 router = APIRouter()
 
@@ -209,7 +209,7 @@ def seceon_config():
         n = db.one(c, "SELECT COUNT(*) n, MAX(received_at) last, SUM(source='webhook') via_webhook FROM ndr_alerts")
     from .seceon_api import public_config
     return {"token_set": bool(db.get_settings().get("seceon_webhook_token")), "alerts": n["n"] or 0, "last": n["last"],
-            "via_webhook": n["via_webhook"] or 0, "path": "/api/seceon/webhook", "demo": config.DEMO, "api": public_config()}
+            "via_webhook": n["via_webhook"] or 0, "path": "/api/seceon/webhook", "api": public_config()}
 
 
 @router.post("/api/seceon/token")
@@ -257,4 +257,4 @@ def asset_ndr(ips: str = "", hosts: str = "", date_from: str = Query("", alias="
     for r in rows:
         counts[r["severity"]] = counts.get(r["severity"], 0) + 1
         r["direction"] = "attacker" if r["src_ip"] in ip_l else "target" if r["dst_ip"] in ip_l else ""
-    return {"rows": rows, "counts": counts, "from": d_from, "to": d_to, "configured": any_data or config.DEMO, **extra}
+    return {"rows": rows, "counts": counts, "from": d_from, "to": d_to, "configured": any_data, **extra}

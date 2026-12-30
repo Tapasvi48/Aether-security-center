@@ -5,8 +5,8 @@ import { people as peopleList, assetsSlice } from "../../data/core";
 import { eaLobs } from "../../data/easm";
 import { BrandIcon } from "../../ui/brands";
 import { AssetDrawer } from "../../components/AssetDrawer";
-import { tagLibrarySlice, lobName, isOpen, hostsSlice, logEa, type EaHost, type EaFinding, type EaTarget, type AssetLink, type Attribution } from "../../data/easm";
-import { easmFetch, isRemote, loadRemote } from "../../live/easm";
+import { tagLibrarySlice, lobName, isOpen, type EaHost, type EaFinding, type EaTarget, type AssetLink, type Attribution } from "../../data/easm";
+import { easmFetch, loadRemote } from "../../live/easm";
 import { eaUi, openAsset, Brand, ESelect, sevCounts, SevStack, agoShort, dateTime } from "./common";
 import { setHostOwner, setHostTags } from "./actions";
 import { EdrPill, HtmlView, useSavedHtml, forgetHostCtx, invalidate, type SrvConsoleAsset } from "./inv";
@@ -74,15 +74,12 @@ export function TagsModal({ host, onClose }: { host: EaHost; onClose: () => void
     </Modal>
   );
 }
-export function SnapshotModal({ url, title, server, ip, port, onClose }: { url: string; title: string; server: string; ip?: string; port?: number; onClose: () => void }) {
-  const remote = isRemote();
-  const saved = useSavedHtml(remote && ip && port ? { snapshot: { ip, port } } : null);
-  const demoHtml = `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <title>${title}</title>\n  <meta name="generator" content="${server}">\n  <link rel="stylesheet" href="/assets/app.css">\n</head>\n<body>\n  <header class="top">${title}</header>\n  <main id="app"><!-- rendered client-side --></main>\n  <script src="/assets/app.js"></script>\n</body>\n</html>`;
+export function SnapshotModal({ url, ip, port, onClose }: { url: string; title: string; server: string; ip?: string; port?: number; onClose: () => void }) {
+  const saved = useSavedHtml(ip && port ? { snapshot: { ip, port } } : null);
   return (
     <Modal open onClose={onClose} title="HTML snapshot" size="wide">
-      <div className="muted small" style={{ marginBottom: 8 }}>What {url} served on the last scan{remote ? "" : " (sample data)"}.</div>
-      {!remote ? <HtmlView html={demoHtml} height={420} />
-        : saved.loading && !saved.html ? <div className="ea-empty-sm">Loading the saved page…</div>
+      <div className="muted small" style={{ marginBottom: 8 }}>What {url} served on the last scan{""}.</div>
+      {saved.loading && !saved.html ? <div className="ea-empty-sm">Loading the saved page…</div>
         : saved.error ? <div className="ea-empty-sm">{saved.error.replace(/^HTTP \d+ from [^:]+: /, "")}</div>
         : saved.html !== undefined ? <HtmlView html={saved.html} height={460} /> : <div className="ea-empty-sm">No snapshot for this service yet.</div>}
     </Modal>
@@ -112,9 +109,8 @@ export function MixCell({ list }: { list: EaFinding[] }) {
 export { Badge };
 
 /* ---------------------------------------------------------------- console context (what the console knows about the IP) */
-export function ConsoleContextCard({ asset, loading, demoLink }: { asset?: SrvConsoleAsset | null; loading?: boolean; demoLink?: AssetLink }) {
+export function ConsoleContextCard({ asset, loading }: { asset?: SrvConsoleAsset | null; loading?: boolean }) {
   const known = assetsSlice.use();
-  if (demoLink) return <AssetContext link={demoLink} />;
   if (loading && asset === undefined) return <div className="ea-empty-sm">Reading the console inventory…</div>;
   if (!asset) return (
     <div className="ea-link unlinked">
@@ -157,25 +153,18 @@ type HostWrite = { path: (h: EaHost) => string; method: "PUT" | "POST"; body: (h
 export async function bulkHostWrite(hosts: EaHost[], w: HostWrite, onProgress?: (done: number) => void): Promise<{ ok: number; failed: { ip: string; error: string }[] }> {
   const failed: { ip: string; error: string }[] = [];
   let ok = 0, done = 0;
-  if (isRemote()) {
-    const queue = [...hosts];
-    const worker = async () => {
-      for (let h = queue.shift(); h; h = queue.shift()) {
-        const r = await easmFetch(w.path(h), { method: w.method, body: w.body(h), background: true });
-        if (r.ok) ok++; else failed.push({ ip: h.ip, error: r.error ?? "failed" });
-        onProgress?.(++done);
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(4, hosts.length) }, worker));
-    void loadRemote("hosts");
-    invalidate("/host/", "/hosts");
-    forgetHostCtx(hosts.map((h) => h.ip));
-  } else {
-    const byId = new Map(hosts.map((h) => [h.id, h]));
-    hostsSlice.set((l) => l.map((x) => (byId.has(x.id) ? { ...x, ...w.local(x) } : x)));
-    ok = hosts.length;
-    onProgress?.(hosts.length);
-  }
+  const queue = [...hosts];
+  const worker = async () => {
+    for (let h = queue.shift(); h; h = queue.shift()) {
+      const r = await easmFetch(w.path(h), { method: w.method, body: w.body(h), background: true });
+      if (r.ok) ok++; else failed.push({ ip: h.ip, error: r.error ?? "failed" });
+      onProgress?.(++done);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, hosts.length) }, worker));
+  void loadRemote("hosts");
+  invalidate("/host/", "/hosts");
+  forgetHostCtx(hosts.map((h) => h.ip));
   return { ok, failed };
 }
 export const writeTags = (tagsFor: (h: EaHost) => string[]): HostWrite => ({ path: (h) => `/host/${encodeURIComponent(h.ip)}/tags`, method: "PUT", body: (h) => ({ tags: tagsFor(h) }), local: (h) => ({ tags: tagsFor(h) }) });
@@ -208,7 +197,6 @@ export function BulkTagsModal({ hosts, onClose }: { hosts: EaHost[]; onClose: ()
     setBusy(true);
     const r = await bulkHostWrite(hosts, writeTags((h) => [...new Set([...h.tags.filter((t) => !remove.includes(t)), ...add])]), setDone);
     setBusy(false);
-    if (!isRemote()) logEa("Bulk tags", `${hosts.length} host(s): +${add.join(",") || "—"} −${remove.join(",") || "—"}`);
     toast(bulkMessage("Tags", r), r.failed.length ? "alert" : "check");
     if (!r.failed.length) onClose();
   };
@@ -244,7 +232,6 @@ export function BulkOwnerModal({ hosts, onClose }: { hosts: EaHost[]; onClose: (
     setBusy(true);
     const r = await bulkHostWrite(hosts, writeOwner(o, l), setDone);
     setBusy(false);
-    if (!isRemote()) logEa("Bulk owner", `${hosts.length} host(s) → ${o || "seed default"} / ${l || "seed default"}`);
     toast(bulkMessage(o || l ? "Owner and LOB" : "Override cleared", r), r.failed.length ? "alert" : "check");
     if (!r.failed.length) onClose();
   };

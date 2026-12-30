@@ -51,7 +51,6 @@ function qs(q?: Query): string {
 
 export async function call<T>(method: string, path: string, opts: { body?: unknown; query?: Query; timeoutSec?: number } = {}): Promise<T> {
   const r = await backendFetch<T>(path + qs(opts.query), { method, body: opts.body, timeoutSec: opts.timeoutSec });
-  if (r.demo) throw new LiveError("No backend connected", 0);
   if (!r.ok) throw new LiveError(r.error ?? `HTTP ${r.status} from ${path}`, r.status);
   return r.data as T;
 }
@@ -274,14 +273,12 @@ function appendOptions(form: FormData, o: ImportOptions) {
 /** Multipart POST with upload progress; throws a LiveError with the server's own message (its `detail`). */
 async function upload<T>(path: string, form: FormData, onProgress?: (sent: number, total: number) => void): Promise<T> {
   const r = await backendUpload<T>(path, form, onProgress);
-  if (r.demo) throw new LiveError("No backend connected", 0);
   if (!r.ok) throw new LiveError(r.detail ?? r.error ?? `HTTP ${r.status} from ${path}`, r.status);
   return r.data as T;
 }
 /** Like `call`, but the error message is the server's `detail` alone (shown as is in the upload panel). */
 async function callDetail<T>(method: string, path: string, body?: unknown, timeoutSec = 300): Promise<T> {
   const r = await backendFetch<T>(path, { method, body, timeoutSec });
-  if (r.demo) throw new LiveError("No backend connected", 0);
   if (!r.ok) {
     const d = r.data as unknown;
     const detail = d && typeof d === "object" && "detail" in (d as object) && typeof (d as { detail: unknown }).detail === "string" ? (d as { detail: string }).detail : undefined;
@@ -308,7 +305,6 @@ export const imports = {
     onProgress?: (sent: number, total: number) => void, signal?: AbortSignal): Promise<StagedUpload> => {
     const q = qs({ filename: file.name, kind: o.kind ?? "auto", sheet: o.sheet ?? undefined, header_row: o.headerRow ?? undefined });
     const r = await backendUpload<StagedUpload>(`/api/imports/uploads${q}`, file, onProgress, 3600, signal);
-    if (r.demo) throw new LiveError("No backend connected", 0);
     if (!r.ok) throw new LiveError(r.aborted ? "Upload cancelled" : r.detail ?? r.error ?? "Upload failed", r.status);
     return r.data as StagedUpload;
   },

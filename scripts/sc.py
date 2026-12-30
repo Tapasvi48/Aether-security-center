@@ -15,6 +15,14 @@ Laptop, step by step:
   python3 scripts/sc.py sync check | push              laptop -> VM: test the three connections / push everything now
   python3 scripts/sc.py status [laptop]                containers and health
 
+Laptop, sync:
+  python3 scripts/sc.py sync check | push | status [easm|vuln|edr]     test / push now / last result
+  python3 scripts/sc.py sync off|on [easm|vuln|edr|all]              stop or restart a module's pushes to the VM
+
+VM, each module's mode (single VM; in ~/aether-sc/vm-single/):
+  python3 sc.py mode                                   show: sync (copy of the laptop) or normal (works on its own)
+  python3 sc.py mode <easm|vuln|edr|all> <sync|normal> switch, and restart that module
+
 VM (in a bundle folder copied from the laptop; no internet needed):
   python3 sc.py load                                   check the sha256 and docker load the images
   python3 sc.py up                                     install into ~/aether-sc/<vm>/ and start, wait until healthy
@@ -63,7 +71,7 @@ TARGETS = {
                "health": [("EDR asset console", "EDR_HOST_PORT", 8765, "/api/auth/config")]},
 }
 TARGETS["vm-single"] = {
-    "compose": "deploy/vm-single/docker-compose.yml", "modules": ["easm", "vuln", "edr"], "files": ["Caddyfile", "Caddyfile.https"],
+    "compose": "deploy/vm-single/docker-compose.yml", "modules": ["easm", "vuln", "edr"], "files": ["Caddyfile", "Caddyfile.https", "normal-easm.yml", "normal-vuln.yml", "normal-edr.yml"],
     "extra_images": ["postgres:16-alpine", "caddy:2-alpine"],
     "health": [("Sign-in portal", "SC_PORT", 8080, "/api/portal/health"),
                ("EASM", "SC_PORT", 8080, "/easm/api/easm/health"),
@@ -107,8 +115,15 @@ def docker_cmd():
     die("Docker is not running. Start Docker Desktop (Windows / macOS) or `sudo systemctl start docker` (Linux).\n" + (r.stderr or ""))
 
 
+MODES = {"easm": "EASM_MODE", "vuln": "VULN_MODE", "edr": "EDR_MODE"}   # vm-single: sync (default) | normal
+
+
 def compose_cmd(d, compose_file, env_file=None, project_dir=None):
-    c = d + ["compose", "-f", str(compose_file)]
+    """compose_file: one path, or a list (the base file + the normal-<module>.yml overrides)."""
+    files = compose_file if isinstance(compose_file, (list, tuple)) else [compose_file]
+    c = d + ["compose"]
+    for f in files:
+        c += ["-f", str(f)]
     if env_file:
         c += ["--env-file", str(env_file)]
     if project_dir:
@@ -359,8 +374,8 @@ def cmd_setup(args):
                    ("EASM_ADMIN_USER", "admin"), ("EASM_ADMIN_PASSWORD", s["EASM_VM_ADMIN_PASSWORD"]),
                    ("EDR_ADMIN_USER", "admin"), ("EDR_ADMIN_PASSWORD", s["EDR_VM_ADMIN_PASSWORD"]),
                    ("POSTGRES_PASSWORD", s["VM_POSTGRES_PASSWORD"]),
-                   ("#", "EDR_ROLE= (empty) makes the EDR console work on its own instead of a copy of the laptop"),
-                   ("VULN_ROLE", "mirror"), ("EDR_ROLE", "mirror")])
+                   ("#", "each module's mode: sync = read-only copy of the laptop; normal = works on its own (sc.py mode)"),
+                   ("EASM_MODE", "sync"), ("VULN_MODE", "sync"), ("EDR_MODE", "sync")])
         say("")
         say("Done. Next:  python3 scripts/sc.py up laptop   then   python3 scripts/sc.py bundle single --build")
         say(f"  Sign-in page on the VM: {base}/   portal admin password: {s['PORTAL_ADMIN_PASSWORD']}")
@@ -486,13 +501,20 @@ def resolve_target(args):
 
 
 def compose_for(target):
-    """(compose file, env file, project dir) for a target, from a bundle install, or from the repository."""
+    """(compose files, env file, project dir) for a target, from a bundle install, or from the repository.
+    On the single VM a module in normal mode (EASM_MODE / VULN_MODE / EDR_MODE = normal) adds normal-<module>.yml."""
     if IN_BUNDLE:
         dest = install_dir(target)
-        return dest / "docker-compose.yml", dest / ".env", dest
-    if target == "laptop":
+        base, envf, pd = dest / "docker-compose.yml", dest / ".env", dest
+    elif target == "laptop":
         return ROOT / TARGETS[target]["compose"], ROOT / "deploy/laptop/.env", ROOT / "deploy/laptop"
-    return ROOT / TARGETS[target]["compose"], OUT / target / ".env", (ROOT / TARGETS[target]["compose"]).parent
+    else:
+        base, envf, pd = ROOT / TARGETS[target]["compose"], OUT / target / ".env", (ROOT / TARGETS[target]["compose"]).parent
+    files = [base]
+    if target == "vm-single":
+        env = read_env(envf)
+        files += [pd / f"normal-{m}.yml" for m, k in MODES.items() if env.get(k, "sync") == "normal"]
+    return files, envf, pd
 
 
 def wait_health(target, timeout=240):
@@ -531,10 +553,15 @@ def cmd_up(args):
     if IN_BUNDLE:
         dest = install_dir(target)
         dest.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / "docker-compose.yml", dest / "docker-compose.yml")
-        for extra in TARGETS[target].get("files", []):
-            shutil.copy2(ROOT / extra, dest / extra)
-        if (dest / ".env").exists() and not args.replace_env:
+        same = dest.resolve() == ROOT.resolve()     # `sc.py up` run again inside ~/aether-sc/<vm>/ itself
+        if not same:
+            shutil.copy2(ROOT / "docker-compose.yml", dest / "docker-compose.yml")
+            for extra in TARGETS[target].get("files", []) + ["sc.py", "bundle.json"]:
+                if (ROOT / extra).exists():
+                    shutil.copy2(ROOT / extra, dest / extra)
+        if same:
+            pass
+        elif (dest / ".env").exists() and not args.replace_env:
             new, old = read_env(ROOT / ".env"), read_env(dest / ".env")
             if new != old:
                 keep = dest / ".env"
@@ -613,10 +640,12 @@ SYNC = {
 
 
 def cmd_sync(args):
+    if args.action in ("on", "off"):
+        return cmd_laptop_sync(args)
     d = docker_cmd()
     flag = {"check": "--check", "push": "--push-now", "status": "--status"}[args.action]
     rc = 0
-    for m in ([args.module] if args.module else list(SYNC)):
+    for m in ([args.module] if args.module and args.module != "all" else list(SYNC)):
         name, base = SYNC[m]
         say(f"== {m}")
         r = run(d + ["exec", name] + base + [flag], check=False)
@@ -637,6 +666,71 @@ def cmd_quick(args):
         cmd_up(argparse.Namespace(target="laptop", build=False, replace_env=False, copy_data_from=""))
     say("")
     say("Copy the dist/vm-single-<date> folder to the VM, then on the VM:  python3 sc.py load && python3 sc.py up")
+
+
+MODULE_NAMES = {"easm": "EASM", "vuln": "Vulnerability management", "edr": "Aether Security Center (EDR console)"}
+LAPTOP_MIRROR = {"easm": "EASM_MIRROR_URL", "vuln": "VULN_MIRROR_URL", "edr": "EDR_MIRROR_URL"}
+SERVICE = {"easm": "aether-easm", "vuln": "aether-vuln", "edr": "aether-edr"}
+
+
+def cmd_mode(args):
+    """VM (single VM): show or set each module's mode. sync = read-only copy of the laptop (laptop pushes accepted);
+    normal = a full console with its own data on the VM (laptop pushes refused)."""
+    target = resolve_target(args) if IN_BUNDLE else "vm-single"
+    if target != "vm-single":
+        die("modes are for the single VM (deploy/vm-single). On the separate VMs set EDR_ROLE / VULN_ROLE in .env.")
+    files, envf, pd = compose_for(target)
+    if not envf.exists():
+        die(f"{envf} is missing: run `python3 sc.py up` first")
+    env = read_env(envf)
+    if not args.module:
+        for m, k in MODES.items():
+            say(f"  {MODULE_NAMES[m]:40s} {env.get(k, 'sync')}")
+        say("Change one: python3 sc.py mode <easm|vuln|edr|all> <sync|normal>")
+        return 0
+    if args.value not in ("sync", "normal"):
+        die("give the mode: sync or normal")
+    mods = list(MODES) if args.module == "all" else [args.module]
+    changed = [m for m in mods if env.get(MODES[m], "sync") != args.value]
+    for m in mods:
+        env[MODES[m]] = args.value
+    write_env(envf, ["Updated by sc.py mode."], list(env.items()), keep_extra=False)
+    if not changed:
+        say("  nothing to change")
+        return 0
+    if args.value == "sync":
+        say("  sync mode: the next push from the laptop REPLACES this module's data on the VM (the VM keeps its own")
+        say("  users; the earlier data is kept as a backup). Push now from the laptop: python3 scripts/sc.py sync push")
+    else:
+        say("  normal mode: the module works on its own here with the data it has now; laptop pushes are refused")
+    d = docker_cmd()
+    files, envf, pd = compose_for(target)
+    run(compose_cmd(d, files, envf, pd) + ["up", "-d"] + [SERVICE[m] for m in changed])
+    wait_health(target)
+    for m, k in MODES.items():
+        say(f"  {MODULE_NAMES[m]:40s} {env.get(k, 'sync')}")
+    return 0
+
+
+def cmd_laptop_sync(args):
+    """Laptop: turn the push of one module (or all) to the VM on or off, then restart that console."""
+    envf = ROOT / "deploy" / "laptop" / ".env"
+    env = read_env(envf)
+    mods = list(LAPTOP_MIRROR) if args.module in (None, "all") else [args.module]
+    for m in mods:
+        k = LAPTOP_MIRROR[m]
+        if args.action == "off" and env.get(k):
+            env[k + "_OFF"], env[k] = env[k], ""
+        elif args.action == "on" and not env.get(k):
+            if not env.get(k + "_OFF"):
+                die(f"no earlier {k} to turn back on: run `python3 scripts/sc.py setup --single-vm <vm>` again")
+            env[k] = env.pop(k + "_OFF")
+    write_env(envf, ["Laptop settings (sc.py sync on/off changed the push URLs)."], list(env.items()), keep_extra=False)
+    d = docker_cmd()
+    run(compose_cmd(d, ROOT / TARGETS["laptop"]["compose"], envf, ROOT / "deploy/laptop") + ["up", "-d"] + [SERVICE[m] for m in mods])
+    for m in mods:
+        say(f"  {MODULE_NAMES[m]:40s} push to the VM: {'on' if env.get(LAPTOP_MIRROR[m]) else 'off'}")
+    return 0
 
 
 # ------------------------------------------------------------------ main
@@ -690,10 +784,14 @@ def main(argv=None):
     lg.add_argument("--target", choices=list(TARGETS))
     lg.add_argument("--tail", type=int, default=200)
     sy = sub.add_parser("sync", help="laptop: check / push / status of the laptop -> VM sync")
-    sy.add_argument("action", choices=["check", "push", "status"])
-    sy.add_argument("module", nargs="?", choices=list(SYNC))
+    sy.add_argument("action", choices=["check", "push", "status", "on", "off"],
+                    help="check / push / status of the laptop -> VM sync; on / off: turn a module's push on or off")
+    sy.add_argument("module", nargs="?", choices=list(SYNC) + ["all"])
+    mo = sub.add_parser("mode", help="single VM: show or set each module's mode (sync = copy of the laptop, normal = works on its own)")
+    mo.add_argument("module", nargs="?", choices=["easm", "vuln", "edr", "all"])
+    mo.add_argument("value", nargs="?", choices=["sync", "normal"])
     a = p.parse_args(argv)
-    fn = {"quick": cmd_quick, "doctor": cmd_doctor, "setup": cmd_setup, "build": cmd_build, "bundle": cmd_bundle, "load": cmd_load,
+    fn = {"mode": cmd_mode, "quick": cmd_quick, "doctor": cmd_doctor, "setup": cmd_setup, "build": cmd_build, "bundle": cmd_bundle, "load": cmd_load,
           "up": cmd_up, "down": cmd_down, "status": cmd_status, "logs": cmd_logs, "sync": cmd_sync}[a.cmd]
     return fn(a) or 0
 

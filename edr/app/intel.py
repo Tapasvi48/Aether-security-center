@@ -9,7 +9,7 @@ import json
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import config, db
+from . import db
 
 router = APIRouter()
 VT_KEY = "virustotal_api_key"
@@ -21,11 +21,6 @@ def _vt_key():
 
 def vt_lookup(ip):
     """(data dict, error) from VirusTotal v3 ip_addresses."""
-    if config.DEMO:
-        h = sum(int(x) for x in ip.split(".")) % 9
-        return {"malicious": 2 if h == 4 else 0, "suspicious": 1 if h in (4, 6) else 0, "harmless": 60 + h, "undetected": 30 - h,
-                "reputation": -5 if h == 4 else 0, "as_owner": "EXAMPLE-ENTERPRISE (sample)", "country": "IN", "network": f"{ip.rsplit('.', 1)[0]}.0/24",
-                "last_analysis_date": None, "tags": []}, None
     key = _vt_key()
     if not key:
         return None, "no key"
@@ -87,7 +82,7 @@ def ip_intel(ip, refresh=False):
     return {"ip": ip, "asset": asset, "internetdb": pv, "ripe": {k: it.get(k) for k in ("prefix", "asn", "holder", "ripe_at")},
             "greynoise": {k: it.get(k) for k in ("gn_noise", "gn_riot", "gn_class", "gn_name", "gn_message", "gn_last_seen", "gn_at")},
             "virustotal": ({**db.jloads(vt["data"], {}), "fetched_at": vt["fetched_at"]} if vt else None),
-            "virustotal_error": vt_err if vt_err != "no key" else None, "virustotal_key": bool(_vt_key()) or config.DEMO, "demo": config.DEMO}
+            "virustotal_error": vt_err if vt_err != "no key" else None, "virustotal_key": bool(_vt_key())}
 
 
 @router.get("/api/intel/ip")
@@ -105,7 +100,7 @@ def intel_ip_refresh(data: dict = Body(...)):
 def intel_config():
     with db.get_conn() as c:
         n = db.one(c, "SELECT COUNT(*) n, MAX(fetched_at) last FROM vt_results")
-    return {"virustotal_key_set": bool(_vt_key()), "virustotal_lookups": n["n"] or 0, "virustotal_last": n["last"], "demo": config.DEMO}
+    return {"virustotal_key_set": bool(_vt_key()), "virustotal_lookups": n["n"] or 0, "virustotal_last": n["last"]}
 
 
 @router.put("/api/intel/config")

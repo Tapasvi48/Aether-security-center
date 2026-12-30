@@ -324,7 +324,7 @@ function Trace({ m }: { m: any }) {
   const p = m.payload || {};
   const bits: string[] = [];
   if (m.kind === "cql") bits.push(p.source?.startsWith("library:") ? "matched a tested hunt" : p.source?.startsWith("model") ? "query planned by the local model" : "built from the question", `ran on ${p.result?.via === "sample" ? "sample telemetry" : p.result?.via === "direct" ? "CrowdStrike NG-SIEM" : p.result?.via || "CrowdStrike"} in ${p.result?.seconds ?? "?"}s`);
-  if (m.kind === "hunt") bits.push(p.router === "model" ? "planned by the local model" : "matched by rules", p.tool?.startsWith("fabric:") ? "answered from the data fabric" : `queried ${p.via === "direct" ? "CrowdStrike API" : p.via === "sample" ? "sample data" : "CrowdStrike"}`);
+  if (m.kind === "hunt") bits.push(p.router === "model" ? "planned by the local model" : "matched by rules", p.tool?.startsWith("fabric:") ? "answered from the data fabric" : `queried ${p.via === "direct" ? "CrowdStrike API" : "CrowdStrike"}`);
   if (m.kind === "explain") bits.push(`${p.facts?.length || 0} facts from the fabric`, p.kb?.length ? `${p.kb.length} playbook passages` : "", p.narrative ? `narrative by ${p.model}` : "rule-based assessment");
   if (m.kind === "ioc") bits.push(`checked via ${p.source || "CrowdStrike"}`);
   if (m.kind === "path") bits.push(p.found ? `${p.hops?.length} hops · ${p.expanded} entities searched` : "no path");

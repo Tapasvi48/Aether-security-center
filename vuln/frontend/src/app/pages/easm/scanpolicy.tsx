@@ -1,11 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Toggle, useToast, Seg, Spinner, Field } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { personName, currentUser } from "../../data/core";
-import { policiesSlice, POLICY_STEPS, POLICY_DEFAULTS, logEa, type Policy, type PolicyValue } from "../../data/easm";
-import { isRemote, easmFetch } from "../../live/easm";
-import { useEaMode } from "./store";
-import { agoShort, ESelect } from "./common";
+import { logEa, type Policy, type PolicyValue } from "../../data/easm";
+import { easmFetch } from "../../live/easm";
+import { ESelect } from "./common";
 import { useSrv, saveServerSettings, Ago, srvIso } from "./opsKit";
 
 type Cadence = "ondemand" | "weekly";
@@ -32,7 +30,7 @@ interface SrvDeepProfiles { nessus: { current: string; live: boolean; error: str
 
 /** Policy editor: the server's own policies (GET/PUT /policies) in remote mode, the local sample policy in demo mode. */
 export function PolicyEditor({ which }: { which: Cadence }) {
-  return useEaMode() === "remote" ? <ServerPolicy which={which} /> : <DemoPolicy which={which} />;
+  return <ServerPolicy which={which} />;
 }
 
 /* ---------------------------------------------------------------- remote */
@@ -170,46 +168,3 @@ export function DeepProfiles({ engine }: { engine?: string }) {
   );
 }
 
-/* ---------------------------------------------------------------- demo */
-function DemoPolicy({ which }: { which: Cadence }) {
-  const toast = useToast();
-  const all = policiesSlice.use();
-  const [draft, setDraft] = useState<Policy>(() => ({ ...all[which] }));
-  const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(all[which]), [draft, all, which]);
-  const set = (k: string, v: PolicyValue) => setDraft((d) => ({ ...d, [k]: v }));
-  const save = async () => {
-    if (isRemote()) { const r = await easmFetch("/policies", { method: "PUT", body: { policies: { [which]: draft } } }); if (!r.ok) return toast(r.error ?? "Save failed", "alert"); }
-    policiesSlice.set((p) => ({ ...p, [which]: draft, updatedAt: new Date().toISOString(), updatedBy: currentUser() }));
-    logEa("policy.save", which); toast("Scan policy saved. The next run uses it.", "check");
-  };
-  return (
-    <>
-      <div className="row wrap">
-        <span className="small muted">{which === "ondemand" ? "Used by Scan now, seed-added and scheduled per-seed runs." : "Used by the weekly re-scan of every enabled seed."} Last changed {agoShort(all.updatedAt)} by {personName(all.updatedBy)}.</span>
-        <span className="spacer" />
-        <button className="btn" onClick={() => setDraft({ ...POLICY_DEFAULTS, ...(which === "weekly" ? { ports: "auto" } : {}) })}><Icon name="reset" size={14} />Defaults</button>
-        <button className="btn" disabled={!dirty} onClick={() => setDraft({ ...all[which] })}>Discard</button>
-        <button className="btn primary" disabled={!dirty} onClick={() => void save()}><Icon name="check" size={14} />Save policy</button>
-      </div>
-      <div className="col" style={{ gap: 8 }}>
-        {POLICY_STEPS.map((s, i) => {
-          const v = draft[s.key];
-          const on = s.type === "tools" ? Array.isArray(v) && v.length > 0 : s.type === "bool" ? !!v : s.type === "deep" ? v !== "off" : true;
-          return (
-            <div key={s.key} className={`ea-pol-step ${on ? "" : "off"}`}>
-              <span className="ea-phase-n">{i + 1}</span>
-              <div className="grow minw0 col" style={{ gap: 4 }}>
-                <div className="row"><b>{s.label}</b><span className="spacer" />{s.type === "bool" && <Toggle on={!!v} onChange={(x) => set(s.key, x)} label={s.label} />}</div>
-                <div className="small muted">{s.what}</div>
-                {s.type === "tools" && <div className="row wrap" style={{ gap: 6 }}>{(s.tools ?? []).map((t) => { const sel = Array.isArray(v) && v.includes(t); return <button key={t} className={`ea-chipt ${sel ? "on" : ""}`} onClick={() => set(s.key, sel ? (v as string[]).filter((x) => x !== t) : [...(Array.isArray(v) ? v : []), t])}>{sel && <Icon name="check" size={12} />}{t}</button>; })}</div>}
-                {s.type === "ports" && <div><Seg size="sm" value={String(v ?? "top")} onChange={(x) => set(s.key, x)} options={[{ value: "top", label: "Top 1000" }, { value: "auto", label: "Automatic" }, { value: "full", label: "All 65,535" }]} /></div>}
-                {s.type === "deep" && <div><Seg size="sm" value={String(v ?? "due")} onChange={(x) => set(s.key, x)} options={[{ value: "off", label: "Off" }, { value: "due", label: "When due" }, { value: "always", label: "Every run" }]} /></div>}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-      <div className="card"><div className="card-head"><h3>Deep scan engine and profiles</h3></div><div className="card-body small muted">Nessus and OpenVAS profiles are read from your scanners when the console backend is connected.</div></div>
-    </>
-  );
-}

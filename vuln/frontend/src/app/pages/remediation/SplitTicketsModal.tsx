@@ -3,7 +3,7 @@ import { partyLabel, personName, INTERNAL_PARTY, type RemediationCase } from "..
 import { applySplit, planSplit } from "../../data/remediation";
 import { Callout, Modal, PageLoading, Tag, cx, useToast } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { isLive, reportLiveError } from "../../live/writes";
+import { reportLiveError } from "../../live/writes";
 import * as api from "../../live/api";
 import { consoleOrg } from "../../live/map";
 import { liveSplitCase } from "../../live/cases";
@@ -21,7 +21,7 @@ interface Row {
  */
 export function SplitTicketsModal({ open, onClose, kase }: { open: boolean; onClose: () => void; kase: RemediationCase }) {
   const toast = useToast();
-  const live = isLive() && !!kase.liveId;
+  const live = !!kase.liveId;
   const [liveRows, setLiveRows] = useState<Row[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);

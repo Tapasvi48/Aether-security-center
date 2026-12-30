@@ -87,7 +87,7 @@ export function SyncProgress({ status, compact }: { status: any; compact?: boole
 /** Banner / empty state shown when the CrowdStrike API is not connected, or the first sync is running. */
 export function NotConnected({ big }: { big?: boolean }) {
   const { data: st } = useSyncStatus();
-  if (!st || st.demo) return null;
+  if (!st) return null;
   const synced = st.runs?.some((r: any) => r.status === "ok");
   if (st.configured && synced) return null;
   if (st.configured && st.running) {
@@ -115,7 +115,7 @@ export function NotConnected({ big }: { big?: boolean }) {
 }
 
 export function nextSyncLabel(st: any) {
-  if (!st?.configured) return st?.demo ? "Sample data · no live sync" : "Not connected";
+  if (!st?.configured) return "Not connected";
   if (st.running) return st.stage;
   if (!st.interval_minutes) return "Automatic sync is off";
   const d = parseTs(st.next_sync_at);

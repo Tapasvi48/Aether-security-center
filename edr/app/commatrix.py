@@ -208,7 +208,7 @@ def pattern_fields(stype):
     return out
 
 
-# Older sheet types: rows uploaded before the patterns keep these (and the demo data uses them)
+# Older sheet types: rows uploaded before the patterns keep these
 SHEET_TYPES = {
     "rules": {"label": "Firewall rules (mixed)", "need": _ANY_ADDR, "hint": ""},
     "public_pool": {"label": "Public IP pool", "need": [["dst_nat"]], "hint": ""},

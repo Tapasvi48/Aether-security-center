@@ -23,14 +23,12 @@ runs in the background.
 Defaults to check against the ServiceNow docs of your release: the table (cmdb_ci_server), the field names in DEFAULT_MAP
 (ip_address, name, sys_class_name, os, dns_domain, operational_status, support_group ...). All are settings.
 
-DEMO mode: no HTTP; a simulated CMDB (built from the sample inventories plus CIs that are in no inventory) is pulled instead.
 The read-only VM copy (EDR_ROLE=mirror) runs no schedule.
 """
 from __future__ import annotations
 
 import fnmatch
 import json
-import random
 import threading
 import time
 from collections import OrderedDict
@@ -125,8 +123,6 @@ def settings():
 
 def configured(cfg=None):
     cfg = cfg or settings()
-    if config.DEMO:
-        return True
     if not cfg["url"] or not cfg["token"]:
         return False
     return cfg["auth"] == "bearer" or bool(cfg["user"])
@@ -391,66 +387,6 @@ def apply(c, records, cfg, trigger="manual", complete=True, refresh=True):
     return tot
 
 
-# ------------------------------------------------------------------ demo data
-def demo_records(c, seed=11, drift=None):
-    """A simulated CMDB: most inventory nodes of each LOB as CIs (support group = LOB name), some in no inventory, a few
-    retired, one duplicate sys_id (paging overlap) and a few with no support group (unmapped)."""
-    rng = random.Random(seed)
-    lobs = db.rows(c, "SELECT id, name FROM lobs ORDER BY id")
-    out, n = [], 0
-    classes = ["cmdb_ci_linux_server", "cmdb_ci_win_server", "cmdb_ci_unix_server", "cmdb_ci_esx_server"]
-    for l in lobs:
-        rows = db.rows(c, """SELECT ip, node_name, os, domain FROM inventory_current WHERE lob_id=? AND type_id IS NULL
-                             AND COALESCE(ip,'')<>'' ORDER BY item_key LIMIT 400""", (l["id"],))
-        for r in rows[::3]:
-            n += 1
-            os_ = r["os"] or rng.choice(["Red Hat Enterprise Linux 8", "Windows Server 2019", "Oracle Linux 7"])
-            out.append({"sys_id": f"{n:032x}", "name": (r["node_name"] or f"srv{n:05d}").lower(), "ip_address": r["ip"],
-                        "sys_class_name": rng.choice(classes), "os": os_, "dns_domain": r["domain"] or "corp.example",
-                        "operational_status": rng.choice(["Operational"] * 9 + ["Non-Operational"]),
-                        "support_group": l["name"], "business_service": f"{l['name']} platform",
-                        "short_description": "CMDB CI", "install_status": "Installed", "environment": rng.choice(["Production", "Production", "DR"]),
-                        "company": "Example Telco", "location": rng.choice(["DC-North", "DC-South", "DC-West"]),
-                        "sys_updated_on": _iso(datetime.now(timezone.utc) - timedelta(days=rng.randint(0, 60)))})
-        for j in range(6):   # CIs in no inventory yet: the gap a CMDB pull makes visible
-            n += 1
-            out.append({"sys_id": f"{n:032x}", "name": f"{l['name'].split()[0].lower()}-cmdb-{j + 1:02d}",
-                        "ip_address": f"10.{200 + l['id'] % 50}.{j}.{10 + j}", "sys_class_name": rng.choice(classes),
-                        "os": "Red Hat Enterprise Linux 9", "dns_domain": "corp.example", "operational_status": "Operational",
-                        "support_group": l["name"], "short_description": "In CMDB, not in the LOB inventory", "install_status": "Installed",
-                        "company": "Example Telco", "location": "DC-North"})
-    if drift is not None and out:                     # a later pull: a few CIs changed in the CMDB
-        d = random.Random(drift)
-        for rec in d.sample(out, min(3, len(out))):
-            rec["os"] = d.choice(["Red Hat Enterprise Linux 9", "Windows Server 2022"])
-    if out:
-        out.append(dict(out[0]))                      # the same CI twice (paging overlap) -> de-duplicated by sys_id
-    for j in range(3):
-        out.append({"sys_id": f"f{j:031x}", "name": f"lab-unassigned-{j}", "ip_address": f"172.31.9.{j + 5}",
-                    "sys_class_name": "cmdb_ci_linux_server", "operational_status": "Operational", "support_group": "",
-                    "short_description": "No support group: not mapped to a LOB"})
-    return out
-
-
-def seed_demo(c):
-    """Sample data: one simulated pull so the ServiceNow inventory type, its version and the run log are not empty."""
-    ensure(c)
-    cfg = settings()
-    for k, v in {"servicenow_url": "https://example.service-now.com", "servicenow_user": "svc_edr_cmdb_read",
-                 "servicenow_lob_field": "support_group"}.items():
-        c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (k, v))
-    cfg.update(url="https://example.service-now.com", user="svc_edr_cmdb_read", lob_field="support_group")
-    t0 = _iso()
-    recs = demo_records(c)
-    tot = apply(c, recs, cfg, trigger="sample", refresh=False)   # the demo seed re-matches everything afterwards
-    _log_run(c, t0, "ok", "sample", tot, f"Sample pull: {tot['records']:,} CIs · {tot['added']:,} new to the LOB inventories · "
-                                        f"{tot['already_in_inventory']:,} already in them · {tot['unmapped']} mapped to no LOB")
-    c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('servicenow_last', ?)", (json.dumps(
-        {"sync_at": _iso(), "sync_ok": True, "sync_detail": f"{tot['records']:,} CIs (sample data)", "records": tot["records"],
-         "test_at": _iso(), "test_ok": True, "test_detail": "Sample data"}),))
-    return tot
-
-
 # ------------------------------------------------------------------ sync
 def _log_run(c, started, status, trigger, tot, msg):
     ensure(c)
@@ -467,15 +403,11 @@ def sync_once(trigger="manual", client=None):
     t0 = _iso()
     STATUS.update(started_at=t0, finished_at=None, message="Reading the CMDB…", error=None, fetched=0, trigger=trigger)
     try:
-        if config.DEMO and client is None:
-            with db.get_conn() as c:
-                records = demo_records(c, drift=int(time.time()) // 3600)
-        else:
-            cli = client or Client(cfg)
+        cli = client or Client(cfg)
 
-            def prog(n, total):
-                STATUS.update(fetched=n, message=f"Read {n:,}{f' of {total:,}' if total else ''} CIs…")
-            records = list(cli.pages(prog))
+        def prog(n, total):
+            STATUS.update(fetched=n, message=f"Read {n:,}{f' of {total:,}' if total else ''} CIs…")
+        records = list(cli.pages(prog))
         STATUS["message"] = f"Writing {len(records):,} CIs into the LOB inventories…"
         with db.get_conn() as c:
             tot = apply(c, records, cfg, trigger=trigger)
@@ -514,7 +446,7 @@ def run_async(trigger="manual"):
 
 def due(cfg=None, now=None):
     cfg = cfg or settings()
-    if not cfg["minutes"] or not configured(cfg) or config.DEMO:
+    if not cfg["minutes"] or not configured(cfg):
         return False
     last = cfg["last"].get("sync_at")
     now = now or datetime.now(timezone.utc)
@@ -522,7 +454,7 @@ def due(cfg=None, now=None):
 
 
 def next_run(cfg):
-    if not cfg["minutes"] or not configured(cfg) or config.DEMO:
+    if not cfg["minutes"] or not configured(cfg):
         return None
     last = cfg["last"].get("sync_at")
     if not last:
@@ -554,16 +486,13 @@ def start_scheduler():
 
 def test_connection(client=None):
     cfg = settings()
-    if config.DEMO and client is None:
-        res = {"ok": True, "detail": "Sample data mode: the CMDB is simulated"}
-    else:
-        try:
-            res = {"ok": True, "detail": (client or Client(cfg)).test()}
-        except Exception as e:  # noqa: BLE001
-            msg = str(e)
-            if "ConnectionError" in type(e).__name__ or "Max retries" in msg:
-                msg = f"Could not reach ServiceNow: {msg[:200]}"
-            res = {"ok": False, "detail": msg[:400]}
+    try:
+        res = {"ok": True, "detail": (client or Client(cfg)).test()}
+    except Exception as e:  # noqa: BLE001
+        msg = str(e)
+        if "ConnectionError" in type(e).__name__ or "Max retries" in msg:
+            msg = f"Could not reach ServiceNow: {msg[:200]}"
+        res = {"ok": False, "detail": msg[:400]}
     _remember({"test_at": _iso(), "test_ok": res["ok"], "test_detail": res["detail"]})
     return res
 
@@ -572,15 +501,13 @@ def connector_state(cfg=None):
     """Connected = the last test or sync (whichever is newer) succeeded. For the Connectors overview."""
     cfg = cfg or settings()
     last = cfg["last"]
-    is_cfg = bool(cfg["url"] and cfg["token"] and (cfg["auth"] == "bearer" or cfg["user"])) or config.DEMO
+    is_cfg = bool(cfg["url"] and cfg["token"] and (cfg["auth"] == "bearer" or cfg["user"]))
     events = [(last.get("sync_at") or "", bool(last.get("sync_ok")), last.get("sync_detail") or "", "sync"),
               (last.get("test_at") or "", bool(last.get("test_ok")), last.get("test_detail") or "", "test")]
     events = [e for e in events if e[0]]
     newest = max(events) if events else None
     connected = bool(is_cfg and newest and newest[1])
-    if config.DEMO:
-        detail = "Sample data"
-    elif not is_cfg:
+    if not is_cfg:
         detail = "Not configured"
     elif not newest:
         detail = "Saved — not tested yet"
@@ -606,7 +533,7 @@ def public_config():
             "query": cfg["query"], "fields": cfg["fields"], "page_size": cfg["page_size"], "max_records": cfg["max_records"],
             "mapping": cfg["mapping"], "default_mapping": DEFAULT_MAP, "lob_field": cfg["lob_field"], "lob_rules": cfg["lob_rules"],
             "default_lob": cfg["default_lob"] or None, "skip_known": cfg["skip_known"], "sync_minutes": cfg["minutes"], "verify_ssl": cfg["verify"], "ca_path": cfg["ca_path"],
-            "fields_label": dict(config.INVENTORY_FIELDS), "lobs": lobs, "cis": cis, "per_lob": per, "demo": config.DEMO,
+            "fields_label": dict(config.INVENTORY_FIELDS), "lobs": lobs, "cis": cis, "per_lob": per,
             "status": {**STATUS}, "state": connector_state(cfg), "last": cfg["last"], "next_run": next_run(cfg)}
 
 
@@ -685,7 +612,7 @@ def api_sync():
 def api_status():
     cfg = settings()
     return {**STATUS, "state": connector_state(cfg), "last": cfg["last"], "next_run": next_run(cfg), "minutes": cfg["minutes"],
-            "configured": configured(cfg), "demo": config.DEMO}
+            "configured": configured(cfg)}
 
 
 @router.get("/api/servicenow/runs")
@@ -704,15 +631,11 @@ def api_runs(request: Request):
 def api_preview():
     """Map the first records of the table without saving anything: how the CIs land in the inventory and which LOB."""
     cfg = settings()
-    if config.DEMO:
-        with db.get_conn() as c:
-            recs = demo_records(c)[:25]
-    else:
-        try:
-            cli = Client({**cfg, "page_size": 25, "max_records": 25})
-            recs = list(cli.pages())[:25]
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(400, str(e)[:300])
+    try:
+        cli = Client({**cfg, "page_size": 25, "max_records": 25})
+        recs = list(cli.pages())[:25]
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, str(e)[:300])
     with db.get_conn() as c:
         lobs = db.rows(c, "SELECT id, name FROM lobs")
     by, unmapped, _ = build_records(recs, cfg, lobs)

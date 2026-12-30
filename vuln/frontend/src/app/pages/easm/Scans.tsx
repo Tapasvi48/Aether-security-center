@@ -8,7 +8,7 @@ import { PageHeader, DataTable, Drawer, Tabs, ConfirmDialog, SearchInput, Spinne
 import { Icon } from "../../ui/icons";
 import { SCHEDULES, scheduleLabel, lobName, PHASES, type EaScan, type EngineFailure, type PhaseKey, type EaTarget } from "../../data/easm";
 import { reloadRemote } from "../../live/easm";
-import { useColl, useEaMode, emptyNote } from "./store";
+import { useColl, emptyNote } from "./store";
 import { EaFrame } from "./frame";
 import { MiniPhases, LogView, EaMenu, CopyMenu, ESelect, dateTime, fmtN, Cell, cap, LobTag } from "./common";
 import { cancelScan, retryFailure, editTarget, startScan } from "./actions";
@@ -68,7 +68,6 @@ export function ScansPage() {
 /* ---------------------------------------------------------------- history */
 function History({ rows, loading, error, onOpen }: { rows: EaScan[]; loading: boolean; error?: string; onOpen: (s: EaScan) => void }) {
   const toast = useToast();
-  const remote = useEaMode() === "remote";
   const targets = useColl("targets").rows;
   const [status, setStatus] = useState("");
   const [trigger, setTrigger] = useState("");
@@ -111,7 +110,7 @@ function History({ rows, loading, error, onOpen }: { rows: EaScan[]; loading: bo
   return (
     <div className="col" style={{ gap: 12 }}>
       <OpsStats items={[
-        { key: "all", label: "Runs", value: fmtN(rows.length), sub: remote ? "most recent kept in scan status" : "in this workspace", icon: "list", active: !status, onClick: () => setStatus("") },
+        { key: "all", label: "Runs", value: fmtN(rows.length), sub: "most recent kept in scan status", icon: "list", active: !status, onClick: () => setStatus("") },
         { key: "ok", label: "Completed", value: fmtN(cnt("completed")), tone: "good", icon: "checkCircle", active: status === "completed", onClick: facet("completed") },
         { key: "fail", label: "Failed", value: fmtN(cnt("failed")), tone: cnt("failed") ? "crit" : undefined, icon: "alert", active: status === "failed", onClick: facet("failed") },
         { key: "cxl", label: "Cancelled", value: fmtN(cnt("cancelled")), icon: "x", active: status === "cancelled", onClick: facet("cancelled") },
@@ -126,14 +125,14 @@ function History({ rows, loading, error, onOpen }: { rows: EaScan[]; loading: bo
         <ESelect value={seed} onChange={setSeed} placeholder="Any seed" options={targets.map((t) => ({ value: t.id, label: t.label }))} style={{ maxWidth: 200 }} />
         {loading && <span className="inline-loading"><Spinner size="sm" />Loading…</span>}
         <span className="spacer" />
-        {remote && <button className="btn sm" onClick={() => reloadRemote("scans")}><Icon name="refresh" size={13} />Refresh</button>}
+        <button className="btn sm" onClick={() => reloadRemote("scans")}><Icon name="refresh" size={13} />Refresh</button>
         <CopyMenu what="filtered runs" rows={() => list.map((s) => ({ id: s.num, scope: s.scope, seed: tgt(s.targetId)?.label ?? "", mode: s.mode, status: s.status, trigger: s.trigger, started: s.startedAt, finished: s.finishedAt ?? "", hosts_up: s.ipsUp, ports: s.portsFound, findings: s.vulnsFound, changes: s.changes, message: s.message }))} />
       </div>
       <FilterChips chips={chips} onClear={() => { setQ(""); setStatus(""); setTrigger(""); setMode(""); setSeed(""); }} />
       {error && <div className="callout warn small"><Icon name="alert" size={14} /> Scan history did not load: {error}</div>}
       <DataTable rows={list} columns={cols} rowKey={(s) => s.id} onRowClick={onOpen} initialSort={{ key: "start", dir: "desc" }}
         empty={<div className="ea-empty-sm">{rows.length ? "No run matches these filters." : emptyNote({ loading, error }, "No scans yet. Start one with New scan.")}</div>} />
-      {remote && rows.length >= 20 && <div className="small muted">The server returns the 20 most recent runs here. Older runs with recorded commands are listed under Artifacts.</div>}
+      {rows.length >= 20 && <div className="small muted">The server returns the 20 most recent runs here. Older runs with recorded commands are listed under Artifacts.</div>}
       <ConfirmDialog open={!!cancel} title="Cancel scan?" danger confirmLabel="Cancel scan" onClose={() => setCancel(null)}
         body={<>Stops run #{cancel?.num} ({cancel?.scope}). Results gathered so far are kept; ports not re-seen are not closed by a cancelled run.</>}
         onConfirm={async () => { if (!cancel) return; const r = await cancelScan(cancel.id); toast(r.message, r.ok ? "x" : "alert"); }} />
@@ -148,19 +147,16 @@ function ScanDrawer({ scan, onClose }: { scan?: EaScan; onClose: () => void }) {
   const toast = useToast();
   const nav = useNavigate();
   const [, setSp] = useSearchParams();
-  const remote = useEaMode() === "remote";
   const live = !!scan?.id.startsWith("job-");
-  const sid = scan && remote && !live ? scan.num : null;
+  const sid = scan && true && !live ? scan.num : null;
   const tg = useSrv<SrvScanTargets>(sid ? `/scan/${sid}/targets` : null);
   const arts = useSrv<{ rows: SrvArtifact[] }>(sid ? `/scan/artifacts?scan_id=${sid}&limit=500` : null);
   const [tab, setTab] = useState<"overview" | "targets" | "commands" | "logs">("overview");
   const [phase, setPhase] = useState<PhaseKey | "">("");
-  const hosts = useColl("hosts").rows;
   const failures = useColl("failures").rows;
   if (!scan) return <Drawer open={false} onClose={onClose} title="">{null}</Drawer>;
-  const cmds: Cmd[] = remote ? (arts.data?.rows ?? []).map(fromSrv) : scan.artifacts.map((a) => ({ id: a.id, phase: a.phase, tool: a.tool, command: a.command, exit: a.exitCode, ms: a.durationMs, bytes: a.bytesOut, truncated: a.truncated, timedOut: a.timedOut, output: a.output, ip: a.ip, at: scan.startedAt }));
+  const cmds: Cmd[] = (arts.data?.rows ?? []).map(fromSrv);
   const fails = failures.filter((f) => f.scanId === String(scan.num) || f.scanId === scan.id);
-  const demoTargets = hosts.filter((h) => h.targetId === scan.targetId && h.up).slice(0, 100);
   const running = scan.status === "running" || scan.status === "queued";
   return (
     <Drawer open onClose={onClose} wide title={<>Run #{scan.num} · <span className="mono">{scan.scope}</span></>}
@@ -184,28 +180,13 @@ function ScanDrawer({ scan, onClose }: { scan?: EaScan; onClose: () => void }) {
       {live && <div className="small muted">This run is still in progress. The Console tab shows its live phase timeline and what it has found so far.</div>}
       <Tabs value={tab} onChange={setTab} tabs={[
         { value: "overview", label: "Pipeline" },
-        { value: "targets", label: "Targets", count: remote ? tg.data?.targets.length : demoTargets.length },
-        { value: "commands", label: "Commands", count: remote ? arts.data?.rows.length : cmds.length },
-        ...(!remote ? [{ value: "logs" as const, label: "Logs", count: scan.logs.length }] : []),
+        { value: "targets", label: "Targets", count: tg.data?.targets.length },
+        { value: "commands", label: "Commands", count: arts.data?.rows.length },
+        ...([]),
       ]} />
       {tab === "overview" && (
         <div className="col" style={{ gap: 8 }}>
-          {remote ? (
-            <div className="small muted">Per-phase timings are shown while a run is live (Console tab). For a finished run, the commands it ran and the per-target results are the durable record.</div>
-          ) : scan.phases.map((p, i) => {
-            const def = PHASES.find((x) => x.key === p.key);
-            return (
-              <div key={p.key} className={`ea-phase-row s-${p.status}`}>
-                <span className="ea-phase-n">{i + 1}</span>
-                <div className="grow minw0">
-                  <div className="row"><b>{p.label}</b><span className={`ea-pill ${p.status === "done" ? "live" : p.status === "running" ? "info" : p.status === "failed" ? "bad" : ""}`}>{p.status}</span><span className="spacer" /><span className="small muted">{dur(p.durationMs)}{p.found !== undefined ? ` · ${p.found} found` : ""}</span></div>
-                  <div className="small muted">{def?.what}</div>
-                  <div className="row wrap" style={{ gap: 4, marginTop: 4 }}>{p.engines.map((e) => { const sk = scan.skipped.find((s) => s.engine === e); return <span key={e} className={`tag ${sk ? "ea-strike" : ""}`} title={sk?.reason}>{e}</span>; })}</div>
-                </div>
-                <button className="btn sm ghost" onClick={() => { setPhase(p.key); setTab("logs"); }}>Logs</button>
-              </div>
-            );
-          })}
+          <div className="small muted">Per-phase timings are shown while a run is live (Console tab). For a finished run, the commands it ran and the per-target results are the durable record.</div>
           {scan.skipped.length > 0 && <div className="callout warn"><Icon name="alert" size={16} /><div className="small"><b>Skipped engines</b>: their coverage is missing from this run.<ul style={{ margin: "4px 0 0 16px", padding: 0 }}>{scan.skipped.map((s) => <li key={s.engine}><span className="mono">{s.engine}</span>: {s.reason}</li>)}</ul></div></div>}
           {fails.length > 0 && (
             <div className="card"><div className="card-head"><h3>Engine failures in this run</h3><span className="ea-pill bad">{fails.length}</span></div><div className="card-body" style={{ padding: 0 }}>
@@ -214,7 +195,7 @@ function ScanDrawer({ scan, onClose }: { scan?: EaScan; onClose: () => void }) {
           )}
         </div>
       )}
-      {tab === "targets" && (remote ? (
+      {tab === "targets" && ((
         live ? <div className="ea-empty-sm">Targets are listed once the run finishes.</div>
           : tg.loading && !tg.data ? <div className="ea-empty-sm"><Spinner size="sm" /> Loading targets…</div>
           : tg.error ? <div className="callout warn small">Could not load targets: {tg.error}</div>
@@ -222,14 +203,10 @@ function ScanDrawer({ scan, onClose }: { scan?: EaScan; onClose: () => void }) {
             <tbody>{(tg.data?.targets ?? []).map((t) => <tr key={t.id}><td><Cell sub={<span className="mono">{t.value}</span>}>{t.label}</Cell></td><td className="small">{t.kind ?? "—"}</td><td className="mono" style={{ textAlign: "right" }}>{fmtN(t.hosts_up)}</td><td className="mono" style={{ textAlign: "right" }}>{fmtN(t.ports)}</td><td className="mono" style={{ textAlign: "right" }}>{fmtN(t.vulns)}</td><td className="mono" style={{ textAlign: "right" }}>{fmtN(t.failures)}</td>
               <td><span className={`ea-pill ${t.status === "ok" ? "live" : t.status === "partial" ? "demo" : "bad"}`}>{t.status === "ok" ? "OK" : t.status === "partial" ? "Partial" : "Error"}</span></td></tr>)}
               {!tg.data?.targets.length && <tr><td colSpan={7} className="muted small">No per-target record for this run.</td></tr>}</tbody></table>
-      ) : (
-        <table className="tbl"><thead><tr><th>IP</th><th>Host name</th><th>Last seen</th></tr></thead>
-          <tbody>{demoTargets.map((h) => <tr key={h.id}><td className="mono">{h.ip}</td><td className="ellipsis" style={{ maxWidth: 260 }}>{h.hostname || "—"}</td><td className="small muted"><Ago at={h.lastSeen} /></td></tr>)}
-            {!demoTargets.length && <tr><td colSpan={3} className="muted small">No live hosts recorded for this scope.</td></tr>}</tbody></table>
       ))}
       {tab === "commands" && (live ? <div className="ea-empty-sm">Live commands are on the Artifacts tab (Live commands above).</div>
-        : remote && arts.loading && !arts.data ? <div className="ea-empty-sm"><Spinner size="sm" /> Loading commands…</div>
-        : remote && arts.error ? <div className="callout warn small">Could not load commands: {arts.error}</div>
+        : arts.loading && !arts.data ? <div className="ea-empty-sm"><Spinner size="sm" /> Loading commands…</div>
+        : arts.error ? <div className="callout warn small">Could not load commands: {arts.error}</div>
         : cmds.length ? <CmdTable rows={cmds} label={`scan-${scan.num}`} />
         : <div className="ea-empty-sm">No commands recorded for this run. Turn on recording of scan commands in Settings, Artifacts and data.</div>)}
       {tab === "logs" && (
@@ -245,7 +222,6 @@ function ScanDrawer({ scan, onClose }: { scan?: EaScan; onClose: () => void }) {
 /* ---------------------------------------------------------------- engine failures */
 function Failures() {
   const toast = useToast();
-  const remote = useEaMode() === "remote";
   const coll = useColl("failures");
   const list = coll.rows;
   const targets = useColl("targets").rows;
@@ -284,7 +260,7 @@ function Failures() {
         { key: "hosts", label: "Hosts affected", value: fmtN(new Set(list.filter((f) => f.status !== "resolved").map((f) => f.ip)).size), icon: "server" },
         ...byEngine.slice(0, 2).filter((x) => x.n).map((x) => ({ key: `e-${x.e}`, label: `Engine: ${x.e}`, value: fmtN(x.n), sub: "open failures", icon: "wrench", active: engine === x.e, onClick: () => setEngine(engine === x.e ? "" : x.e) })),
       ]} />
-      <div className="small muted">An engine that crashes, times out or is missing on a host is recorded here instead of silently dropping coverage. Retry re-runs just that engine on that host.{remote ? " The server lists failures that still need a retry." : ""}</div>
+      <div className="small muted">An engine that crashes, times out or is missing on a host is recorded here instead of silently dropping coverage. Retry re-runs just that engine on that host.{" The server lists failures that still need a retry."}</div>
       <div className="ea-filters">
         <SearchInput value={q} onChange={setQ} placeholder="Search host, engine or error" />
         <ESelect value={st} onChange={setSt} placeholder="Any status" options={[{ value: "open", label: "Not resolved" }, { value: "failed", label: "Failed" }, { value: "retrying", label: "Retrying" }, { value: "resolved", label: "Resolved" }]} />
@@ -369,12 +345,11 @@ function Schedule() {
 
 function Policies() {
   const [which, setWhich] = useState<"ondemand" | "weekly">("ondemand");
-  const remote = useEaMode() === "remote";
   return (
     <div className="col" style={{ gap: 12 }}>
       <Seg size="sm" value={which} onChange={setWhich} options={[{ value: "ondemand", label: "On-demand and per-seed" }, { value: "weekly", label: "Weekly re-scan" }]} />
       <PolicyEditor key={which} which={which} />
-      {remote && <DeepProfiles />}
+      <DeepProfiles />
     </div>
   );
 }

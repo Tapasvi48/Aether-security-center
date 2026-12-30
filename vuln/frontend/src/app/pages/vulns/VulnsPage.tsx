@@ -26,7 +26,7 @@ import { Sankey, type SankeyData } from "./Sankey";
 import { BrandIcon, hasBrand } from "../../ui/brands";
 import { AssignPopover, Person, RiskMeter, SourceList, SourceTag, StatusBadge, StatusModal, VulnIcon } from "./shared";
 import { Trends } from "./Trends";
-import { isLive, liveDataSlice, liveStatusSlice, loadMatchingVulns, VULN_CAP } from "../../live/sync";
+import { liveDataSlice, liveStatusSlice, loadMatchingVulns, VULN_CAP } from "../../live/sync";
 import { SummaryBy } from "../../live/Summary";
 import { PendingPrioritizationBar } from "../../live/PrioritizeIndicator";
 import * as liveApi from "../../live/api";
@@ -60,7 +60,7 @@ function parseParams(search: string, lobs: Lob[]): { tab?: Tab; filters: Filters
   const t = p.get("tab");
   const list = (k: string) => (p.get(k) ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   return {
-    tab: t && TABS.includes(t as Tab) && (t !== "summary" || isLive()) ? (t as Tab) : undefined,
+    tab: t && TABS.includes(t as Tab) && (t !== "summary" || true) ? (t as Tab) : undefined,
     filters: {
       ...EMPTY,
       search: p.get("search") ?? p.get("q") ?? "",
@@ -123,7 +123,6 @@ export function VulnsPage() {
   const [dedupFields, setDedupFields] = useState<string[]>([]);
   const [fieldDefs, setFieldDefs] = useState<{ key: string; label: string }[]>([]);
   useEffect(() => {
-    if (!isLive()) return;
     let alive = true;
     liveApi.dedup.get().then((d) => { if (alive) setDedupFields(d); }).catch(() => {});
     liveApi.templates.list().then((defs) => {
@@ -155,10 +154,10 @@ export function VulnsPage() {
   const deadlines = liveDataSlice.useSelect((d) => d.deadlines);
   // Live, first load: the tables say so instead of "Nothing matches" (a reload keeps the rows shown).
   const vulnsState = liveStatusSlice.useSelect((s) => s.vulns?.state);
-  const firstLoad = isLive() && !scored.length && (!vulnsState || vulnsState === "idle" || vulnsState === "loading");
+  const firstLoad = !scored.length && (!vulnsState || vulnsState === "idle" || vulnsState === "loading");
   const loadingTable = firstLoad ? <PageLoading compact label="Loading vulnerabilities from the backend…" /> : undefined;
   const sla = slaSlice.use();
-  const partial = isLive() && !!vulnTotal && vulnTotal > scored.length;
+  const partial = !!vulnTotal && vulnTotal > scored.length;
   const [lookup, setLookup] = useState<{ key: string; busy: boolean; total?: number; error?: string } | null>(null);
   const lookupKey = useMemo(() => {
     if (!partial || (tab !== "unified" && tab !== "prioritized")) return "";
@@ -460,7 +459,6 @@ export function VulnsPage() {
   const assigneeOpts = [{ value: "__none", label: "Unassigned" }, ...peopleList().map(([n, e]) => ({ value: e, label: n }))];
   const setFilter = (k: keyof Filters) => (v: string[]) => { setF({ ...f, [k]: v }); setSelected([]); };
 
-  const live = isLive();
   /** Backend export: the tab, plus line of business / severity / search when one value is picked. */
   const exportLive = async () => {
     const q: Record<string, string> = {};
@@ -482,11 +480,11 @@ export function VulnsPage() {
   // Live: the tab badges are the backend's totals (the browser may hold only the top of them).
   const tabCounts = {
     vulnerabilities: openFindings.length,
-    unified: live && serverCounts ? Math.max(serverCounts.ranked, scored.length) : scored.length,
-    prioritized: live && serverCounts && partial ? Math.max(serverCounts.prioritized, prioritizedAll.length) : prioritizedAll.length,
+    unified: serverCounts ? Math.max(serverCounts.ranked, scored.length) : scored.length,
+    prioritized: serverCounts && partial ? Math.max(serverCounts.prioritized, prioritizedAll.length) : prioritizedAll.length,
     remediation: activeCases.length,
   };
-  const unresolvedTotal = live && serverCounts && partial ? Math.max(serverCounts.unresolved, unresolved.length) : unresolved.length;
+  const unresolvedTotal = serverCounts && partial ? Math.max(serverCounts.unresolved, unresolved.length) : unresolved.length;
   const rowsShown = tab === "vulnerabilities" ? findingRows.length : tab === "remediation" ? caseRows.length : vulnRows.length;
 
   return (
@@ -494,13 +492,13 @@ export function VulnsPage() {
       <PageHeader title="Vulnerabilities" actions={<>
         <button className="btn" onClick={() => nav("/vulnerabilities/new")}><Icon name="zap" size={15} />New this week</button>
         <button className="btn" onClick={() => nav("/vulnerabilities/advisories")}><Icon name="file" size={15} />Advisories</button>
-        {live && <button className="btn" onClick={() => nav("/vulnerabilities/imports")}><Icon name="upload" size={15} />Scan imports</button>}
-        {live && tab !== "trends" && tab !== "summary" && <button className="btn" onClick={() => void exportLive()} title="Download the unified vulnerabilities of this tab from the backend (CSV)"><Icon name="download" size={15} />Export CSV</button>}
+        <button className="btn" onClick={() => nav("/vulnerabilities/imports")}><Icon name="upload" size={15} />Scan imports</button>
+        {tab !== "trends" && tab !== "summary" && <button className="btn" onClick={() => void exportLive()} title="Download the unified vulnerabilities of this tab from the backend (CSV)"><Icon name="download" size={15} />Export CSV</button>}
         {tab !== "trends" && tab !== "summary" && <button className="btn" onClick={copyCsv}><Icon name="copy" size={15} />Copy as CSV</button>}
         <button className="btn" onClick={() => nav("/configure/risk")}><Icon name="sliders" size={15} />Risk settings</button>
       </>} />
 
-      {live && <PendingPrioritizationBar />}
+      <PendingPrioritizationBar />
 
       <div className="grid g4" data-tour="kpis">
         <Kpi value={<span className="vx-kpi-risk">{risk}<span className="of"> /100</span></span>} label="Overall risk score" icon="hash" tone="neutral" editable onEdit={() => nav("/configure/risk")}
@@ -553,11 +551,11 @@ export function VulnsPage() {
             { value: "prioritized", label: "Prioritized", count: compact(tabCounts.prioritized) },
             { value: "remediation", label: "Remediation", count: compact(tabCounts.remediation) },
             { value: "trends", label: <span className="row" style={{ gap: 6 }}><Icon name="activity" size={14} />Trends</span> },
-            ...(live ? [{ value: "summary" as Tab, label: <span className="row" style={{ gap: 6 }}><Icon name="table" size={14} />Summary by</span> }] : []),
+            ...([{ value: "summary" as Tab, label: <span className="row" style={{ gap: 6 }}><Icon name="table" size={14} />Summary by</span> }]),
           ]} />
         </div>
 
-        {tab === "trends" ? <Trends onOpenVuln={(id) => setDrawer(id)} /> : tab === "summary" ? (live ? <SummaryBy /> : null) : <>
+        {tab === "trends" ? <Trends onOpenVuln={(id) => setDrawer(id)} /> : tab === "summary" ? (<SummaryBy />) : <>
         <div className="row wrap vx-filters" data-tour="filters" style={{ gap: 8 }}>
           <SearchInput value={f.search} onChange={(s) => setF({ ...f, search: s })} placeholder={tab === "remediation" ? "Search plans, products, tickets" : "Search CVE, title, product…"} />
           {tab !== "remediation" ? (

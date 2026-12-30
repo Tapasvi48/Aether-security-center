@@ -1,17 +1,17 @@
-"""Sample data for trying the console without a CrowdStrike tenant (DEMO=1, `./run.sh --demo`).
+"""Test fixture: a realistic sample database for the test suite (tests only; the console itself never loads sample data).
 
-Runs only against its own database file (data/demo.db by default), never the real one. Everything goes through the
-same code paths as real uploads: inventory versions, vulnerability scans, old EDR import, agent tags and the NIAM dump.
+Used on throw-away temporary databases only. Everything goes through the same code paths as real uploads: inventory versions, vulnerability scans, old EDR import, agent tags and the NIAM dump.
 Deterministic (fixed random seed), so the numbers are the same every time."""
 import hashlib
 import json
 import logging
 import random
+import uuid
 from datetime import datetime, timedelta, timezone
 
-from . import db, inventory, legacy, niam, posture, sync, vulns
+from app import db, inventory, legacy, niam, posture, servicenow as sn, sync, tenable as tn, vulns
 
-log = logging.getLogger("demo")
+log = logging.getLogger("sample_data")
 NOW = datetime.now(timezone.utc)
 
 
@@ -64,6 +64,8 @@ PLUGINS = [
     ("11219", "Nessus SYN scanner", "Info", "tcp", "0", "", ""),
 ]
 
+ANALYSTS = ["Priya Sharma", "Rahul Verma", "Ankit Mehta", "Neha Kapoor", "Vikram Rao"]
+
 
 def _gateway(ip):
     """Sample default gateway: .1 of the /24, or .129 for the upper half of a /24 split into two /25 VLANs (10.20.x)."""
@@ -107,7 +109,6 @@ def seed(c):
     rng = random.Random(7)
     seed_feasibility_rules(c)
     seed_splunk_analysts(c)
-    __import__("app.attendance", fromlist=["seed_demo"]).seed_demo(c)  # analyst attendance history (app/attendance.py)
     seed_asset_meta(c)
     settings = db.get_settings(c)
     hosts, states, events, removed_meta = [], {}, [], {}
@@ -301,8 +302,6 @@ def seed(c):
             items, warnings = inventory.build_items(_parsed(headers, version_rows, f"{lob.replace(' ', '_')}_inventory.xlsx"), mapping, "ip")
             inventory.commit_version(c, lid, items, filename=f"{lob.replace(' ', '_')}_inventory.xlsx", note=note, uploaded_by=who,
                                      template_id=std, key_field="ip", mapping=mapping, warnings=warnings)
-    from . import servicenow
-    servicenow.seed_demo(c)  # simulated ServiceNow CMDB pull into a "ServiceNow CMDB" inventory type per LOB
     seed_multi_nic(c)  # secondary NIC IPs for the EDR-lookup telco matcher demo (hosts must already exist)
     inventory.refresh_matches(c)
 
@@ -388,8 +387,6 @@ def seed(c):
         c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (k, v))
     posture.refresh(c)
     backfill_scorecards(c, rng)
-    from . import tenable; tenable.seed_demo(c)  # noqa: E702  simulated Tenable Security Center (app/tenable.py)
-    from . import seceon_api; seceon_api.seed_demo(c)  # noqa: E702  simulated Seceon API + NEDR (app/seceon_api.py)
     log.info("sample data loaded: %d agents, %d LOBs", len(mapped) + len(res["new"]), len(lob_ids))
     return True
 
@@ -429,7 +426,7 @@ def seed_multi_nic(c):
 def seed_asset_meta(c):
     """Dummy analyst notes, tags and a watchlist for a few sample assets, so the Asset 360 notes/tags/watch UI and the
     Watchlist have something to show."""
-    from . import asset_meta
+    from app import asset_meta
     asset_meta.ensure(c)
     now = db.now_iso()
     tags = {
@@ -458,7 +455,7 @@ def seed_asset_meta(c):
 def seed_splunk_analysts(c):
     """A small SOC roster whose Splunk owners match the sample notables' owners, so the SOC-ops workload and the SOAR
     auto-allocation have people to assign to."""
-    from . import splunk_sync
+    from app import splunk_sync
     splunk_sync.ensure(c)
     now = db.now_iso()
     roster = [("Priya Sharma", "priya.sharma@example.com", "Day (IST)", "available", 6),
@@ -567,13 +564,12 @@ def seed_detections_and_satellite(c, rng):
     now = db.now_iso()
     agents = db.rows(c, "SELECT aid, hostname FROM hosts WHERE console_state='active'")
     rows = []
-    from .threats import DEMO_ANALYSTS
     for k in range(240):
         a = rng.choice(agents)
         sev, name, tactic, tech, disp = rng.choice(DETECTIONS)
         age = rng.uniform(0, 30)
         status = rng.choice(["new", "in_progress", "closed", "closed", "closed"])
-        who = "" if status == "new" and rng.random() < 0.6 else rng.choice(DEMO_ANALYSTS[:4] + [DEMO_ANALYSTS[0]])
+        who = "" if status == "new" and rng.random() < 0.6 else rng.choice(ANALYSTS[:4] + [ANALYSTS[0]])
         upd = ts(max(0, age - rng.uniform(0.02, 2.5))) if status != "new" else ""
         rows.append((f"demo:ind:{a['aid']}:{k}", a["aid"], a["hostname"], sev, name, tactic, tech,
                      status, ts(age), f"{name} on {a['hostname']}",
@@ -704,8 +700,8 @@ def seed_detections_and_satellite(c, rng):
 def seed_matrix_and_sod(c, rng, nat_map):
     """A small communication matrix (inbound internet rules for the NAT-ed web tier, ISP access to the network core,
     internal flows) and an SOD exception register, loaded through the same parsers as uploads."""
-    from . import commatrix, sod
-    from .filetemplates import TEMPLATES
+    from app import commatrix, sod
+    from app.filetemplates import TEMPLATES
     now = db.now_iso()
     heads = [col[0] for col in TEMPLATES["comm_matrix"][3]]
     rows = []
@@ -773,3 +769,168 @@ def seed_matrix_and_sod(c, rng, nat_map):
     c.executemany(f"INSERT INTO vuln_exceptions({', '.join(sod.KEYS)}, upload_id, created_at) VALUES ({','.join('?' * (len(sod.KEYS) + 2))})",
                   [(*[r[k] for k in sod.KEYS], uid, now) for r in ex])
     inventory.refresh_matches(c)
+
+
+# ------------------------------------------------------------------ ServiceNow: a simulated CMDB (records as the Table API returns them)
+def cmdb_records(c, seed=11, drift=None):
+    """A simulated CMDB: most inventory nodes of each LOB as CIs (support group = LOB name), some in no inventory, a few
+    retired, one duplicate sys_id (paging overlap) and a few with no support group (unmapped)."""
+    rng = random.Random(seed)
+    lobs = db.rows(c, "SELECT id, name FROM lobs ORDER BY id")
+    out, n = [], 0
+    classes = ["cmdb_ci_linux_server", "cmdb_ci_win_server", "cmdb_ci_unix_server", "cmdb_ci_esx_server"]
+    for l in lobs:
+        rows = db.rows(c, """SELECT ip, node_name, os, domain FROM inventory_current WHERE lob_id=? AND type_id IS NULL
+                             AND COALESCE(ip,'')<>'' ORDER BY item_key LIMIT 400""", (l["id"],))
+        for r in rows[::3]:
+            n += 1
+            os_ = r["os"] or rng.choice(["Red Hat Enterprise Linux 8", "Windows Server 2019", "Oracle Linux 7"])
+            out.append({"sys_id": f"{n:032x}", "name": (r["node_name"] or f"srv{n:05d}").lower(), "ip_address": r["ip"],
+                        "sys_class_name": rng.choice(classes), "os": os_, "dns_domain": r["domain"] or "corp.example",
+                        "operational_status": rng.choice(["Operational"] * 9 + ["Non-Operational"]),
+                        "support_group": l["name"], "business_service": f"{l['name']} platform",
+                        "short_description": "CMDB CI", "install_status": "Installed", "environment": rng.choice(["Production", "Production", "DR"]),
+                        "company": "Example Telco", "location": rng.choice(["DC-North", "DC-South", "DC-West"]),
+                        "sys_updated_on": sn._iso(datetime.now(timezone.utc) - timedelta(days=rng.randint(0, 60)))})
+        for j in range(6):   # CIs in no inventory yet: the gap a CMDB pull makes visible
+            n += 1
+            out.append({"sys_id": f"{n:032x}", "name": f"{l['name'].split()[0].lower()}-cmdb-{j + 1:02d}",
+                        "ip_address": f"10.{200 + l['id'] % 50}.{j}.{10 + j}", "sys_class_name": rng.choice(classes),
+                        "os": "Red Hat Enterprise Linux 9", "dns_domain": "corp.example", "operational_status": "Operational",
+                        "support_group": l["name"], "short_description": "In CMDB, not in the LOB inventory", "install_status": "Installed",
+                        "company": "Example Telco", "location": "DC-North"})
+    if drift is not None and out:                     # a later pull: a few CIs changed in the CMDB
+        d = random.Random(drift)
+        for rec in d.sample(out, min(3, len(out))):
+            rec["os"] = d.choice(["Red Hat Enterprise Linux 9", "Windows Server 2022"])
+    if out:
+        out.append(dict(out[0]))                      # the same CI twice (paging overlap) -> de-duplicated by sys_id
+    for j in range(3):
+        out.append({"sys_id": f"f{j:031x}", "name": f"lab-unassigned-{j}", "ip_address": f"172.31.9.{j + 5}",
+                    "sys_class_name": "cmdb_ci_linux_server", "operational_status": "Operational", "support_group": "",
+                    "short_description": "No support group: not mapped to a LOB"})
+    return out
+
+
+# ------------------------------------------------------------------ Tenable: a simulated Security Center client
+TENABLE_SCANS = [  # (name, policy, scanner, share of the inventory, credentialed)
+    ("Monthly - Data Centre Servers (credentialed)", "Advanced Scan - Credentialed", "SC-Scanner-MUM-01", 0.45, True),
+    ("Weekly - Core Network", "Basic Network Scan", "SC-Scanner-MUM-02", 0.35, False),
+    ("DMZ - External Web Tier", "Web App Tests", "SC-Scanner-DMZ-01", 0.12, False),
+    ("PCI - Payment Zone (credentialed)", "PCI Quarterly External", "SC-Scanner-MUM-01", 0.10, True),
+]
+# (scan index, hours before t0 it finished, duration h, status)
+TENABLE_RESULTS = [(0, 34 * 24, 6, "Completed"), (1, 12 * 24, 3, "Completed"), (2, 9 * 24, 1.5, "Completed"), (1, 5 * 24, 3, "Completed"),
+                (1, 2, 3, "Completed"), (3, 0.7, 1.2, "Completed"), (0, -3, 0, "Running")]
+TENABLE_BASELINE = 4       # results 1-4 were seen by the last pull; 5 and 6 finished after it (new); 7 is still running
+TENABLE_UNKNOWN = [f"10.250.{i // 20}.{10 + i % 20}" for i in range(18)]
+
+
+class SampleTenableClient:
+    """A simulated Tenable Security Center: four scans, seven results (two finished after the baseline pull, one running)."""
+    def __init__(self, c, t0=None):
+        self.t0 = datetime.strptime(t0, tn.ISO).replace(tzinfo=timezone.utc) if t0 else tn.now()
+        rows = db.rows(c, """SELECT ip, MAX(node_name) node_name, MAX(os) os FROM inventory_current WHERE COALESCE(ip,'')<>''
+                             GROUP BY ip ORDER BY ip""")
+        self.inv = {r["ip"]: r for r in rows}
+        ips = sorted(self.inv)
+        rng = random.Random(4242)
+        rng.shuffle(ips)
+        self.never = set(ips[: max(3, len(ips) // 8)])  # inventory assets Tenable never scans (coverage gap)
+        pool = ips[len(self.never):]
+        self.scope = []
+        for i, (_, _, _, share, _) in enumerate(TENABLE_SCANS):
+            r2 = random.Random(100 + i)
+            n = max(4, int(len(pool) * share))
+            self.scope.append(sorted(r2.sample(pool, min(n, len(pool))) + TENABLE_UNKNOWN[i * 4: i * 4 + 6]))
+        self.plugins = PLUGINS
+
+    def test(self):
+        return "Connected to Tenable Security Center 6.4.0 as svc-edr-console (sample data)"
+
+    def _res(self, n):
+        si, hrs, dur, status = TENABLE_RESULTS[n]
+        name, policy, scanner, _, _ = TENABLE_SCANS[si]
+        fin = self.t0 - timedelta(hours=hrs)
+        start = fin - timedelta(hours=dur) if status != "Running" else self.t0 - timedelta(hours=1)
+        return tn.result_rec("sc", scan_id=str(10 + si), result_id=str(5000 + n), name=name, policy=policy, scanner=scanner,
+                          targets=f"{len(self.scope[si])} IPs (asset list {name.split(' - ')[-1]})", status=status,
+                          started_at=tn.iso(start), finished_at=tn.iso(fin) if status != "Running" else "",
+                          host_count=len(self.scope[si]) if status != "Running" else None, owner="va.team",
+                          repository="Internal - Datacentre" if si != 2 else "DMZ")
+
+    def results(self, known=None):
+        return [self._res(n) for n in range(len(TENABLE_RESULTS))]
+
+    def findings(self, res):
+        n = int(res["result_id"]) - 5000
+        si = TENABLE_RESULTS[n][0]
+        fin = res["finished_at"]
+        for ip in self.scope[si]:
+            r = random.Random(f"{ip}|{si}")
+            plist = r.sample(self.plugins, r.choice([0, 1, 1, 2, 2, 3, 4]))
+            rr = random.Random(f"{ip}|{n}")
+            if rr.random() < 0.25 and plist:       # remediated before this run
+                plist = plist[:-1]
+            if rr.random() < 0.2:                  # new in this run
+                plist = plist + [rr.choice(self.plugins)]
+            inv = self.inv.get(ip) or {}
+            host = (inv.get("node_name") or f"unknown-{ip.replace('.', '-')}").lower()
+            osn = inv.get("os") or "Linux Kernel 5.4 on Ubuntu 20.04"
+            yield tn.finding_rec(ip, "19506", "Nessus Scan Information", "Info", hostname=host, os=osn, last_seen=fin,
+                              plugin_text=f"Scan name : {res['name']}\nCredentialed checks : {'yes' if TENABLE_SCANS[si][4] else 'no'}")
+            for p in dict.fromkeys(plist):
+                yield tn.finding_rec(ip, p[0], p[1], p[2], port=p[4], protocol=p[3], hostname=host, os=osn, cve=p[5],
+                                  exploit_ease=p[6], synopsis=f"The remote host is affected by: {p[1]}.",
+                                  solution="Apply the vendor patch or upgrade to a supported version.",
+                                  first_seen=tn.iso(self.t0 - timedelta(days=40 + r.randint(0, 90))), last_seen=fin,
+                                  vpr=round(r.uniform(5.5, 9.9) if p[2] == "Critical" else r.uniform(2, 7.4), 1),
+                                  cvss=9.8 if p[2] == "Critical" else 7.5 if p[2] == "High" else 5.3)
+
+    def assets(self, upto=None):
+        last = {}
+        for n in range(len(TENABLE_RESULTS)):
+            si, hrs, _, status = TENABLE_RESULTS[n]
+            if status == "Running" or (upto is not None and n >= upto):
+                continue
+            fin = tn.iso(self.t0 - timedelta(hours=hrs))
+            for ip in self.scope[si]:
+                if fin > last.get(ip, ("", 0))[0]:
+                    last[ip] = (fin, si)
+        for ip, (fin, si) in sorted(last.items()):
+            inv = self.inv.get(ip) or {}
+            r = random.Random(ip)
+            host = (inv.get("node_name") or "").lower()
+            yield tn.asset_rec(uuid=str(uuid.UUID(int=r.getrandbits(128))), ips=[ip], hostname=host or ("" if r.random() < 0.5 else f"host-{ip.split('.')[-1]}.corp.local"),
+                            os=inv.get("os") or r.choice(["Linux Kernel 3.10 on CentOS Linux release 7", "Microsoft Windows Server 2019"]),
+                            last_seen=fin, last_auth_scan=fin if TENABLE_SCANS[si][4] else "", last_scan_at=fin,
+                            exposure_score=float(r.randint(120, 900)), acr=float(r.randint(3, 9)), repository="Internal - Datacentre")
+
+
+def seed_tenable(c):
+    """The state of a Security Center pull made three hours ago (results 1-4 seen, their hosts and findings in the Tenable view).
+    Results 5 and 6 finished after it: the next pull finds them. Returns t0 (the end of the simulated history) for
+    SampleTenableClient, or None when Tenable data is already there."""
+    tn.ensure(c)
+    if c.execute("SELECT 1 FROM tenable_scans LIMIT 1").fetchone():
+        return None
+    t0 = tn.iso(tn.now())
+    c.executemany("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                  [("tenable_platform", "sc"), ("tenable_url", "https://tenable-sc.corp.local"),
+                   ("tenable_state", json.dumps({"pull_at": tn.iso(tn.now() - timedelta(hours=3)), "pull_ok": True, "test_at": tn.iso(tn.now() - timedelta(hours=3)),
+                                                 "test_ok": True}))])
+    cl = SampleTenableClient(c, t0)
+    res = cl.results()
+    base = [r for r in res[:TENABLE_BASELINE]]
+    tn.upsert_results(c, base)
+    for r in base:
+        tn.store_tenable_view(c, r, list(cl.findings(r)))
+        c.execute("UPDATE tenable_scans SET imported=1, imported_at=?, import_note=?, va_jobs='[]', first_seen_at=? WHERE result_key=?",
+                  (r["finished_at"], "Sample data: kept in the Tenable view (VA already holds the uploaded Nessus scans)", r["finished_at"], r["key"]))
+    tn.store_assets(c, cl.assets(upto=TENABLE_BASELINE))
+    tn.rematch(c)
+    c.execute("""INSERT INTO tenable_runs(started_at, finished_at, status, trigger, new_results, imported, assets, message, steps, log)
+                 VALUES (?,?,?,?,?,?,?,?,?,?)""", (tn.iso(tn.now() - timedelta(hours=3)), tn.iso(tn.now() - timedelta(hours=3) + timedelta(seconds=42)), "ok",
+                 "scheduled", 1, 1, c.execute("SELECT COUNT(*) FROM tenable_assets").fetchone()[0],
+                 "Tenable pull complete (sample data)", "[]", "[]"))
+    return t0

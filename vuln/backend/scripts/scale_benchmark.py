@@ -1,6 +1,6 @@
 """Load-test harness for the ingestion pipeline and the list / dashboard endpoints.
 
-Runs against its OWN database (default vuln_scale on the same server), never the demo one:
+Runs against its OWN database (default vuln_scale on the same server), never the console's:
 
     python scripts/scale_benchmark.py reset                      # (re)create vuln_scale at alembic head
     python scripts/scale_benchmark.py import /tmp/scale/x.nessus --lob "Core Network"
@@ -8,7 +8,7 @@ Runs against its OWN database (default vuln_scale on the same server), never the
     python scripts/scale_benchmark.py endpoints --port 8077      # against a server already running
     python scripts/scale_benchmark.py size
 
-`import` is the CLI path (what scripts/seed_demo.py and the Tenable.sc / CrowdStrike pulls
+`import` is the CLI path (what tests/sample_estate/seed.py and the Tenable.sc / CrowdStrike pulls
 do): it creates the scan_import row and runs app.ingestion.pipeline.run_ingestion in this
 process, reporting wall time per stage and the process's peak RSS. `api` starts uvicorn
 on --port against the scale database, uploads the file as multipart (streamed from disk),

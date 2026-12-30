@@ -1,8 +1,8 @@
 /**
  * Surface map: the whole external attack surface as one zoomable relationship map
  * (organisation → seed → domain → sub-domain → IP → service → certificate).
- * Remote mode takes seeds and the riskiest live hosts from GET /graph and hangs the inventory around them;
- * demo mode draws the sample inventory. Radial tree layout, written here (no graph library).
+ * Takes seeds and the riskiest live hosts from GET /graph and hangs the inventory around them.
+ * Radial tree layout, written here (no graph library).
  */
 import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from "react";
 import { useNavigate } from "react-router-dom";
@@ -156,7 +156,6 @@ function layout(nodes: GNode[]): { pos: Map<string, Pos>; box: [number, number, 
 export function SurfaceMap() {
   const ea = useEa();
   const nav = useNavigate();
-  const remote = ea.mode === "remote";
   const srv = useEaGet<SrvGraph>("/graph");
   const [hidden, setHidden] = useState<NT[]>(["cert"]);
   const [seed, setSeed] = useState("");
@@ -170,7 +169,7 @@ export function SurfaceMap() {
   const drag = useRef<{ x: number; y: number; tx: number; ty: number; moved: boolean } | null>(null);
   const moved = useRef(false);
 
-  const built = useMemo(() => build(ea, remote ? srv.data : undefined), [ea, remote, srv.data]);
+  const built = useMemo(() => build(ea, srv.data), [ea, true, srv.data]);
   const visible = useMemo(() => {
     const byId = new Map(built.nodes.map((n) => [n.id, n]));
     const keepIp = (n: GNode) => !risky || n.risk >= 60 || (n.sev ? SEV_RANK[n.sev] >= SEV_RANK.high : false);
@@ -315,18 +314,18 @@ export function SurfaceMap() {
   const topHosts = useMemo(() => visible.filter((n) => n.type === "ip").sort((a, b) => b.risk - a.risk).slice(0, 8), [visible]);
   const seeds = built.nodes.filter((n) => n.type === "seed");
 
-  if (remote && srv.loading && !srv.data) return <Card><PageLoading label="Building the surface map…" /></Card>;
+  if (srv.loading && !srv.data) return <Card><PageLoading label="Building the surface map…" /></Card>;
   const empty = visible.length <= 1;
   return (
     <div className="col" style={{ gap: 12 }}>
-      {remote && srv.error && <ErrNote error={srv.error} onRetry={srv.reload} />}
+      {srv.error && <ErrNote error={srv.error} onRetry={srv.reload} />}
       <div className="ea-filters">
         <SearchInput value={q} onChange={(v) => { setQ(v); setSel(null); }} placeholder="Find an IP, name, service or certificate" style={{ width: 280 }} />
         {matches && <span className="xs muted">{fmtN(matches.size)} match{matches.size === 1 ? "" : "es"}{matches.size > 0 && <> · <button className="btn sm ghost" onClick={() => focusNode([...matches][0])}>Go to first</button></>}</span>}
         <ESelect value={seed} onChange={(v) => { setSeed(v); setSel(null); }} placeholder="All seeds" options={[{ value: "", label: "All seeds" }, ...seeds.map((s) => ({ value: s.id, label: s.label }))]} />
         <Toggle on={risky} onChange={(v) => { setRisky(v); setSel(null); }} label="Risky hosts only" />
         <span className="spacer" />
-        {remote && <Updated at={srv.at} onReload={() => { srv.reload(); ea.colls.hosts.reload(); }} loading={srv.loading} />}
+        <Updated at={srv.at} onReload={() => { srv.reload(); ea.colls.hosts.reload(); }} loading={srv.loading} />
       </div>
       <div className="ea-legend">
         {TYPES.map((ty) => (
@@ -352,7 +351,7 @@ export function SurfaceMap() {
               <button onClick={() => setT({ x: 0, y: 0, k: 1 })} title="Fit to screen" aria-label="Fit to screen"><Icon name="grid" size={15} /></button>
             </div>
           )}
-          {!empty && <div className="ea-map-note">{fmtN(visible.length)} nodes{built.capped ? ` · capped at ${CAP}: riskiest hosts first, up to ${PER_HOST_SVC} services per host` : ""}{remote && srv.data && (srv.data.shown ?? 0) < (srv.data.total_hosts ?? 0) ? ` · server sent the top ${fmtN(srv.data.shown ?? 0)} of ${fmtN(srv.data.total_hosts ?? 0)} live hosts` : ""}. Scroll to zoom, drag to pan.</div>}
+          {!empty && <div className="ea-map-note">{fmtN(visible.length)} nodes{built.capped ? ` · capped at ${CAP}: riskiest hosts first, up to ${PER_HOST_SVC} services per host` : ""}{srv.data && (srv.data.shown ?? 0) < (srv.data.total_hosts ?? 0) ? ` · server sent the top ${fmtN(srv.data.shown ?? 0)} of ${fmtN(srv.data.total_hosts ?? 0)} live hosts` : ""}. Scroll to zoom, drag to pan.</div>}
         </div>
         <div className="card">
           <div className="card-body col" style={{ gap: 12 }}>

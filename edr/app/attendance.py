@@ -15,7 +15,6 @@ local days: setting attendance_tz_offset_min (minutes east of UTC; 330 = IST by 
 Auto-return is lazy: it is applied, back-dated to the exact "until", the next time anything reads or writes attendance
 or allocates work — no scheduler thread needed."""
 import os
-import random
 import re
 import threading
 from datetime import datetime, timedelta, timezone
@@ -736,97 +735,3 @@ def put_settings(request: Request, data: dict = Body(...)):
         for k, v in vals.items():
             c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (k, v))
         return settings(c)
-
-
-# ------------------------------------------------------------------ sample data
-DEMO_EXTRA = [("Rahul Verma", "rahul.verma@example.com", "Day (IST)", 5), ("Aisha Khan", "aisha.khan@example.com", "Day (IST)", 4),
-              ("Kenji Watanabe", "kenji.watanabe@example.com", "APAC", 5)]
-# name -> (hours since today's shift began, final status, minutes in it so far, minutes until it ends or None, note)
-DEMO_NOW = {"Priya Sharma": (5.5, "available", 25, None, ""),
-            "Arjun Mehta": (4.0, "busy", 40, None, "INC-24117 ransomware triage on PAY-APP-07"),
-            "Wei Chen": (6.0, "meeting", 20, 35, "Weekly detection review"),
-            "Sofia Alvarez": (3.0, "break", 5, 10, "Tea break"),
-            "Daniel Okoro": (10.5, "offline", 90, None, "Shift ended"),
-            "Rahul Verma": (2.5, "available", 50, None, ""),
-            "Aisha Khan": (3.5, "training", 30, 120, "Splunk ES threat-hunting course"),
-            "Kenji Watanabe": (None, "leave", None, None, "Family function")}
-_PIECES = [("available", (50, 110), ""), ("break", (10, 15), "Tea break"), ("available", (40, 90), ""),
-           ("meeting", (30, 45), "Shift handover / stand-up"), ("busy", (25, 70), "Incident triage"), ("available", (30, 80), ""),
-           ("break", (30, 40), "Lunch"), ("available", (40, 100), ""), ("busy", (20, 50), "Phishing escalation"),
-           ("available", (60, 120), "")]
-
-
-def seed_demo(c):
-    """~8 analysts with a day and a half of realistic status history, a few live statuses with an "until", and planned
-    leave. Deterministic shape (fixed seed); times are relative to now so the board always looks alive."""
-    ensure(c)
-    if c.execute("SELECT 1 FROM attendance_log LIMIT 1").fetchone():
-        return
-    t0 = now().replace(second=0, microsecond=0)
-    c.executemany("""INSERT OR IGNORE INTO splunk_analysts(name, email, shift, status, status_note, max_load, active, splunk_owner, created_at, status_at)
-                     VALUES (?,?,?,?,?,?,?,?,?,?)""", [(n, e, sh, "offline", "", ml, 1, n, iso(t0), iso(t0)) for n, e, sh, ml in DEMO_EXTRA])
-    c.execute("UPDATE splunk_analysts SET login=email WHERE COALESCE(login,'')=''")
-    off = settings(c)["tz_offset_min"]
-    rng = random.Random(11)
-    log = []          # (aid, name, status, note, start, end, until, set_by, source)
-
-    def run(aid, name, start, end, who):
-        """Fill [start, end) with a working shift's pattern."""
-        t, i = start, 0
-        while t < end:
-            st, (lo, hi), note = _PIECES[i % len(_PIECES)]
-            mins = rng.randint(lo, hi)
-            e = min(end, t + timedelta(minutes=mins))
-            if st == "busy":
-                note = f"{note} INC-{rng.randint(23800, 24100)}"
-            until = e if st in ("break", "meeting") and e < end else None
-            log.append((aid, name, st, note, t, e, until, who, "self"))
-            t, i = e, i + 1
-
-    for a in db.rows(c, "SELECT * FROM splunk_analysts ORDER BY id"):
-        cfg = DEMO_NOW.get(a["name"])
-        if not cfg:
-            continue
-        ago, st, cur, left, note = cfg
-        who = a["email"] or a["name"]
-        if st == "leave":
-            y0 = t0 - timedelta(hours=30)
-            y1 = y0 + timedelta(hours=9)
-            run(a["id"], a["name"], y0, y1, who)
-            mid = max(day_start(local_day(t0, off), off), y1)
-            log.append((a["id"], a["name"], "offline", "Shift ended", y1, mid, None, who, "self"))
-            to_day = local_day(t0 + timedelta(days=1), off)
-            c.execute("INSERT INTO attendance_leave(analyst_id, from_date, to_date, note, set_by, created_at, applied) VALUES (?,?,?,?,?,?,1)",
-                      (a["id"], local_day(t0, off), to_day, note, who, iso(t0 - timedelta(days=6))))
-            log.append((a["id"], a["name"], "leave", note, mid, None, day_start(to_day, off) + timedelta(days=1), who, "planned-leave"))
-            continue
-        s_today = t0 - timedelta(hours=ago)
-        y0, y1 = s_today - timedelta(hours=24), s_today - timedelta(hours=15)
-        run(a["id"], a["name"], y0, y1, who)
-        log.append((a["id"], a["name"], "offline", "Shift ended", y1, s_today, None, who, "self"))
-        cur_start = t0 - timedelta(minutes=cur)
-        run(a["id"], a["name"], s_today, cur_start, who)
-        log.append((a["id"], a["name"], st, note, cur_start, None, t0 + timedelta(minutes=left) if left else None, who, "self"))
-    # entries that follow a timed break / meeting were the automatic return to Active
-    prev = {}
-    rows = []
-    for aid, name, st, note, s, e, u, who, src in log:
-        p = prev.get(aid)
-        if p and p[6] and st == "available" and p[5] == s and p[6] <= s:
-            who, src, note = "system", "auto-return", f"Back from {label(p[2]).lower()} (time was up)"
-        prev[aid] = (aid, name, st, note, s, e, u)
-        rows.append((aid, name, st, note, iso(s), iso(e) if e else None, iso(u) if u else None, who, src))
-    c.executemany("""INSERT INTO attendance_log(analyst_id, analyst_name, status, note, started_at, ended_at, until, set_by, source)
-                     VALUES (?,?,?,?,?,?,?,?,?)""", rows)
-    for aid, name, st, note, s, e, u, who, src in rows:
-        if e is None:
-            c.execute("UPDATE splunk_analysts SET status=?, status_note=?, status_at=?, status_until=?, status_by=? WHERE id=?",
-                      (st, note, s, u, who, aid))
-    # leave planned ahead
-    ids = {a["name"]: a["id"] for a in db.rows(c, "SELECT id, name FROM splunk_analysts")}
-    plan = [("Aisha Khan", 5, 6, "Annual leave"), ("Priya Sharma", 9, 9, "Personal day"), ("Wei Chen", 14, 18, "Lunar New Year trip")]
-    for name, a_, b_, note in plan:
-        if name in ids:
-            c.execute("INSERT INTO attendance_leave(analyst_id, from_date, to_date, note, set_by, created_at) VALUES (?,?,?,?,?,?)",
-                      (ids[name], local_day(t0 + timedelta(days=a_), off), local_day(t0 + timedelta(days=b_), off), note,
-                       "admin", iso(t0 - timedelta(days=2))))

@@ -7,14 +7,11 @@ import {
   vulnsSlice, logActivity, personName, riskPct, RESOLUTION_LABEL, STATUS_LABEL,
   type Source, type Vulnerability, type VulnResolution, type VulnStatus, currentUser,
 } from "./core";
-import { isLive, liveAddNote, liveAssign, liveSetStatus, liveSetTags, reportLiveError } from "../live/writes";
+import { liveAddNote, liveAssign, liveSetStatus, liveSetTags, reportLiveError } from "../live/writes";
 
 export interface VulnNote { id: string; vulnId: string; author: string; at: string; body: string }
 
-export const vulnNotesSlice = createSlice<VulnNote[]>("vuln-notes", () => [
-  { id: "vn-1", vulnId: "uv-0001", author: "priya.nair@telecomsec.io", at: new Date(Date.now() - 2 * 86_400_000).toISOString(), body: "Confirmed the vulnerable data-binding path on the internet-facing market data feed. The vendor patch is staged in UAT for the next change window." },
-  { id: "vn-2", vulnId: "uv-0006", author: "sam.chen@telecomsec.io", at: new Date(Date.now() - 5 * 86_400_000).toISOString(), body: "Log4j is only present in the archived build agents; the running services were rebuilt last quarter." },
-], { live: () => [] });
+export const vulnNotesSlice = createSlice<VulnNote[]>("vuln-notes", () => [], { live: () => [] });
 
 
 export const SOURCE_COLOR: Record<Source, string> = {
@@ -36,7 +33,7 @@ function label(ids: string[]) {
 export function assignVulns(ids: string[], email: string | undefined) {
   const set = new Set(ids);
   vulnsSlice.set((l) => l.map((v) => (set.has(v.id) ? { ...v, assignee: email } : v)));
-  if (isLive()) void liveAssign(ids, email);
+  void liveAssign(ids, email);
   logActivity(email ? `assigned ${label(ids)} to ${personName(email)}` : `unassigned ${label(ids)}`, currentUser(), ids.length === 1 ? `/vulnerabilities/${ids[0]}` : "/vulnerabilities");
 }
 
@@ -48,7 +45,7 @@ export function setVulnStatus(ids: string[], status: VulnStatus, resolution?: Vu
     if (status === "resolved") return { ...v, status, resolution, solutionStatus: "resolved", lastSeen: v.lastSeen };
     return { ...v, status, resolution: undefined, solutionStatus: v.solutionStatus === "resolved" ? "solution_available" : v.solutionStatus };
   }));
-  if (isLive()) void liveSetStatus(ids, status);
+  void liveSetStatus(ids, status);
   const what = status === "resolved" && resolution ? `${STATUS_LABEL[status]} (${RESOLUTION_LABEL[resolution]})` : STATUS_LABEL[status];
   logActivity(`set ${label(ids)} to ${what}`, currentUser(), ids.length === 1 ? `/vulnerabilities/${ids[0]}` : "/vulnerabilities");
 }
@@ -56,13 +53,13 @@ export function setVulnStatus(ids: string[], status: VulnStatus, resolution?: Vu
 export function addVulnNote(vulnId: string, body: string) {
   vulnNotesSlice.set((l) => [{ id: uid("vn"), vulnId, author: currentUser(), at: new Date().toISOString(), body }, ...l]);
   // Live mode: saved as a tracking note on the backend; the notes are then re-read from it.
-  if (isLive()) void liveAddNote(vulnId, body);
+  void liveAddNote(vulnId, body);
 }
 
 export function setVulnTags(id: string, tags: string[]) {
   const before = vulnsSlice.get().find((v) => v.id === id)?.tags ?? [];
   vulnsSlice.set((l) => l.map((v) => (v.id === id ? { ...v, tags } : v)));
-  if (isLive()) void liveSetTags(id, tags, before).then((saved) => { if (!saved) reportLiveError("Tags kept in this browser only", "this backend has no analyst tags"); });
+  void liveSetTags(id, tags, before).then((saved) => { if (!saved) reportLiveError("Tags kept in this browser only", "this backend has no analyst tags"); });
 }
 
 /** Link a newly created ticket to the vulnerabilities it covers (idempotent). */

@@ -10,15 +10,12 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { assetsSlice, casesSlice, vulnsSlice, ago, CASE_STATUS_LABEL, type CaseStatus } from "../../data/core";
-import { advisoriesSlice } from "../../data/advisories";
-import { targetedScansSlice } from "../../data/scans";
-import { demoInbox, inboxFromApi, INBOX_SOURCE_LABEL, type InboxItem, type InboxSource } from "../../data/inbox";
+import { ago } from "../../data/core";
+import { inboxFromApi, INBOX_SOURCE_LABEL, type InboxItem, type InboxSource } from "../../data/inbox";
 import { NewCaseModal, type NewCaseAdvisory, type NewCaseProps } from "../../components/NewCaseModal";
 import { TargetedScanModal, type ScanTarget } from "../../components/TargetedScanModal";
 import { Badge, Callout, CvssPill, DataTable, FilterChip, Kpi, PageHeader, PageLoading, SearchInput, Seg, SeverityBadge, Spinner, Tag, useToast, type Column } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { isLive } from "../../live/writes";
 import * as api from "../../live/api";
 
 const DAYS = ["7", "14", "30"] as const;
@@ -28,14 +25,8 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const LIVE_CASE: Record<string, string> = { open: "Open", in_progress: "Open", awaiting_verification: "Awaiting verification", resolved: "Resolved", closed: "Resolved" };
 
 export function NewThisWeekPage() {
-  const live = isLive();
   const nav = useNavigate();
   const toast = useToast();
-  const vulns = vulnsSlice.use();
-  const advisories = advisoriesSlice.use();
-  const assets = assetsSlice.use();
-  const cases = casesSlice.use();
-  const scans = targetedScansSlice.use();
   const [days, setDays] = useState<(typeof DAYS)[number]>("7");
   const [q, setQ] = useState("");
   const [src, setSrc] = useState<string[]>([]);
@@ -50,16 +41,14 @@ export function NewThisWeekPage() {
   const [scanFor, setScanFor] = useState<ScanTarget | null>(null);
 
   const load = useCallback(async () => {
-    if (!live) return;
     try {
       const r = await api.inbox.list({ days: Number(days) });
       setLivePage(r); setLiveItems(r.items.map(inboxFromApi)); setErr(null);
     } catch (e) { setErr(msg(e)); }
-  }, [live, days]);
+  }, [days]);
   useEffect(() => { setLiveItems(null); void load(); }, [load]);
 
-  const demoItems = useMemo(() => (live ? [] : demoInbox(Number(days), vulns, advisories, assets, cases, scans)), [live, days, vulns, advisories, assets, cases, scans]);
-  const items = live ? liveItems ?? [] : demoItems;
+  const items = liveItems ?? [];
 
   const loadMore = async () => {
     if (!livePage?.next_cursor) return;
@@ -100,9 +89,9 @@ export function NewThisWeekPage() {
   };
   const openScan = (i: InboxItem) => setScanFor({
     label: i.cve ?? i.advisories[0]?.sourceId ?? i.title, cves: i.cve ? [i.cve] : [], vulnIds: i.vulnIds,
-    vulnLiveId: live && i.vulnIds.length === 1 ? i.vulnIds[0] : undefined, advisoryId: live && !i.cve ? i.advisories[0]?.liveId : undefined,
+    vulnLiveId: i.vulnIds.length === 1 ? i.vulnIds[0] : undefined, advisoryId: !i.cve ? i.advisories[0]?.liveId : undefined,
     product: i.products[0], vendor: i.vendor, itemKey: i.key,
-    lobs: live ? Object.entries(i.affected.byLob).map(([l, n]) => ({ lob: l, hosts: n, basis: i.affected.basis === "product" ? "product" as const : "affected" as const })) : undefined,
+    lobs: Object.entries(i.affected.byLob).map(([l, n]) => ({ lob: l, hosts: n, basis: i.affected.basis === "product" ? "product" as const : "affected" as const })),
   });
 
   const cols: Column<InboxItem>[] = [
@@ -137,7 +126,7 @@ export function NewThisWeekPage() {
         </div>
       ),
     },
-    { key: "case", header: "Case", width: 150, sort: (i) => i.case?.id ?? "", render: (i) => (i.case ? <div className="col" style={{ gap: 0 }}><Link className="mono small" to={`/remediation/cases/${i.case.id}`} onClick={(e) => e.stopPropagation()}>{i.case.id}</Link><span className="faint xs">{live ? LIVE_CASE[i.case.status] ?? i.case.status : CASE_STATUS_LABEL[i.case.status as CaseStatus] ?? i.case.status}</span></div> : <span className="faint">—</span>) },
+    { key: "case", header: "Case", width: 150, sort: (i) => i.case?.id ?? "", render: (i) => (i.case ? <div className="col" style={{ gap: 0 }}><Link className="mono small" to={`/remediation/cases/${i.case.id}`} onClick={(e) => e.stopPropagation()}>{i.case.id}</Link><span className="faint xs">{LIVE_CASE[i.case.status] ?? i.case.status}</span></div> : <span className="faint">—</span>) },
     { key: "at", header: "New since", width: 100, sort: (i) => i.at, render: (i) => <span className="small">{ago(i.at)}</span> },
     {
       key: "act", header: "", width: 200, render: (i) => (
@@ -151,9 +140,7 @@ export function NewThisWeekPage() {
 
   const sync = livePage?.sync;
   const advDays = sync ? Object.values(sync.advisory_intervals) : [];
-  const syncLine = live
-    ? sync ? <>Threat intel {sync.offline ? "is offline" : sync.intel_interval_hours ? `syncs every ${sync.intel_interval_hours} h` : "schedule is off"}{sync.intel_last_success_at ? <> · last {ago(sync.intel_last_success_at)}</> : null} · {advDays.length} advisory source{advDays.length === 1 ? "" : "s"}{advDays.length && advDays.every((h) => h === 24) ? " daily" : ""}</> : null
-    : <>Threat intel and vendor advisories sync daily (demo data)</>;
+  const syncLine = sync ? <>Threat intel {sync.offline ? "is offline" : sync.intel_interval_hours ? `syncs every ${sync.intel_interval_hours} h` : "schedule is off"}{sync.intel_last_success_at ? <> · last {ago(sync.intel_last_success_at)}</> : null} · {advDays.length} advisory source{advDays.length === 1 ? "" : "s"}{advDays.length && advDays.every((h) => h === 24) ? " daily" : ""}</> : null;
 
   return (
     <div className="page">
@@ -174,8 +161,8 @@ export function NewThisWeekPage() {
       </div>
       <DataTable rows={rows} columns={cols} rowKey={(i) => i.key} initialSort={{ key: "at", dir: "desc" }}
         onRowClick={(i) => { if (i.case) nav(`/remediation/cases/${i.case.id}`); else if (i.vulnIds.length === 1) nav(`/vulnerabilities/${i.vulnIds[0]}`); }}
-        empty={live && liveItems === null && !err ? <PageLoading compact label="Loading new vulnerabilities…" /> : <div className="muted small" style={{ padding: 16 }}>Nothing new touches the estate in the last {days} days.</div>}
-        footerExtra={live && livePage?.next_cursor ? <button className="btn sm" disabled={more} onClick={() => void loadMore()}>{more ? <><Spinner size="sm" />Loading…</> : "Load more"}</button> : undefined}
+        empty={liveItems === null && !err ? <PageLoading compact label="Loading new vulnerabilities…" /> : <div className="muted small" style={{ padding: 16 }}>Nothing new touches the estate in the last {days} days.</div>}
+        footerExtra={livePage?.next_cursor ? <button className="btn sm" disabled={more} onClick={() => void loadMore()}>{more ? <><Spinner size="sm" />Loading…</> : "Load more"}</button> : undefined}
         toolbar={<>
           <SearchInput value={q} onChange={setQ} placeholder="CVE, product, advisory…" style={{ width: 240 }} />
           <FilterChip label="Source" options={(["nvd", "kev", "advisory", "scan"] as InboxSource[]).map((s) => ({ value: s, label: INBOX_SOURCE_LABEL[s] }))} selected={src} onChange={setSrc} />

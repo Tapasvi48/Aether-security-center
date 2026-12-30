@@ -9,13 +9,13 @@ import { useNavigate } from "react-router-dom";
 import { PageHeader, Modal, Field, ConfirmDialog, DataTable, Seg, SearchInput, useToast, copyText, Progress, type Column } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
 import { uid } from "../../data/store";
-import { personName, currentUser } from "../../data/core";
+import { currentUser } from "../../data/core";
 import { nodesSlice, logEa, type ScannerNode, type EaTarget } from "../../data/easm";
 import { easmFetch, reloadRemote, easmBase } from "../../live/easm";
-import { useColl, useEaMode, emptyNote } from "./store";
+import { useColl, emptyNote } from "./store";
 import { EaFrame } from "./frame";
 import { dateShort, EaMenu, CopyMenu, ESelect, LobTag, fmtN } from "./common";
-import { OpsStats, Ago, fmtSecs, srvIso, useSrv, useServerSettings, saveServerSettings } from "./opsKit";
+import { OpsStats, Ago, fmtSecs, srvIso, useSrv, saveServerSettings } from "./opsKit";
 
 const token = () => { const a = new Uint32Array(40); crypto.getRandomValues(a); return Array.from(a, (x) => "abcdefghijkmnpqrstuvwxyz23456789"[x % 32]).join(""); };
 
@@ -28,12 +28,10 @@ const STATE: Record<Vm["state"], { tone: string; label: string }> = { online: { 
 export function ScannersPage() {
   const toast = useToast();
   const nav = useNavigate();
-  const remote = useEaMode() === "remote";
   const coll = useColl("nodes");
-  const srv = useSrv<SrvNodes>(remote ? "/nodes" : null, { poll: 15000 });
+  const srv = useSrv<SrvNodes>("/nodes", { poll: 15000 });
   const targets = useColl("targets").rows;
   const scans = useColl("scans").rows;
-  const settings = useServerSettings();
   const [create, setCreate] = useState(false);
   const [shownToken, setShownToken] = useState<{ node: string; token: string; id: string; deploy?: Deploy } | null>(null);
   const [del, setDel] = useState<Vm | null>(null);
@@ -43,29 +41,21 @@ export function ScannersPage() {
   const [only, setOnly] = useState<"" | "online" | "offline" | "busy">("");
 
   const list: Vm[] = useMemo(() => {
-    if (!remote) return coll.rows.map((n) => ({ id: n.id, name: n.name, state: n.status, builtIn: !!n.builtIn, version: n.version, lastSeen: n.lastSeen, lastIp: n.lastIp, tokenHint: n.tokenHint, createdAt: n.createdAt, createdBy: n.createdBy,
-      queued: n.queue, running: scans.filter((s) => s.nodeId === n.id && s.status === "running").length, tools: [], site: n.site || n.note, slots: n.maxConcurrent }));
     const rows = (srv.data?.rows ?? []).map((n): Vm => ({ id: String(n.id), name: n.name, state: !n.online ? "offline" : (n.running ?? 0) > 0 ? "busy" : "online", builtIn: false, version: n.version || "—", lastSeen: srvIso(n.last_seen_at) || undefined,
       seenSeconds: n.seen_seconds, lastIp: n.last_ip ?? undefined, tokenHint: n.token_hint ?? "", createdAt: srvIso(n.created_at) || undefined, createdBy: n.created_by, queued: n.queued ?? 0, running: n.running ?? 0, finished: n.finished ?? 0, tools: n.tools ?? [], site: n.note ?? "" }));
     return srv.data?.remote_only ? rows : [{ id: "local", name: "Console scanner", state: "online", builtIn: true, version: "built in", tokenHint: "", queued: 0, running: 0, tools: [], site: "Runs on the console itself" }, ...rows];
-  }, [remote, coll.rows, srv.data, scans]);
-  const defaultId = remote ? srv.data?.default_scanner_id ?? "" : String(settings.default_scanner_id ?? "");
+  }, [true, coll.rows, srv.data, scans]);
+  const defaultId = srv.data?.default_scanner_id ?? "";
   const nextId = srv.data?.next_scanner_id != null ? String(srv.data.next_scanner_id) : "";
   const seedsOf = (n: Vm) => targets.filter((t) => (n.builtIn ? !t.scannerId || t.scannerId === "local" : t.scannerId === n.id));
-  const reload = () => { if (remote) { void srv.reload(); reloadRemote("nodes"); } };
+  const reload = () => { void srv.reload(); reloadRemote("nodes"); };
 
   const rotate = async (n: Vm) => {
-    if (remote) {
-      const r = await easmFetch<DeployResult>(`/nodes/${encodeURIComponent(n.id)}/rotate`, { method: "POST" });
-      if (!r.ok) return toast(r.status === 403 ? "Only an admin can rotate scanner tokens" : r.error ?? "Could not rotate the token", "alert");
-      reload();
-      setShownToken({ node: n.name, id: n.id, token: r.data?.token ?? "", deploy: r.data });
-      return;
-    }
-    const t = token();
-    nodesSlice.set((l) => l.map((x) => (x.id === n.id ? { ...x, tokenHint: t.slice(-4) } : x)));
-    logEa("node.rotate", n.name);
-    setShownToken({ node: n.name, id: n.id, token: t });
+    const r = await easmFetch<DeployResult>(`/nodes/${encodeURIComponent(n.id)}/rotate`, { method: "POST" });
+    if (!r.ok) return toast(r.status === 403 ? "Only an admin can rotate scanner tokens" : r.error ?? "Could not rotate the token", "alert");
+    reload();
+    setShownToken({ node: n.name, id: n.id, token: r.data?.token ?? "", deploy: r.data });
+    return;
   };
   const setDefault = async (id: string) => {
     const r = await saveServerSettings({ default_scanner_id: id });
@@ -79,8 +69,8 @@ export function ScannersPage() {
   const stale = list.filter((n) => n.state === "offline" && seedsOf(n).length).length;
   const running = list.reduce((x, n) => x + n.running, 0), queued = list.reduce((x, n) => x + n.queued, 0);
   const pinned = targets.filter((t) => t.scannerId && t.scannerId !== "local").length;
-  const err = remote ? srv.error : coll.error;
-  const loading = remote ? srv.loading && !srv.data : coll.loading;
+  const err = srv.error;
+  const loading = srv.loading && !srv.data;
 
   const menu = (n: Vm) => n.builtIn ? null : <EaMenu items={[
     { label: "Refresh status", icon: "refresh", onClick: () => { reload(); toast("Scanner list refreshed", "refresh"); } },
@@ -110,7 +100,7 @@ export function ScannersPage() {
         <button className="btn primary" onClick={() => setCreate(true)}><Icon name="plus" size={15} />Add scanner</button>
       </>} />
       <OpsStats items={[
-        { key: "all", label: "Scanners", value: list.length, sub: remote && srv.data?.remote_only ? "this console only dispatches" : "including the console's own", icon: "server", active: !only, onClick: () => setOnly("") },
+        { key: "all", label: "Scanners", value: list.length, sub: srv.data?.remote_only ? "this console only dispatches" : "including the console's own", icon: "server", active: !only, onClick: () => setOnly("") },
         { key: "on", label: "Online", value: online, sub: `${list.length - online} offline`, tone: online === list.length ? "good" : "warn", icon: "activity", active: only === "online", onClick: () => setOnly(only === "online" ? "" : "online") },
         { key: "busy", label: "Running jobs", value: running, sub: `${queued} queued`, tone: running ? "accent" : undefined, icon: "play", active: only === "busy", onClick: () => setOnly(only === "busy" ? "" : "busy") },
         { key: "pin", label: "Seeds pinned", value: pinned, sub: `of ${targets.length} seeds`, icon: "pin" },
@@ -127,7 +117,7 @@ export function ScannersPage() {
       <div className="ea-filters">
         <SearchInput value={q} onChange={setQ} placeholder="Search name, note, IP or version" />
         <span className="spacer" />
-        {remote && <span className="small muted">Updated <Ago at={srv.at} /></span>}
+        <span className="small muted">Updated <Ago at={srv.at} /></span>
         <Seg size="sm" value={view} onChange={setView} options={[{ value: "cards", label: "Cards" }, { value: "table", label: "Table" }]} />
       </div>
       {loading ? <div className="ea-empty-sm">Loading scanners…</div> : view === "table" ? (
@@ -136,7 +126,6 @@ export function ScannersPage() {
         <div className="ea-nodes">
           {shown.map((n) => {
             const seeds = seedsOf(n);
-            const last = scans.filter((x) => x.nodeId === n.id).sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
             const cap = n.slots ?? Math.max(1, n.running + n.queued);
             return (
               <div key={n.id} className={`card ea-node s-${n.state}`}>
@@ -152,7 +141,7 @@ export function ScannersPage() {
                   <span>Version</span><b className="mono">{n.version || "—"}</b>
                   <span>Heartbeat</span><b>{n.builtIn ? "always" : n.lastSeen ? <><Ago at={n.lastSeen} />{n.seenSeconds != null && n.state === "offline" ? <span className="faint"> ({fmtSecs(n.seenSeconds)} silent)</span> : null}</> : "never checked in"}{n.lastIp ? <span className="mono faint"> · {n.lastIp}</span> : null}</b>
                   {!n.builtIn && <><span>Token</span><b className="mono">{n.tokenHint ? (n.tokenHint.includes("…") ? n.tokenHint : `••••${n.tokenHint}`) : "—"}</b></>}
-                  {n.createdAt && <><span>Added</span><b>{dateShort(n.createdAt)}{n.createdBy ? ` by ${remote ? n.createdBy : personName(n.createdBy)}` : ""}</b></>}
+                  {n.createdAt && <><span>Added</span><b>{dateShort(n.createdAt)}{n.createdBy ? ` by ${n.createdBy}` : ""}</b></>}
                   {n.tools.length > 0 && <><span>Tools</span><b className="small" title={n.tools.join(", ")}>{n.tools.slice(0, 6).join(", ")}{n.tools.length > 6 ? ` +${n.tools.length - 6}` : ""}</b></>}
                 </div>
                 {!n.builtIn && (
@@ -162,7 +151,6 @@ export function ScannersPage() {
                   </div>
                 )}
                 <SeedList seeds={seeds} builtIn={n.builtIn} onOpen={() => nav("/easm/scans")} />
-                {!remote && <div className="small muted">Last job: {last ? <>#{last.num} {last.status} · <Ago at={last.startedAt} /></> : "none yet"}</div>}
                 {n.state === "offline" && seeds.length > 0 && <div className="callout warn small"><Icon name="alert" size={14} /> {seeds.length} seed(s) wait until this scanner checks in again.</div>}
               </div>
             );
@@ -170,23 +158,22 @@ export function ScannersPage() {
           {!shown.length && <div className="ea-empty-sm">{list.length ? "No scanner matches." : "No scanners yet."}</div>}
         </div>
       )}
-      {create && <CreateNode remote={remote} names={list.map((n) => n.name)} onClose={() => setCreate(false)} onCreated={(n, t) => { setCreate(false); reload(); setShownToken({ node: n, token: t.token, id: t.id, deploy: t.deploy }); }} />}
+      {create && <CreateNode remote={true} names={list.map((n) => n.name)} onClose={() => setCreate(false)} onCreated={(n, t) => { setCreate(false); reload(); setShownToken({ node: n, token: t.token, id: t.id, deploy: t.deploy }); }} />}
       <Modal open={!!shownToken} onClose={() => setShownToken(null)} title={`Token for ${shownToken?.node ?? ""}`} size="small"
         footer={<><div className="spacer" /><button className="btn primary" onClick={() => setShownToken(null)}>I've stored it</button></>}>
         <div className="callout warn"><Icon name="key" size={16} /><div className="small">Shown once. The console keeps only a hash; rotate it if it is lost. The scanner uses it to pull jobs and post results.</div></div>
         <div className="ea-token"><code className="mono">{shownToken?.token || "(the server did not return a token)"}</code><button className="btn sm" onClick={() => { void copyText(shownToken?.token ?? ""); toast("Token copied", "copy"); }}><Icon name="copy" size={13} />Copy</button></div>
         {shownToken && (shownToken.deploy ? <ServerDeploy d={shownToken.deploy} /> : <InstallCmd id={shownToken.id} token={shownToken.token} />)}
       </Modal>
-      <Modal open={!!install} onClose={() => setInstall(null)} title={`Install ${install?.name ?? ""}`} size="small" footer={<><div className="spacer" /><button className="btn" onClick={() => setInstall(null)}>Close</button>{remote && install && <button className="btn primary" onClick={() => { const n = install; setInstall(null); void rotate(n); }}><Icon name="key" size={13} />Rotate and show</button>}</>}>
-        {install && (remote ? <div className="small">The server shows the environment and compose files only with a token. Rotate the token to get fresh ones (the old token stops working at once), or reuse the files you saved when it was added.</div> : <InstallCmd id={install.id} token="<token>" />)}
+      <Modal open={!!install} onClose={() => setInstall(null)} title={`Install ${install?.name ?? ""}`} size="small" footer={<><div className="spacer" /><button className="btn" onClick={() => setInstall(null)}>Close</button>{install && <button className="btn primary" onClick={() => { const n = install; setInstall(null); void rotate(n); }}><Icon name="key" size={13} />Rotate and show</button>}</>}>
+        {install && (<div className="small">The server shows the environment and compose files only with a token. Rotate the token to get fresh ones (the old token stops working at once), or reuse the files you saved when it was added.</div>)}
         <div className="small muted">The token is not shown again.</div>
       </Modal>
       <ConfirmDialog open={!!del} title="Remove scanner?" danger confirmLabel="Remove scanner" onClose={() => setDel(null)}
         body={<>Revokes <b>{del?.name}</b>'s token. {del && seedsOf(del).length ? <>{seedsOf(del).length} seed(s) pinned to it must be pinned elsewhere; the server refuses to remove a scanner that still has jobs it cannot hand over.</> : "No seed is pinned to it."}</>}
         onConfirm={async () => {
           if (!del) return;
-          if (remote) { const r = await easmFetch(`/nodes/${encodeURIComponent(del.id)}`, { method: "DELETE" }); if (!r.ok) return toast(r.error ?? "Remove failed", "alert"); reload(); }
-          else nodesSlice.set((l) => l.filter((x) => x.id !== del.id));
+          const r = await easmFetch(`/nodes/${encodeURIComponent(del.id)}`, { method: "DELETE" }); if (!r.ok) return toast(r.error ?? "Remove failed", "alert"); reload();
           logEa("node.delete", del.name); toast(`${del.name} removed`, "trash");
         }} />
     </EaFrame>

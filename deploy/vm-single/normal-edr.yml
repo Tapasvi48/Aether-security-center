@@ -1,0 +1,8 @@
+# The EDR console (Aether Security Center) on this VM in NORMAL mode (sc.py mode edr normal): uploads, settings and
+# edits work here, with its own data. Pushes from the laptop are refused while it is in this mode. Added by sc.py when
+# EDR_MODE=normal.
+services:
+  aether-edr:
+    environment:
+      EDR_ROLE: ""
+    networks: [apps, egress]                  # egress: CrowdStrike / Splunk etc. only if the VM can reach them

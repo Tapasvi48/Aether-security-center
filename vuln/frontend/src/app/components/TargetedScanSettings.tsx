@@ -7,7 +7,6 @@
 import { useEffect, useState } from "react";
 import { lobsSlice } from "../data/core";
 import { loadTargetedScanSettings, saveTargetedScanSettings, targetedScanSettingsSlice, type ScanSource, type TargetedScanSettings } from "../data/scans";
-import { isLive } from "../live/writes";
 import { useLiveSession } from "../live/ui";
 import { Card, Field, Seg, Toggle, useToast } from "../ui/kit";
 import { Icon } from "../ui/icons";
@@ -17,15 +16,14 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function TargetedScanSettingsCard({ source }: { source: ScanSource }) {
   const toast = useToast();
-  const live = isLive();
   const session = useLiveSession();
-  const admin = !live || session?.user?.role === "admin";
+  const admin = session?.user?.role === "admin";
   const saved = targetedScanSettingsSlice.use();
   const lobs = lobsSlice.use();
   const [draft, setDraft] = useState<TargetedScanSettings>(saved);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { if (live) loadTargetedScanSettings().then(setDraft).catch((e) => setErr(msg(e))); }, [live]);
+  useEffect(() => { loadTargetedScanSettings().then(setDraft).catch((e) => setErr(msg(e))); }, []);
   useEffect(() => setDraft(saved), [saved]);
 
   // one row per LOB, configured or not

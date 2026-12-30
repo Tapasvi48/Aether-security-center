@@ -14,9 +14,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 _TMP = tempfile.mkdtemp(prefix="edr-seceon-test-")
-os.environ.setdefault("DEMO", "1")
 os.environ.setdefault("DB_PATH", str(Path(_TMP) / "unused.db"))
-os.environ.setdefault("DEMO_DB_PATH", str(Path(_TMP) / "demo.db"))
 sys.path.insert(0, str(ROOT))
 
 from fastapi import FastAPI  # noqa: E402
@@ -420,7 +418,7 @@ class ConfigApi(SeceonCase):
         checks = {c["dataset"]: c for c in r["checks"]}
         self.assertFalse(checks["collectors"]["ok"])
         self.assertIn("alertid", checks["alerts"]["fields"])
-        hub = sa.hub_status(demo=False)
+        hub = sa.hub_status()
         self.assertTrue(hub["connected"])
         self.assertTrue(hub["api_configured"])
 

@@ -1,16 +1,16 @@
 /**
  * Scans → Console: what is running now (live jobs with phase timeline, recent commands and what each scan found so far),
  * and one task row per seed (state, last result, repeat interval, pinned scanner, run / cancel). Remote mode polls
- * GET /scan/status; demo mode reads the simulated scans.
+ * GET /scan/status.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { DataTable, ConfirmDialog, Toggle, useToast, type Column } from "../../ui/kit";
 import { Icon } from "../../ui/icons";
-import { SCHEDULES, scheduleLabel, type EaScan, type EaTarget } from "../../data/easm";
+import { SCHEDULES, scheduleLabel, type EaTarget } from "../../data/easm";
 import { easmFetch, reloadRemote } from "../../live/easm";
-import { useColl, useEaMode, emptyNote } from "./store";
-import { PhaseStrip, LogView, ESelect, Cell, fmtN, LobTag, cap } from "./common";
+import { useColl, emptyNote } from "./store";
+import { ESelect, Cell, fmtN, LobTag, cap } from "./common";
 import { cancelScan, startScan, editTarget } from "./actions";
 import { OpsStats, Ago, fmtSecs, useSrv } from "./opsKit";
 
@@ -96,31 +96,11 @@ function LiveJob({ j, onArtifacts }: { j: SrvJob; onArtifacts: (jobId: number) =
   );
 }
 
-function DemoLive({ s }: { s: EaScan }) {
-  const toast = useToast();
-  return (
-    <div className="card ea-job">
-      <div className="ea-job-top">
-        <Ring pct={s.progress} />
-        <div className="grow minw0"><b className="ellipsis">#{s.num} · {s.scope}</b><div className="small muted ellipsis">{s.message}</div></div>
-        <button className="btn sm danger" onClick={async () => { const r = await cancelScan(s.id); toast(r.message, r.ok ? "x" : "alert"); }}><Icon name="x" size={13} />Cancel</button>
-      </div>
-      <PhaseStrip phases={s.phases} />
-      <div className="ea-mini" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}>
-        <div><div className="n">{s.ipsUp}</div><div className="l">Hosts up</div></div>
-        <div><div className="n">{s.portsFound}</div><div className="l">Open ports</div></div>
-        <div><div className="n">{s.vulnsFound}</div><div className="l">Findings</div></div>
-        <div><div className="n">{s.artifacts.length}</div><div className="l">Commands run</div></div>
-      </div>
-      {s.logs.length > 0 && <LogView logs={s.logs.slice(-8)} />}
-    </div>
-  );
-}
 
 /* ---------------------------------------------------------------- per-seed task list */
 type TaskState = "running" | "pending" | "scheduled" | "idle";
 type LastSt = "ok" | "error" | "cancelled" | "never";
-interface Task { t: EaTarget; state: TaskState; last: LastSt; jobId?: number; pct?: number; phase?: string; demoScanId?: string }
+interface Task { t: EaTarget; state: TaskState; last: LastSt; jobId?: number; pct?: number; phase?: string }
 const STATE_LABEL: Record<TaskState, string> = { running: "Running", pending: "Never scanned", scheduled: "Scheduled", idle: "Manual" };
 const LAST: Record<LastSt, { label: string; tone: string }> = { ok: { label: "Completed", tone: "live" }, error: { label: "Failed", tone: "bad" }, cancelled: { label: "Cancelled", tone: "" }, never: { label: "Never run", tone: "" } };
 type TaskTab = "all" | "active" | "pending" | "scheduled" | "recurring" | "failed" | "completed";
@@ -131,15 +111,13 @@ const lastOf = (s?: string, at?: string): LastSt => { const x = (s ?? "").toLowe
 
 export function ScanConsole() {
   const toast = useToast();
-  const mode = useEaMode();
-  const remote = mode === "remote";
   const [, setSp] = useSearchParams();
   const targets = useColl("targets");
   const scans = useColl("scans");
   const nodes = useColl("nodes").rows;
   const failures = useColl("failures").rows;
   const [fast, setFast] = useState(false);
-  const status = useSrv<SrvScanStatus>(remote ? "/scan/status" : null, { poll: fast ? 2500 : 10000 });
+  const status = useSrv<SrvScanStatus>("/scan/status", { poll: fast ? 2500 : 10000 });
   const jobs = useMemo(() => status.data?.jobs ?? [], [status.data]);
   const live = jobs.filter((j) => j.running);
   const finished = jobs.filter((j) => !j.running).slice(0, 5);
@@ -147,12 +125,10 @@ export function ScanConsole() {
   // a job that finished: refresh the inventory once, so counts and history follow without a manual reload
   const prev = useRef<string>("");
   useEffect(() => {
-    if (!remote) return;
     const key = live.map((j) => j.job_id).sort().join(",");
     if (prev.current && prev.current !== key && live.length < prev.current.split(",").filter(Boolean).length) reloadRemote("scans", "targets", "hosts", "ports", "findings", "changes", "failures");
     prev.current = key;
-  }, [remote, live]);
-  const demoLive = remote ? [] : scans.rows.filter((s) => s.status === "running" || s.status === "queued");
+  }, [true, live]);
   const [tab, setTab] = useState<TaskTab>("all");
   const [deep, setDeep] = useState(false);
   const [node, setNode] = useState("");
@@ -162,21 +138,16 @@ export function ScanConsole() {
   const tasks: Task[] = useMemo(() => {
     const byTarget = new Map<string, SrvJob>();
     for (const j of live) { const tid = j.target_id ?? j.scope_target_id; if (tid) byTarget.set(String(tid), j); }
-    const demoRun = new Map<string, EaScan>();
-    if (!remote) for (const s of scans.rows) if ((s.status === "running" || s.status === "queued") && s.targetId) demoRun.set(s.targetId, s);
-    const demoLast = new Map<string, EaScan>();
-    if (!remote) for (const s of [...scans.rows].sort((a, b) => a.startedAt.localeCompare(b.startedAt))) if (s.targetId && s.status !== "running" && s.status !== "queued") demoLast.set(s.targetId, s);
     return targets.rows.map((t) => {
-      const j = byTarget.get(t.id), d = demoRun.get(t.id);
-      const state: TaskState = j || d ? "running" : !t.lastScanAt ? "pending" : t.scheduleMinutes && t.enabled ? "scheduled" : "idle";
-      const dl = demoLast.get(t.id);
-      const last = remote ? lastOf(t.lastScanStatus, t.lastScanAt) : dl ? (dl.status === "failed" ? "error" : dl.status === "cancelled" ? "cancelled" : "ok") : t.lastScanAt ? "ok" : "never";
-      return { t, state, last, jobId: j?.job_id, pct: j ? Math.round((j.overall ?? 0) * 100) : d?.progress, phase: j?.phase ?? d?.message, demoScanId: d?.id };
+      const j = byTarget.get(t.id);
+      const state: TaskState = j ? "running" : !t.lastScanAt ? "pending" : t.scheduleMinutes && t.enabled ? "scheduled" : "idle";
+      const last = lastOf(t.lastScanStatus, t.lastScanAt);
+      return { t, state, last, jobId: j?.job_id, pct: j ? Math.round((j.overall ?? 0) * 100) : undefined, phase: j?.phase };
     });
-  }, [targets.rows, live, scans.rows, remote]);
+  }, [targets.rows, live, scans.rows, true]);
   const n = (x: TaskTab) => tasks.filter((r) => inTab(r, x)).length;
   const rows = tasks.filter((r) => inTab(r, tab));
-  const running = remote ? live.length : demoLive.length;
+  const running = live.length;
   const openFail = failures.filter((f) => f.status !== "resolved").length;
 
   const run = async (t?: EaTarget) => {
@@ -184,19 +155,17 @@ export function ScanConsole() {
     const o = await startScan({ targetId: t?.id, mode: "full", deep, nodeId: node || t?.scannerId || undefined });
     setBusy(null);
     toast(o.message, o.ok ? "play" : "alert");
-    if (o.ok && remote) void status.reload();
+    if (o.ok) void status.reload();
   };
   const pin = async (t: EaTarget, v: string) => {
-    if (remote) {
-      const r = await easmFetch(`/targets/${encodeURIComponent(t.id)}`, { method: "PUT", body: { scanner_id: v ? Number(v) || v : null } });
-      if (!r.ok) return toast(r.error ?? "Could not change the scanner", "alert");
-      reloadRemote("targets");
-    } else { const r = await editTarget(t.id, { scannerId: v || undefined }); if (!r.ok) return toast(r.message, "alert"); }
+    const r = await easmFetch(`/targets/${encodeURIComponent(t.id)}`, { method: "PUT", body: { scanner_id: v ? Number(v) || v : null } });
+    if (!r.ok) return toast(r.error ?? "Could not change the scanner", "alert");
+    reloadRemote("targets");
     toast(v ? `${t.label} now runs on ${nodes.find((x) => x.id === v)?.name ?? "that scanner"}` : `${t.label} uses the default scanner`, "check");
   };
   const repeat = async (t: EaTarget, v: number) => { const o = await editTarget(t.id, { scheduleMinutes: v }); toast(o.ok ? `${t.label}: ${scheduleLabel(v).toLowerCase()}` : o.message, o.ok ? "check" : "alert"); };
-  const cancel = async (r: Task) => { const o = await cancelScan(r.jobId ? `job-${r.jobId}` : r.demoScanId ?? ""); toast(o.message, o.ok ? "x" : "alert"); if (remote) void status.reload(); };
-  const nodeOpts = [{ value: "", label: remote ? "Default scanner" : "Console scanner" }, ...nodes.filter((x) => !x.builtIn).map((x) => ({ value: x.id, label: `${x.name}${x.status === "offline" ? " (offline)" : ""}` }))];
+  const cancel = async (r: Task) => { const o = await cancelScan(r.jobId ? `job-${r.jobId}` : ""); toast(o.message, o.ok ? "x" : "alert"); void status.reload(); };
+  const nodeOpts = [{ value: "", label: "Default scanner" }, ...nodes.filter((x) => !x.builtIn).map((x) => ({ value: x.id, label: `${x.name}${x.status === "offline" ? " (offline)" : ""}` }))];
 
   const cols: Column<Task>[] = [
     { key: "seed", header: "Seed", sort: (r) => r.t.label.toLowerCase(), width: 240, render: (r) => <Cell sub={<span className="mono">{r.t.value}</span>}>{r.t.label}</Cell> },
@@ -220,21 +189,21 @@ export function ScanConsole() {
   return (
     <div className="col" style={{ gap: 14 }}>
       <OpsStats items={[
-        { key: "active", label: "Running now", value: running, sub: remote && status.data?.max_concurrent ? `${status.data.max_concurrent} at a time on the console` : "live scans", tone: running ? "accent" : undefined, icon: "activity", active: tab === "active", onClick: () => setTab("active") },
+        { key: "active", label: "Running now", value: running, sub: status.data?.max_concurrent ? `${status.data.max_concurrent} at a time on the console` : "live scans", tone: running ? "accent" : undefined, icon: "activity", active: tab === "active", onClick: () => setTab("active") },
         { key: "pending", label: "Never scanned", value: n("pending"), sub: "seeds waiting for a first scan", tone: n("pending") ? "warn" : undefined, icon: "clock", active: tab === "pending", onClick: () => setTab("pending") },
         { key: "sched", label: "Scheduled", value: n("scheduled"), sub: `${n("recurring")} seeds repeat`, icon: "calendar", active: tab === "scheduled", onClick: () => setTab("scheduled") },
         { key: "failed", label: "Last run failed", value: n("failed"), sub: "failed or cancelled", tone: n("failed") ? "crit" : "good", icon: "alert", active: tab === "failed", onClick: () => setTab("failed") },
         { key: "done", label: "Completed", value: n("completed"), sub: "last run succeeded", tone: "good", icon: "checkCircle", active: tab === "completed", onClick: () => setTab("completed") },
         { key: "eng", label: "Engine failures", value: openFail, sub: "open, retryable", tone: openFail ? "warn" : undefined, icon: "wrench", onClick: () => setSp({ tab: "failures" }) },
       ]} />
-      {remote && status.error && <div className="callout warn small"><Icon name="alert" size={14} /> Live status did not load: {status.error}</div>}
-      {(remote ? live.length : demoLive.length) > 0 && (
+      {status.error && <div className="callout warn small"><Icon name="alert" size={14} /> Live status did not load: {status.error}</div>}
+      {(live.length) > 0 && (
         <div className="col" style={{ gap: 10 }}>
-          <div className="row"><b>Live scans</b><span className="ea-pill live"><span className="ea-pulse" />{running} running</span><span className="spacer" />{remote && <span className="small muted">Updated <Ago at={status.at} /></span>}</div>
-          {remote ? live.map((j) => <LiveJob key={j.job_id} j={j} onArtifacts={(id) => setSp({ tab: "artifacts", job: String(id) })} />) : demoLive.map((s) => <DemoLive key={s.id} s={s} />)}
+          <div className="row"><b>Live scans</b><span className="ea-pill live"><span className="ea-pulse" />{running} running</span><span className="spacer" /><span className="small muted">Updated <Ago at={status.at} /></span></div>
+          {live.map((j) => <LiveJob key={j.job_id} j={j} onArtifacts={(id) => setSp({ tab: "artifacts", job: String(id) })} />)}
         </div>
       )}
-      {remote && finished.length > 0 && (
+      {finished.length > 0 && (
         <div className="card"><div className="card-head"><h3>Recently finished</h3></div><div className="card-body" style={{ padding: 0 }}>
           <table className="tbl"><tbody>{finished.map((j) => <tr key={j.job_id}><td className="small strong">{j.target}</td><td className="small muted">{j.mode}</td><td className="small"><span className={`ea-pill ${j.error || /error|fail/i.test(j.status ?? "") ? "bad" : /cancel/i.test(j.status ?? j.phase ?? "") ? "" : "live"}`}>{cap(j.status || (j.error ? "error" : "done"))}</span></td><td className="small muted ellipsis" style={{ maxWidth: 380 }} title={j.error || j.message}>{j.error || j.message || j.phase}</td>
             <td style={{ textAlign: "right" }}>{j.scan_id ? <button className="btn sm ghost" onClick={() => setSp({ scan: String(j.scan_id) })}>Open run</button> : <button className="btn sm ghost" onClick={() => setSp({ tab: "artifacts", job: String(j.job_id) })}>Commands</button>}</td></tr>)}</tbody></table>
