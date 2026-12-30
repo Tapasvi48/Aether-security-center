@@ -1,0 +1,39 @@
+# Aether Security Center, one VM: the gateway (Caddy) on the ONE port this VM opens, and the Docker networks.
+# This is the first compose file of every VM; sc.py adds, in this order:
+#   portal.yml          the sign-in portal (only on the VM that hosts it)
+#   <module>.vm.yml     each module placed on this VM (deploy/modules/<module>/vm.yml)
+#   <module>.normal.yml for a module switched to normal mode (sc.py mode <module> normal)
+#   generated.yml       written by sc.py from the topology: gateway depends_on, the portal's module secrets and URLs
+# The Caddyfile is generated too (sc.py setup / bundle), one /<base>/ route per module on this VM.
+#
+# Only the gateway publishes a port. Consoles, portal and databases sit on the internal network `apps`.
+# The compose project name stays aether-sc on every VM: an existing single-VM install upgrades in place.
+
+name: aether-sc
+
+services:
+  aether-gateway:
+    pull_policy: never
+    restart: unless-stopped
+    image: ${GATEWAY_IMAGE:-caddy:2-alpine}
+    container_name: aether-gateway
+    ports:
+      - "${BIND_ADDR:-0.0.0.0}:${SC_PORT:-8080}:${SC_LISTEN_PORT:-8080}"
+    volumes:
+      - ./${SC_CADDYFILE:-Caddyfile}:/etc/caddy/Caddyfile:ro   # Caddyfile = HTTP, Caddyfile.https = HTTPS (own CA)
+      - gateway-data:/data              # Caddy's own CA and certificates (HTTPS)
+    environment:
+      SC_SITE: ${SC_SITE:-:8080}
+      SC_TLS_HOST: ${SC_TLS_HOST:-}         # HTTPS only: the VM address in SC_SITE (no scheme or port)
+    networks: [edge, apps]
+    # depends_on: generated.yml lists the portal and the modules on this VM
+
+networks:
+  egress: {}                            # used only by a module in normal mode, and by the portal when VMs > 1
+  edge: {}                              # the published port
+  apps:
+    internal: true                      # consoles, portal, database: no route out of the VM at all
+
+volumes:
+  gateway-data:
+    name: aether-gateway-data

@@ -6,7 +6,9 @@ Path: PORTAL_DB_PATH (default /data/portal/portal.db). Nothing here reads a cons
 Module access model: a user can open a module when they have a `project_roles` row for it whose role is not "none".
 No row (or role "none") = the module is off for that user. A database made before a module existed therefore needs
 no data change: every existing user simply has that module off (the EDR Asset Console was added this way in schema
-version 2; see `MIGRATIONS`)."""
+version 2; see `MIGRATIONS`). The same holds for a module added later through the registry (portal/registry.py):
+every existing user has it off until an admin switches it on. Rows of a module that is no longer registered are
+kept but ignored (they open nothing), so putting the module back restores its access."""
 import hashlib
 import json
 import os
@@ -18,30 +20,37 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import security
+from . import registry, security, ticket
 
 DEFAULT_DB_PATH = "/data/portal/portal.db"
 
 PORTAL_ROLES = ("admin", "user")
-# Each module (console) behind the portal. env: the PORTAL_<env>_SECRET / _URL / _INTERNAL_URL variables; port: where
-# the console listens when PORTAL_<env>_URL is empty (same host as the portal); path: the console's prefix behind the
-# one-port gateway (the default browser URL when PORTAL_GATEWAY=1); redeem / revoke: the console's endpoints for
-# tickets; roles: "none" first (= module off), then the roles an admin can pick; org_roles need an organization.
-PROJECTS = {
-    "easm": {"name": "Aether EASM", "short": "EASM", "env": "EASM", "port": 8770, "path": "/easm",
-             "roles": ("none", "viewer", "admin"), "org_roles": (),
-             "redeem": "/api/easm/auth/portal", "revoke": "/api/easm/auth/portal/revoke",
-             "blurb": "External attack surface: assets, services, exposures and scans."},
-    "vuln": {"name": "VulnManagement", "short": "Vuln", "env": "VULN", "port": 8080, "path": "/vuln",
-             "roles": ("none", "viewer", "analyst", "admin", "oem", "msp"), "org_roles": ("oem", "msp"),
-             "redeem": "/api/auth/portal", "revoke": "/api/auth/portal/revoke",
-             "blurb": "Vulnerability inventory, prioritisation and remediation tracking."},
-    "edr": {"name": "Aether Prism", "short": "Prism", "env": "EDR", "port": 8765, "path": "/edr",
-            "roles": ("none", "viewer", "admin"), "org_roles": (),
-            "redeem": "/api/auth/portal", "revoke": "/api/auth/portal/revoke",
-            "blurb": "EDR fleet, asset inventory, coverage, vulnerabilities."},
-}
-MODULES = tuple(PROJECTS)          # the order the page shows them in
+# Each module (console) behind the portal, from the module registry (portal/registry.py): SC_MODULES_FILE when it
+# exists, else the built-in three (easm, vuln, edr). Per module: name, short, blurb, icon, color, order; env (the
+# PORTAL_<env>_SECRET / _URL / _INTERNAL_URL variables); port (where the console listens when no URL is known and the
+# gateway is off; may be None); path (its base path behind the gateway, the default browser URL when PORTAL_GATEWAY=1);
+# redeem / revoke (ticket endpoints, relative to the module URL, which includes the base path); url / internal_url
+# (from the file; env wins); roles ("none" first = module off, then the roles an admin can pick); role_labels;
+# org_roles (need an organization).
+# PROJECTS and MODULES are filled IN PLACE by load_modules(), so `from .store import PROJECTS, MODULES` stays valid.
+PROJECTS = {}
+MODULES = []                       # module ids in page order
+MODULES_SOURCE = ["built-in"]      # [path of the modules file, or "built-in"]
+
+
+def load_modules(path=None, logger=None):
+    """(Re)load the module registry into PROJECTS / MODULES and tell portal/ticket.py which audiences exist.
+    Done once at import; tests call it again (with a path, or with SC_MODULES_FILE set)."""
+    mods, source = registry.load(path, **({"logger": logger} if logger else {}))
+    PROJECTS.clear()
+    PROJECTS.update((m["id"], m) for m in mods)
+    MODULES[:] = [m["id"] for m in mods]
+    MODULES_SOURCE[:] = [source]
+    ticket.set_audiences(MODULES)
+    return list(MODULES)
+
+
+load_modules()
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{1,63}$")
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)+$")
@@ -139,6 +148,15 @@ def clean_portal_role(v):
 def default_role(project):
     """The role a module gets when an admin switches it on without picking one: the first role after "none"."""
     return PROJECTS[project]["roles"][1]
+
+
+def top_role(project):
+    """The role the bootstrap admin gets in a module: "admin" when the module has it, else its last role that needs
+    no organization."""
+    p = PROJECTS[project]
+    if "admin" in p["roles"]:
+        return "admin"
+    return [r for r in p["roles"][1:] if r not in p["org_roles"]][-1]
 
 
 def clean_roles(data):
@@ -469,7 +487,7 @@ class Store:
                                                  created_at, created_by, updated_at, password_changed_at)
                                VALUES (?,?,NULL,?,'admin',?,0,?,'bootstrap',?,?)""",
                             (username, username, security.hash_password(password), 1 if (generated or weak) else 0, now, now, now))
-            self._set_roles(c, cur.lastrowid, {p: ("admin", None) for p in MODULES}, "bootstrap")
+            self._set_roles(c, cur.lastrowid, {p: (top_role(p), None) for p in MODULES}, "bootstrap")
             c.commit()
         except sqlite3.IntegrityError:   # another worker won the race
             c.rollback()

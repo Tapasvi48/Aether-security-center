@@ -1,0 +1,72 @@
+# Vulnerability management on a VM, behind that VM's gateway at /vuln, with its own PostgreSQL. Default: sync mode
+# (read-only copy of the laptop's console). normal.yml switches it to a full console (sc.py mode vuln normal).
+# Container and volume names are the ones the single-VM install has used: its data stays.
+services:
+  vuln-db:
+    pull_policy: never
+    restart: unless-stopped
+    image: postgres:16-alpine
+    container_name: aether-vuln-db
+    environment:
+      POSTGRES_USER: vuln
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vuln}
+      POSTGRES_DB: vuln_platform
+    volumes:
+      - vuln-db:/var/lib/postgresql/data
+    networks: [apps]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vuln -d vuln_platform"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  vuln-data-perms:
+    image: ${VULN_IMAGE:-tapasvi11qwe/aether-vuln:latest}
+    pull_policy: never
+    user: "0:0"
+    entrypoint: ["sh", "-c"]
+    command: ["mkdir -p /data/uploads /data/easm /data/mirror && chown -R 10001:10001 /data"]
+    volumes:
+      - vuln-data:/data
+    network_mode: none
+    restart: "no"
+
+  aether-vuln:
+    pull_policy: never
+    restart: unless-stopped
+    image: ${VULN_IMAGE:-tapasvi11qwe/aether-vuln:latest}
+    container_name: aether-vuln
+    volumes:
+      - vuln-data:/data
+    environment:
+      DATABASE_URL: postgresql+psycopg://vuln:${POSTGRES_PASSWORD:-vuln}@vuln-db:5432/vuln_platform
+      VULN_BASE_PATH: /vuln
+      UPLOAD_DIR: /data/uploads
+      EASM_DB_PATH: /data/easm/easm.db
+      VULN_MIRROR_DIR: /data/mirror
+      EASM_SCAN_MODE: local
+      TZ: ${TZ:-UTC}
+      OFFLINE_MODE: "1"
+      PUBLIC_INTEL_OFFLINE: "1"
+      VULN_ROLE: mirror                 # sync-only copy; `sc.py mode vuln normal` switches (normal.yml)
+      VULN_MIRROR_TOKEN: ${VULN_MIRROR_TOKEN:-}
+      VULN_MIRROR_MAX_MB: ${VULN_MIRROR_MAX_MB:-4096}
+      FORWARDED_ALLOW_IPS: "*"          # only the gateway reaches this container (internal network)
+      PORTAL_SECRET: ${PORTAL_VULN_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-/}      # "/" = the portal on this VM; else the portal VM's address (sc.py writes it)
+      PORTAL_ONLY: ${PORTAL_ONLY:-1}
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      NO_PROXY: "*"
+    networks: [apps]
+    depends_on:
+      vuln-db:
+        condition: service_healthy
+      vuln-data-perms:
+        condition: service_completed_successfully
+
+volumes:
+  vuln-db:
+    name: ${VULN_DB_VOLUME:-aether-vuln-vm-db}
+  vuln-data:
+    name: aether-vuln-vm-data

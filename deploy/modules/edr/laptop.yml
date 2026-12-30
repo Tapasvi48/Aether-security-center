@@ -1,0 +1,33 @@
+# Aether Prism, the EDR asset console, on the laptop (CrowdStrike / Splunk sync here; pushes to the VM it is placed
+# on). http://127.0.0.1:8765   Relative paths are relative to deploy/laptop/ (the laptop's project directory).
+services:
+  aether-edr:
+    image: ${EDR_IMAGE:-tapasvi11qwe/aether-edr:latest}
+    pull_policy: missing
+    build:
+      context: ../..
+      dockerfile: edr/Dockerfile
+    container_name: aether-edr
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${EDR_HOST_PORT:-8765}:8765"
+    volumes:
+      - edr-data:/data
+      - ../../easm/certs:/certs:ro  # e.g. EDR_MIRROR_CA=/certs/vm-ca.crt when the EDR VM has HTTPS
+    environment:
+      TZ: ${TZ:-UTC}
+      APP_USERNAME: ${EDR_ADMIN_USER:-}
+      APP_PASSWORD: ${EDR_ADMIN_PASSWORD:-}
+      # push to the VM's read-only copy (edr/docs/security-center.md)
+      EDR_MIRROR_URL: ${EDR_MIRROR_URL:-}
+      EDR_MIRROR_TOKEN: ${EDR_MIRROR_TOKEN:-}
+      EDR_MIRROR_SECONDS: ${EDR_MIRROR_SECONDS:-300}
+      EDR_MIRROR_CA: ${EDR_MIRROR_CA:-}
+      EDR_MIRROR_INSECURE: ${EDR_MIRROR_INSECURE:-}
+      EDR_MIRROR_NAME: ${MIRROR_NAME:-laptop}
+      PORTAL_SECRET: ${PORTAL_EDR_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-}
+
+volumes:
+  edr-data:
+    name: ${EDR_DATA_VOLUME:-aether-edr-data}     # sc.py setup points this at the old edr-automate_edr-data if it finds it

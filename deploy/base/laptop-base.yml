@@ -1,0 +1,37 @@
+# Aether Security Center on the LAPTOP (has internet): every module in deploy/modules/ runs here, each pushing its
+# data to the VM it is placed on (deploy/topology.json). sc.py runs, with deploy/laptop/ as the project directory:
+#   docker compose -f deploy/base/laptop-base.yml -f deploy/modules/<each>/laptop.yml -f deploy/laptop/generated.yml
+#                  --env-file deploy/laptop/.env --project-directory deploy/laptop
+# (python3 scripts/sc.py up laptop). Relative paths in the fragments are relative to deploy/laptop/.
+# generated.yml (written by sc.py setup / up laptop) gives the optional portal each module's secret and address.
+#
+# Every value comes from deploy/laptop/.env. Never paste secrets into these files, and never write $NAME in .env:
+# compose reads a $ there as a variable. scripts/sc.py writes .env for you.
+
+name: aether-laptop
+
+services:
+  # ------------------------------------------------------------------ sign-in portal (optional on the laptop)
+  aether-portal:
+    profiles: ["portal"]
+    image: ${EASM_IMAGE:-tapasvi11qwe/aether-scan:latest}
+    pull_policy: missing
+    container_name: aether-portal
+    restart: unless-stopped
+    command: ["python", "-m", "portal"]
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${PORTAL_HOST_PORT:-8700}:8700"
+    volumes:
+      - portal-data:/data/portal
+      - ./modules.json:/etc/aether/modules.json:ro
+    environment:
+      PORTAL_PORT: "8700"
+      PORTAL_DB_PATH: /data/portal/portal.db
+      SC_MODULES_FILE: /etc/aether/modules.json
+      PORTAL_ADMIN_USER: ${PORTAL_ADMIN_USER:-admin}
+      PORTAL_ADMIN_PASSWORD: ${PORTAL_ADMIN_PASSWORD:-}
+      EASM_EGRESS_FILTER: "0"
+
+volumes:
+  portal-data:
+    name: aether-portal-laptop-data

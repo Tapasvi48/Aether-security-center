@@ -1,0 +1,39 @@
+# EASM on the laptop (scans run here; pushes to the VM it is placed on). http://127.0.0.1:8770
+# Relative paths are relative to deploy/laptop/ (the laptop's project directory).
+services:
+  aether-easm:
+    image: ${EASM_IMAGE:-tapasvi11qwe/aether-scan:latest}
+    pull_policy: missing
+    build:
+      context: ../..
+      dockerfile: easm/Dockerfile
+      target: console
+    container_name: aether-easm
+    restart: unless-stopped
+    shm_size: "1gb"                 # headless Chrome (page screenshots) needs more than Docker's 64 MB /dev/shm
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${EASM_HOST_PORT:-8770}:8770"
+    volumes:
+      - easm-data:/data
+      - ../../easm/certs:/certs:ro  # every .crt / .pem here is trusted (e.g. a company root CA)
+    cap_add: [NET_RAW, NET_ADMIN]   # nmap SYN scans and masscan
+    environment:
+      EASM_PORT: "8770"
+      TZ: ${TZ:-UTC}
+      EASM_ADMIN_USER: ${EASM_ADMIN_USER:-admin}
+      EASM_ADMIN_PASSWORD: ${EASM_ADMIN_PASSWORD:-}
+      EASM_COOKIE_SECURE: ${EASM_COOKIE_SECURE:-auto}
+      EASM_OFFLINE: ${EASM_OFFLINE:-0}
+      # push to the VM's read-only copy (easm/docs/vm-mirror.md)
+      EASM_MIRROR_URL: ${EASM_MIRROR_URL:-}
+      EASM_MIRROR_TOKEN: ${EASM_MIRROR_TOKEN:-}
+      EASM_MIRROR_CA: ${EASM_MIRROR_CA:-}
+      EASM_MIRROR_INSECURE: ${EASM_MIRROR_INSECURE:-0}
+      EASM_MIRROR_SECONDS: ${EASM_MIRROR_SECONDS:-300}
+      EASM_MIRROR_NAME: ${MIRROR_NAME:-laptop}
+      PORTAL_SECRET: ${PORTAL_EASM_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-}
+
+volumes:
+  easm-data:
+    name: ${EASM_DATA_VOLUME:-easm-data}          # the volume the earlier EASM compose files used: your laptop data stays

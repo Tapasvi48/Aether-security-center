@@ -1,0 +1,6 @@
+# Hello module in NORMAL mode. The module has no read-only sync mode, so vm.yml already runs it as a normal module and
+# this override only labels the container. Kept so every module folder has the same four files.
+services:
+  aether-hello:
+    labels:
+      aether.mode: normal

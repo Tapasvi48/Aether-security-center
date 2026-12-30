@@ -1,3 +1,6 @@
+# LEGACY (kept for reference and for installs made before the module registry). scripts/sc.py no longer uses
+# this file: a single-VM bundle is now built from deploy/base/*.yml + deploy/modules/<module>/vm.yml with the SAME
+# project, container and volume names, so `sc.py up` of a new bundle upgrades an install of this file in place.
 # Aether Security Center on ONE VM behind ONE port (no internet on the VM).
 #
 #   http://<vm>:8080/        sign-in page (portal) with a tile per module

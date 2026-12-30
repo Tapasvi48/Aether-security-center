@@ -1,3 +1,5 @@
+# LEGACY three-VM layout (one port per console). scripts/sc.py no longer bundles it: the old --easm-vm/--vuln-vm/
+# --edr-vm flags now make three gateway VMs (deploy/base + deploy/modules). Kept for installs made with it.
 # Aether Security Center: the EDR VM (no internet). tapasvi11qwe/aether-edr, port 8765.
 #
 #   EDR_ROLE=mirror (the default here): a read-only copy of the laptop's EDR asset console, filled by its pushes;

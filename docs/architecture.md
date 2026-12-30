@@ -1,221 +1,325 @@
 # Architecture
 
-Aether Security Center is one repository with three security products and one shared sign-in portal. Each product
-has its own code, database, Docker image and documentation. They share only the portal's sign-in tickets and the
-same "laptop pushes, VM shows a read-only copy" pattern. On the VM a gateway puts all of them behind **one port**.
+Aether Security Center is one repository holding several security products ("modules") and one shared sign-in
+portal. The modules today are Aether EASM, VulnManagement and Aether Prism (the EDR asset console). More can be added
+later without changing the portal or the helper script ([adding-a-module.md](adding-a-module.md)).
+
+The pattern is always the same:
+
+- The **laptop** has internet. It runs every module's full console and does all work that needs the internet.
+- One or more **offline VMs** (no internet) show the modules to people. Each module runs on exactly one VM.
+- Each VM opens **one port**: a gateway (Caddy) that puts the modules on that VM under `/<module>/`.
+- One VM also runs the **sign-in portal** at `/`. People sign in there once and open every module they were given,
+  on any VM (one RBAC for all modules).
+- The laptop **pushes** each module's data to the VM it is placed on (a read-only copy). Each module on a VM can also
+  work on its own instead ("normal" mode).
+- Images and settings reach the VMs **by file**: one bundle folder per VM.
 
 ## Components
 
-| Component | Folder | Image | Port | What it is |
+| Component | Folder | Image | Inside port | What it is |
 |---|---|---|---|---|
-| **Aether EASM** | `easm/` | `tapasvi11qwe/aether-scan` (`easm/Dockerfile`, target `console`) | 8770 | External attack surface: seeds, assets, services, findings, scans, events. The image holds every scan tool (nmap, masscan, nuclei, httpx, ...). |
-| **Vulnerability management** | `vuln/` | `tapasvi11qwe/aether-vuln` (`vuln/Dockerfile`) + stock `postgres:16-alpine` | 8080 | Vulnerability inventory, prioritization, remediation tickets, OEM / MSP partner portal. One container serves the built UI and the API. |
-| **EDR asset console** | `edr/` | `tapasvi11qwe/aether-edr` (`edr/Dockerfile`) | 8765 | CrowdStrike Falcon fleet health, asset inventory, LOB reconciliation, coverage gaps. |
-| **Sign-in portal** | `portal/` | rides inside **all three** images (`python -m portal`) | 8700 | One sign-in page (a tile per module), user profiles, per-user module access and role, audit log. Deployed from the `aether-scan` image. |
-| **Gateway** | `deploy/vm-single/Caddyfile` | stock `caddy:2-alpine` (`GATEWAY_IMAGE`) | 8080 (`SC_PORT`) | The VM's only published port: `/easm/*` -> EASM, `/vuln/*` -> Vuln, `/edr/*` -> EDR, everything else -> the portal. Paths pass through unchanged. |
+| **Aether EASM** | `easm/` | `tapasvi11qwe/aether-scan` (`easm/Dockerfile`, target `console`) | 8770 | External attack surface: seeds, assets, services, findings, scans, events. Holds every scan tool. |
+| **VulnManagement** | `vuln/` | `tapasvi11qwe/aether-vuln` (`vuln/Dockerfile`) + stock `postgres:16-alpine` | 8080 | Vulnerability inventory, prioritization, remediation tickets, OEM / MSP partner portal. |
+| **Aether Prism** | `edr/` | `tapasvi11qwe/aether-edr` (`edr/Dockerfile`) | 8765 | The EDR asset console: CrowdStrike Falcon fleet health, asset inventory, LOB reconciliation, coverage gaps. |
+| **Sign-in portal** | `portal/` | runs from the EASM image (`python -m portal`) | 8700 | One sign-in page with a tile per module, users, per-user module access and role, audit log. |
+| **Gateway** | generated `Caddyfile` | stock `caddy:2-alpine` (`GATEWAY_IMAGE`) | the VM's one port (`SC_PORT`, default 8080) | The only published port of a VM. Sends `/<module>/*` to each module on that VM. |
+| **Helper** | `scripts/sc.py` | (Python 3.8+, standard library only) | | Writes every settings file, builds images, makes bundles, installs on the VM, switches modes, runs the sync checks. |
 
-All three Dockerfiles are built **from the repository root** (the build context is the whole repo, because each image
-also copies `portal/`):
+The Dockerfiles are built **from the repository root** (the images also copy `portal/`).
+`python3 scripts/sc.py build [module|all]` does it and tags each image with `:latest` and its own version
+(`easm/IMAGE_VERSION`, `vuln/IMAGE_VERSION`, `edr/IMAGE_VERSION`).
+
+Each console serves under its own path prefix (`EASM_BASE_PATH=/easm`, `VULN_BASE_PATH=/vuln`, `EDR_BASE_PATH=/edr`).
+Paths without the prefix keep working, and `GET /` redirects to the prefix. So the same image runs behind a gateway
+and on the laptop (`http://127.0.0.1:8770/easm/`, `:8080/vuln/`, `:8765/edr/`). The Vuln and Prism web UIs are built
+for their prefix (Docker build args `VULN_BASE_PATH`, `EDR_BASE_PATH`, same defaults).
+
+## The module registry: `deploy/modules/<id>/`
+
+Every module is one folder. `sc.py` reads every folder in `deploy/modules/` that has a `module.json`, so adding a
+module means adding a folder (and building its image).
+
+| File | Required | What it is |
+|---|---|---|
+| `module.json` | yes | who the module is: id, name, icon, roles, base path, service and port, health path, image, SSO paths, sync settings |
+| `vm.yml` | yes | compose fragment for a VM: the module's service(s), in sync (read-only copy) mode by default |
+| `normal.yml` | no | compose override that switches the module to normal mode (works on its own). Without it, `sc.py mode <id> normal` refuses |
+| `laptop.yml` | yes | compose fragment for the laptop: the full console, with a port on `127.0.0.1` |
+
+The `module.json` fields that matter for the architecture:
+
+| Field | Example (Prism) | Used for |
+|---|---|---|
+| `id` | `edr` | the module's name everywhere: topology, ticket audience, the portal's role table |
+| `name`, `short`, `blurb`, `icon`, `color`, `order` | `Aether Prism`, ... | the portal tile |
+| `base_path` | `/edr` | the gateway route and the URL prefix (default `/<id>`) |
+| `service`, `internal_port` | `aether-edr`, `8765` | where the gateway sends `/edr/*` on the VM |
+| `health` | `/api/auth/config` | health check, relative to the base path (`sc.py up` / `status`) |
+| `env_prefix` | `EDR` | names the portal secret `PORTAL_EDR_SECRET` and the portal's `PORTAL_EDR_URL` / `_INTERNAL_URL` |
+| `roles`, `org_roles` | `viewer`, `admin` | the roles an admin can pick in the portal (`none` is implicit) |
+| `sso.redeem`, `sso.revoke` | `/api/auth/portal`, `/api/auth/portal/revoke` | sign-in ticket hand-off and sign-out push, relative to the base path |
+| `image` | `{hub}/aether-edr`, `edr/Dockerfile` | how `sc.py build` makes the image and which `.env` key names it (`EDR_IMAGE`) |
+| `sync` | `supported: true`, `EDR_MODE`, `EDR_MIRROR_URL`, ... | laptop -> VM push and the sync / normal mode switch |
+
+`python3 scripts/sc.py modules` lists the registry and where each module is placed. The full field list, with an
+annotated example: [adding-a-module.md](adding-a-module.md).
+
+## The topology: `deploy/topology.json`
+
+Which VM runs which modules. `sc.py setup` (or `quick`) writes it from the `--vm` options:
 
 ```bash
-docker build -f easm/Dockerfile --target console -t tapasvi11qwe/aether-scan:latest .
-docker build -f vuln/Dockerfile -t tapasvi11qwe/aether-vuln:latest .
-docker build -f edr/Dockerfile  -t tapasvi11qwe/aether-edr:latest .
+# one VM, everything, one port (the default)
+python3 scripts/sc.py quick --vm 10.0.0.11 --build
+# several VMs, each with its own port; "portal" marks the VM with the sign-in page (else the first VM)
+python3 scripts/sc.py quick --vm 10.0.0.11:8080=portal,easm --vm 10.0.0.12:8080=vuln,edr --build
 ```
 
-`python3 scripts/sc.py build` does exactly this for you (and tags each image with its own version from `easm/IMAGE_VERSION`, `vuln/IMAGE_VERSION` or `edr/IMAGE_VERSION`, plus `latest`).
+The second command writes:
 
-Each console serves natively under its path prefix (`EASM_BASE_PATH=/easm`, `VULN_BASE_PATH=/vuln`,
-`EDR_BASE_PATH=/edr`, the defaults; code in `easm/basepath.py`, `vuln/backend/app/base_path.py`, `edr/app/basepath.py`).
-Requests **without** the prefix keep working (direct access on the console's own port, health checks, older
-bookmarks), and a `GET /` redirects to the prefix. So the same image runs behind the gateway, on its own port, and on
-the laptop (`http://127.0.0.1:8770/easm/`, `:8080/vuln/`, `:8765/edr/`). The Vuln and EDR web UIs are built for their
-prefix (Docker build args `VULN_BASE_PATH`, `EDR_BASE_PATH`, same defaults); EASM reads it at run time.
-
-## What runs where
-
-### Default: one VM, one port
-
-```
-                         LAPTOP  (has internet; Windows + WSL2 + Docker Desktop, or Linux)
-  ┌──────────────────────────────────────────────────────────────────────────────────────┐
-  │  deploy/laptop/docker-compose.yml   (project "aether-laptop", ports on 127.0.0.1)    │
-  │                                                                                      │
-  │  aether-easm  :8770/easm/   scans run here (internet)              ──push──┐         │
-  │  aether-vuln  :8080/vuln/   intel feeds, imports, prioritize       ──push──┤         │
-  │   └ aether-vuln-db (postgres, not published)                               │         │
-  │  aether-edr   :8765/edr/    CrowdStrike / Splunk / Tenable syncs   ──push──┤         │
-  └────────────────────────────────────────────────────────────────────────────┼─────────┘
-        HTTP + bearer token, every 300 s when changed (laptop -> VM only):     │
-        http://<vm>:8080/easm   http://<vm>:8080/vuln   http://<vm>:8080/edr   │
-                                                                               v
-  ONE VM (no internet)   deploy/vm-single/docker-compose.yml (project "aether-sc")
-  ┌──────────────────────────────────────────────────────────────────────────────────────┐
-  │  network "edge"                                                                      │
-  │   aether-gateway (caddy:2-alpine)   0.0.0.0:8080  <- the ONLY published port         │
-  │        │ /easm/*          │ /vuln/*             │ /edr/*          │ everything else  │
-  │  ──────┼──────────────────┼─────────────────────┼─────────────────┼────────────────  │
-  │  network "apps"  (internal: true, no route out of the VM)                            │
-  │        v                  v                     v                 v                  │
-  │   aether-easm :8770  aether-vuln :8080     aether-edr :8765  aether-portal :8700     │
-  │   EASM_ROLE=mirror   VULN_ROLE=mirror,     EDR_ROLE=mirror   sign-in, users, roles,  │
-  │                      OFFLINE_MODE=1        (empty: works on  a tile per module       │
-  │                      + aether-vuln-db       its own)         (PORTAL_GATEWAY=1)      │
-  └──────────────────────────────────────────────────────────────────────────────────────┘
-            ▲  browsers (VPN): http://<vm>:8080/  -> sign in -> tile -> /easm/, /vuln/, /edr/
+```json
+[
+  {"name": "vm1", "host": "10.0.0.11", "port": 8080, "scheme": "http", "modules": ["easm"], "portal": true},
+  {"name": "vm2", "host": "10.0.0.12", "port": 8080, "scheme": "http", "modules": ["vuln", "edr"], "portal": false}
+]
 ```
 
-- The **laptop** runs the three full consoles. All work that needs the internet happens here: EASM scans, threat-intel
-  feed syncs, CrowdStrike / Splunk / Tenable pulls, imports. Each console keeps working when the VM is unreachable;
-  the next push catches up.
-- The **VM** runs each product in its read-only **mirror role**. It shows the laptop's data and refuses every data
-  change (`403 mirror_read_only`). Each console keeps its **own** users, sessions, audit log and sign-in state, and
-  none of them can reach anything outside the VM.
-- The **gateway** is the only container with a published port. It passes `/easm/*`, `/vuln/*`, `/edr/*` unchanged to
-  the console, and everything else to the portal. Request bodies up to 8 GB and 30-minute requests are allowed (the
-  laptop's pushes). Plain HTTP on 8080 by default; HTTPS with Caddy's own CA as an option
-  ([install-single-vm.md](install-single-vm.md#https-option)).
-- The **portal** is at `/`. People sign in once and open any module they have been given.
-- **Each module** can also run as a normal console that works on its own, with its own data: on the VM,
-  `python3 sc.py mode <easm|vuln|edr|all> normal` (and `... sync` to go back to a copy of the laptop). In normal mode
-  laptop pushes to that module are refused ([install-single-vm.md](install-single-vm.md#each-module-sync-only-or-normal)).
+Rules (checked by `sc.py`):
 
-Install: [install-single-vm.md](install-single-vm.md).
+- One `--vm` without `=` puts every module and the portal on that VM. Its name is `vm-single` (the same name, install
+  folder and compose project as earlier single-VM installs, so they upgrade in place).
+- Several `--vm`: each lists its modules after `=`. The VMs are named `vm1`, `vm2`, ... **in the order given**.
+- Exactly one VM hosts the portal: the one whose list has `portal`, else the first.
+- Each module is placed at most once. A module placed on no VM runs on the laptop only.
+- `https://HOST:PORT=...` makes that VM's gateway speak HTTPS ([HTTPS](#https)).
 
-### Later: one VM per module
+`topology.json` is git-ignored (it holds your addresses). `setup` without `--vm` reuses it.
+
+## What `sc.py setup` writes for each VM: `deploy/out/<vm>/`
+
+| File | What |
+|---|---|
+| `.env` | the VM's settings and secrets: image names, gateway port and site, `PORTAL_URL`, each module's secrets and mode |
+| `vm-base.yml` | the gateway (Caddy) and the Docker networks; compose project `aether-sc` |
+| `portal.yml` | the portal service (portal VM only) |
+| `<id>.vm.yml`, `<id>.normal.yml` | copies of each placed module's `vm.yml` and `normal.yml` |
+| `generated.yml` | gateway `depends_on`; on the portal VM each module's portal secret and addresses |
+| `Caddyfile`, `Caddyfile.https` | the gateway's routes for this VM (plain HTTP, and the HTTPS variant) |
+| `modules.json` | the portal's module list (portal VM only): one entry per placed module with its browser URL and the URL the portal server uses |
+| `stage.json` | what the VM-side commands read (copied into `bundle.json` by `sc.py bundle`) |
+
+`sc.py bundle` adds the images and makes `dist/<vm>-<date>/` from this folder. On the VM, `sc.py up` installs it into
+`~/aether-sc/<vm>/` and runs:
 
 ```
-  EASM VM (no internet)                     VULN VM (no internet)                      EDR VM (no internet)
-  deploy/vm-easm/docker-compose.yml         vuln/docker-compose.offline.yml            deploy/vm-edr/docker-compose.yml
-  ┌───────────────────────────────┐         ┌────────────────────────────────┐         ┌────────────────────────────┐
-  │ aether-easm   :8770           │         │ backend (aether-vuln) :8080    │         │ aether-edr  :8765          │
-  │   EASM_ROLE=mirror (read-only)│         │   VULN_ROLE=mirror, OFFLINE    │         │   EDR_ROLE=mirror          │
-  │ aether-portal :8700  ◄────────┼─ tickets─► db (postgres, internal net)   │         │   (empty = standalone)     │
-  │   sign-in + users + roles ────┼─ revoke ─┼────────────────────────────────┼────────►│                            │
-  └───────────────────────────────┘         └────────────────────────────────┘         └────────────────────────────┘
-          ▲                    ▲                          ▲                                       ▲
-          └──── browsers: sign in at http://<easm-vm>:8700, then open any console they have access to ┘
+docker compose -f vm-base.yml [-f portal.yml] -f <id>.vm.yml ... -f generated.yml [-f <id>.normal.yml ...]
 ```
 
-The laptop pushes to each VM's own port (8770, 8080, 8765); the portal runs on the EASM VM and sends the browser to
-the other VMs. Install: [install-vm.md](install-vm.md).
+(a module's `normal.yml` is added when its mode is `normal`). `sc.py up` also writes this list as `COMPOSE_FILE` into
+the installed `.env`, so a plain `docker compose ps` in `~/aether-sc/<vm>/` uses the same files.
+
+## The gateway on each VM
+
+Every VM runs `aether-gateway` (stock Caddy) on its one port. The Caddyfile is generated from the topology and the
+registry:
+
+| Request | Portal VM | Any other VM |
+|---|---|---|
+| `/<base>` and `/<base>/*` of a module on this VM | that module (`<service>:<internal_port>`), path unchanged | the same |
+| `/` | the portal | `302` redirect to the portal VM's `/` |
+| anything else | the portal (its page, `/api/portal/...`, fonts) | `404` |
+
+Request bodies up to 8 GB and 30-minute requests are allowed (the laptop's pushes). Plain HTTP by default; HTTPS with
+a certificate from Caddy's own CA as an option. Do not edit the Caddyfile by hand: the next bundle replaces it.
+
+## One sign-in and RBAC for every module
+
+```
+browser ── sign in ──> portal (portal VM, /)
+browser ── click a tile ──> /api/portal/go/<module>
+browser <── 302 to <module URL><sso.redeem>?ticket=pt1....   (same VM: /edr/...; other VM: http://10.0.0.12:8080/edr/...)
+browser ── GET ──> module: checks signature, audience, time, single use; applies the role; opens its own session
+```
+
+- **The portal's module list** comes from `modules.json` (`SC_MODULES_FILE=/etc/aether/modules.json` in the portal
+  container), written by `sc.py` from the registry and the topology. Names, icons, colours and roles on the portal
+  page all come from that list. Without the file the portal offers the three built-in modules.
+- **Tickets** ("pt1", HMAC-SHA256, `portal/ticket.py`) live **60 seconds**, are **single use**, and are addressed to
+  one module (audience = the module id). Clocks may differ by at most 30 seconds, so **every VM must agree on the time
+  within 30 seconds**.
+- **One secret per module**: `PORTAL_<PREFIX>_SECRET` (`PORTAL_EASM_SECRET`, `PORTAL_VULN_SECRET`,
+  `PORTAL_EDR_SECRET`, `PORTAL_HELLO_SECRET`, ...). The portal VM's `.env` holds every placed module's secret; each
+  module's VM holds that module's secret, which its container reads as `PORTAL_SECRET`. One module can never mint a
+  ticket another module would accept. `sc.py setup` makes them all.
+- **Addresses** (in `modules.json`; `PORTAL_<PREFIX>_URL` / `_INTERNAL_URL` in the portal's environment win):
+
+  | Module on | Browser URL | URL the portal server uses (revoke push) |
+  |---|---|---|
+  | the portal VM | `/edr` (same origin) | `http://aether-edr:8765/edr` (internal network) |
+  | another VM | `http://10.0.0.12:8080/edr` | `http://10.0.0.12:8080/edr` (through that VM's gateway) |
+
+- **Signed-out browsers**: each module's `PORTAL_URL` is `/` on the portal VM and the portal VM's address on the
+  others (`sc.py` writes it). A module sends a signed-out browser to `<PORTAL_URL>/?app=<id>`; after sign-in the portal
+  sends it straight into that module. `PORTAL_ONLY=1` hides the modules' own password forms (`?local=1` brings them
+  back for break-glass).
+- **Revoke push across VMs**: when an admin switches a module off for a user, or disables or deletes the user, the
+  portal posts a signed revoke ticket to `<internal URL><sso.revoke>` (3-second deadline, best effort, recorded in the
+  audit log). The module ends that user's sessions at once. For a module on another VM this call goes from the portal
+  VM to that VM's gateway port, so **every VM's port must be reachable from the portal VM**.
+- **New modules**: a module added to the registry appears in the portal by itself. Every existing user, the admins
+  included, has it **off** until an admin switches it on (Users page). Roles: [rbac.md](rbac.md).
+
+## Laptop -> VM sync, per module
+
+Each laptop console whose module has sync pushes to the VM its module is placed on, at that VM's gateway plus the
+module's base path:
+
+| Module | Laptop setting | Pushes to (the two-VM example above) |
+|---|---|---|
+| EASM | `EASM_MIRROR_URL` + `EASM_MIRROR_TOKEN` | `http://10.0.0.11:8080/easm` |
+| VulnManagement | `VULN_MIRROR_URL` + `VULN_MIRROR_TOKEN` | `http://10.0.0.12:8080/vuln` |
+| Aether Prism | `EDR_MIRROR_URL` + `EDR_MIRROR_TOKEN` | `http://10.0.0.12:8080/edr` |
+
+A separate random token per module, every 300 s when the data changed, credentials blanked, the VM's own users never
+overwritten. A module placed on no VM gets an empty URL (no push). Details: [sync.md](sync.md).
+
+**Modes.** Each module on a VM runs in one of two modes, set on that VM with
+`python3 sc.py mode <module|all> <sync|normal>`:
+
+| Mode | What it is | Laptop pushes |
+|---|---|---|
+| `sync` (default) | read-only copy of the laptop's console (`EASM_ROLE` / `VULN_ROLE` / `EDR_ROLE` = `mirror`) | accepted |
+| `normal` | a full console with its own data on that VM (`normal.yml` added) | refused |
+
+The mode is stored in the VM's `.env` (`EASM_MODE`, `VULN_MODE`, `EDR_MODE`). A module without sync (such as the
+example hello module) always runs as a normal module.
+
+## Networks: what can leave a VM
+
+| Docker network | Members | Route out of the VM |
+|---|---|---|
+| `apps` (`internal: true`) | every module, its database, the portal, the gateway | **none** |
+| `edge` | the gateway only | yes: it publishes the one port |
+| `egress` | the portal, only when the modules sit on more than one VM (for revoke pushes); EASM and Aether Prism in **normal** mode | yes: whatever the VM itself can reach |
+
+VulnManagement in normal mode stays on `apps` only and keeps `OFFLINE_MODE=1`. On top of the networks, each console
+refuses outbound calls in code when it is a read-only copy ([external-connections.md](external-connections.md)). The
+VMs have no internet, so `egress` only reaches the other VMs (or targets on the VM's own network).
+
+## Pictures
+
+### One VM, one port (the default)
+
+```
+             LAPTOP (internet)                                ONE VM "vm-single" (no internet), ONE port
+  ┌─────────────────────────────────────┐          ┌────────────────────────────────────────────────────┐
+  │ EASM  http://127.0.0.1:8770/easm/   │─ push ─┐ │ aether-gateway :8080   (the only published port)   │
+  │ Vuln  http://127.0.0.1:8080/vuln/   │─ push ─┼─>   /        sign-in portal (aether-portal)         │
+  │ Prism http://127.0.0.1:8765/edr/    │─ push ─┘ │   /easm/   EASM           (sync or normal)         │
+  └─────────────────────────────────────┘          │   /vuln/   VulnManagement (+ aether-vuln-db)       │
+   scans, intel feeds, CrowdStrike / Splunk /      │   /edr/    Aether Prism                            │
+   Tenable syncs: all that needs the internet      │ network "apps": internal, no route out             │
+                                                   └────────────────────────────────────────────────────┘
+        bundle folder dist/vm-single-<date>/ ── copy ──>    ▲ browsers (VPN): http://<vm>:8080/
+```
+
+### Three VMs, each with its own port
+
+`--vm 10.0.0.11:8080=portal,easm --vm 10.0.0.12:8080=vuln --vm 10.0.0.13:9090=edr`
+
+```
+                               LAPTOP (internet, consoles on 127.0.0.1)
+              EASM :8770                Vuln :8080                 Prism :8765
+                  │ push                    │ push                     │ push
+                  v                         v                          v
+   vm1 10.0.0.11:8080 (portal)    vm2 10.0.0.12:8080          vm3 10.0.0.13:9090
+  ┌───────────────────────────┐  ┌───────────────────────────┐  ┌───────────────────────────┐
+  │ gateway :8080             │  │ gateway :8080             │  │ gateway :9090             │
+  │  /       sign-in portal   │  │  /vuln/  VulnManagement   │  │  /edr/   Aether Prism     │
+  │  /easm/  EASM             │  │          + aether-vuln-db │  │  /       302 to vm1       │
+  │                           │  │  /       302 to vm1       │  │                           │
+  └─────────────┬─────────────┘  └─────────────▲─────────────┘  └─────────────▲─────────────┘
+                └────── revoke pushes ─────────┴────────────────────────────────┘
+   browsers: sign in at http://10.0.0.11:8080/, then each tile opens /easm/ on vm1,
+   http://10.0.0.12:8080/vuln/ on vm2 or http://10.0.0.13:9090/edr/ on vm3
+   one bundle per VM: dist/vm1-<date>/, dist/vm2-<date>/, dist/vm3-<date>/
+```
 
 ## Ports
 
-### One VM (default)
-
-| Port | Where | Who connects | Purpose |
-|---|---|---|---|
-| 8080 (`SC_PORT`) | the VM, `0.0.0.0` (`BIND_ADDR`) | browsers; the laptop (three pushes) | the gateway: portal at `/`, `/easm/`, `/vuln/`, `/edr/` |
-| 8770, 8080, 8765, 8700, 5432 | inside the VM's `apps` network only | the gateway; the portal (revoke) | the consoles, the portal, PostgreSQL: **not published** |
-
-### Laptop
-
-| Port | Purpose |
-|---|---|
-| 127.0.0.1:8770 | EASM console (`/easm/`) |
-| 127.0.0.1:8080 | Vulnerability management (`/vuln/`) |
-| 127.0.0.1:8765 | EDR asset console (`/edr/`) |
-| 127.0.0.1:8700 | portal, only with `--profile portal` |
-
-Every laptop port is bound to `127.0.0.1` (`BIND_ADDR`), so only the laptop itself can open the consoles. Move them
-with `EASM_HOST_PORT`, `VULN_HOST_PORT`, `EDR_HOST_PORT`, `PORTAL_HOST_PORT`.
-
-### Three VMs (later)
-
-| Port | Where | Who connects |
+| Where | Port | Who connects |
 |---|---|---|
-| 8770 | EASM VM | browsers; laptop push; portal revoke |
-| 8700 | EASM VM | browsers (portal) |
-| 8080 | Vuln VM (`CONSOLE_PORT`) | browsers; laptop push; portal revoke |
-| 8765 | EDR VM | browsers; laptop push; portal revoke |
+| each VM | its gateway port (`SC_PORT`; 8080 unless `--vm HOST:PORT`) | browsers; the laptop (pushes of the modules on that VM); the portal VM (revoke pushes), for a VM without the portal |
+| each VM, inside | 8770, 8080, 8765, 8700, 5432, ... | only the gateway and the portal, on the internal `apps` network: **not published** |
+| laptop | `127.0.0.1:8770` EASM, `127.0.0.1:8080` Vuln, `127.0.0.1:8765` Prism, `127.0.0.1:8700` portal (optional) | the laptop itself (`BIND_ADDR=127.0.0.1`) |
 
-Health endpoints (used by `sc.py up` / `sc.py status`): EASM `/api/easm/health`, Vuln `/api/health`, EDR
-`/api/auth/config`, portal `/api/portal/health`. Through the gateway the consoles' endpoints carry the prefix
-(`/easm/api/easm/health`, `/vuln/api/health`, `/edr/api/auth/config`); the portal's stays `/api/portal/health`.
+Health endpoints through a gateway: `/api/portal/health` (portal VM), `/easm/api/easm/health`, `/vuln/api/health`,
+`/edr/api/auth/config` (each on the VM that hosts the module).
 
-## Data flow
+## Images and settings: by file
 
-### 1. Sign-in (portal -> console)
+The VMs have no internet, so nothing is pulled there. `sc.py bundle` (or `quick`) writes one folder per VM,
+`dist/<vm>-<YYYYMMDD-HHMM>/`, with only that VM's images (`docker save`, gzip, SHA-256 in `bundle.json`), its compose
+files, Caddyfiles, `.env`, `modules.json` on the portal VM, `sc.py` and this `docs/` folder. The portal VM's bundle
+also carries the EASM image when EASM sits elsewhere, because the portal runs from it. Copy each folder to its VM and
+run `python3 sc.py load && python3 sc.py up` there.
 
-```
-browser ── sign in ──> portal  http://<vm>:8080/            (three VMs: http://<easm-vm>:8700)
-browser ── click a tile ──> /api/portal/go/<module>
-browser <── 302 to /<module>/<redeem path>?ticket=pt1....  (same origin; three VMs: http://<module-vm>:<port>/...)
-browser ── GET redeem ──> console: checks signature, audience, time, one use; finds or creates the account;
-                          applies the role the portal gave; opens the console's own session cookie
-```
+## HTTPS
 
-- The ticket ("pt1") is HMAC-SHA256 signed with a **secret per module** (`PORTAL_EASM_SECRET`, `PORTAL_VULN_SECRET`,
-  `PORTAL_EDR_SECRET`). Each console's `PORTAL_SECRET` equals its own module's secret, so one console can never mint a
-  ticket another console would accept.
-- A ticket lives **60 seconds**, may be used **once**, and the clocks may differ by at most **30 seconds**.
-- The portal never proxies a console. After the redirect the browser talks to the console (through the gateway on
-  the single VM, `PORTAL_GATEWAY=1`; directly on three VMs).
-- A browser that opens a console while signed out is sent to the portal at `/?app=<module>` and lands in that module
-  after sign-in (`PORTAL_URL=/` on each console behind the gateway).
-- When an admin switches a module off for a user, disables or deletes them, the portal **posts a revoke ticket** to
-  that console (server to server, best effort, 3 s deadline): the console ends that user's sessions at once.
+Per VM: give that VM as `https://HOST:PORT=...` (or `--scheme https` for all). Its gateway then uses
+`Caddyfile.https` with a certificate from Caddy's **own CA** (no internet needed; each VM has its own CA in its
+volume `aether-gateway-data`). What that means today:
 
-Details: [rbac.md](rbac.md).
+| Connection | Works with HTTPS? |
+|---|---|
+| browsers -> any VM | yes; browsers warn until that VM's CA is trusted |
+| laptop pushes -> a VM | yes, once the laptop trusts that VM's CA (`<PREFIX>_MIRROR_CA`, [install-single-vm.md](install-single-vm.md#https-option)) |
+| portal revoke push -> another VM with HTTPS | **fails the certificate check**: the portal container has no setting to trust another VM's CA. The audit log records the failed push; the removal still applies at the user's next portal sign-in, and the module's own session ends at its idle / absolute limit |
 
-### 2. Laptop -> VM sync
-
-Every console on the laptop has a push loop. When `<MOD>_MIRROR_URL` and `<MOD>_MIRROR_TOKEN` are set, it checks every
-300 s (`*_MIRROR_SECONDS`) whether its data changed and, if so, sends a consistent snapshot to its VM with
-`Authorization: Bearer <token>`. On the single VM all three go to the same port, each with its prefix
-(`http://<vm>:8080/easm`, `/vuln`, `/edr`). Stored credentials are blanked before they leave the laptop; users, sessions and the
-audit log never travel. The VM verifies the checksum and integrity, keeps its own users, keeps a backup of the
-previous copy and switches in one transaction.
-
-Details: [sync.md](sync.md).
-
-### 3. Images and settings (laptop -> VM, by file)
-
-The VM has no internet, so nothing is pulled there. `sc.py quick` (or `sc.py bundle single`) writes one folder,
-`dist/vm-single-<date>/`, with all five images (`docker save`, gzip, SHA-256 in `bundle.json`), the compose file, the
-`Caddyfile`, the `.env` and `sc.py`. You copy the folder (USB disk, RDP drive, jump host; about 1.3 GB) and run
-`python3 sc.py load` and `python3 sc.py up` on the VM. For three VMs, `sc.py bundle all` writes one folder per VM.
+So, with several VMs, plain HTTP inside the VPN is the setup that works end to end today. If you need HTTPS, use it
+on the portal VM only, or accept that sign-out pushes to HTTPS VMs fail as described.
 
 ## Trust boundaries
 
 | Boundary | What protects it |
 |---|---|
-| Laptop consoles | Bound to `127.0.0.1` only. Local accounts (EASM `admin` / `EASM_ADMIN_PASSWORD`, EDR Basic `admin` / `EDR_ADMIN_PASSWORD`, Vuln first admin made in the browser). The portal is not used on the laptop by default. |
-| Laptop -> VM push | A separate random bearer token per module (`aem_...`, `avm_...`, `edm_...`), compared in constant time; SHA-256 of every snapshot; size limit `*_MIRROR_MAX_MB` (4096). HTTP by default (inside your network / VPN); HTTPS with the gateway's `tls internal` option and `*_MIRROR_CA` on the laptop ([install-single-vm.md](install-single-vm.md#https-option)). |
-| What leaves the laptop | Credentials are blanked (API keys, client secrets, tokens, webhook URLs, passwords); users, sessions, audit logs and sign-in state stay on the laptop. See [sync.md](sync.md). |
-| The one port (single VM) | Only `aether-gateway` publishes a port. The consoles, the portal and PostgreSQL are on the `apps` network (`internal: true`): no route out of the VM, and unreachable except through the gateway. The consoles believe `X-Forwarded-*` only from the gateway's private network (`EASM_TRUST_PROXY` list of ranges; `FORWARDED_ALLOW_IPS` on Vuln / EDR, which nothing but the gateway can reach; `PORTAL_TRUST_PROXY=1`). |
-| VMs -> outside | Single VM: the `internal` network above, plus each console's own guard below. Three VMs: EASM VM console: `EASM_ROLE=mirror` + `EASM_OFFLINE=1`, no DNS server (`dns: 127.0.0.1`), a Docker network with IP masquerading off. Vuln VM: `OFFLINE_MODE=1` (the backend refuses every outbound socket and DNS lookup except loopback and the database), database on an `internal` network. EDR VM: in mirror role every outbound connection is refused except to the VM itself; network with masquerading off. |
-| Portal -> consoles | Single VM: the portal posts revoke tickets to the consoles over the internal network (`http://aether-easm:8770/easm`, `http://aether-vuln:8080/vuln`, `http://aether-edr:8765/edr`); nothing leaves the VM. Three VMs: the only VM-to-VM traffic, the portal on the EASM VM posts revoke tickets to the Vuln VM (8080) and EDR VM (8765); it runs on its own Docker network for that reason. |
-| Browser -> consoles | Each console has its own session cookie, CSRF protection and Origin checks; cookie names never collide (`portal_session`, `easm_session`, `edr_session`, ...). `PORTAL_ONLY=1` on the VMs hides the password form; `?local=1` brings it back for break-glass. |
-| Secrets on disk | `deploy/secrets.env`, `deploy/laptop/.env`, `deploy/out/*/.env` and the VMs' `.env` are written with mode 600 and are git-ignored. Every secret is `[A-Za-z0-9_-]` only. |
+| Laptop consoles | bound to `127.0.0.1`; local accounts (EASM `admin`, Prism Basic `admin`, a Vuln admin made in the browser). The laptop does not use the portal by default |
+| Laptop -> VM push | a separate random bearer token per module (`aem_...`, `avm_...`, `edm_...`), compared in constant time; SHA-256 of every snapshot; size limit `*_MIRROR_MAX_MB` (4096) |
+| What leaves the laptop | credentials blanked; users, sessions, audit logs and sign-in state stay on the laptop ([sync.md](sync.md)) |
+| The one port per VM | only `aether-gateway` publishes a port. Modules, portal and databases sit on `apps` (`internal: true`). Consoles believe `X-Forwarded-*` only from the gateway's private network |
+| Portal -> modules | signed tickets with one secret per module; revoke pushes over the internal network (same VM) or to the other VM's gateway port |
+| VMs -> outside | the `internal` network, plus each console's own guard in sync mode (EASM `EASM_ROLE=mirror`, `EASM_OFFLINE=1`, no DNS; Vuln `OFFLINE_MODE=1`; Prism refuses every non-loopback connection in mirror role) |
+| Browser -> modules | each console has its own session cookie, CSRF protection and Origin checks; cookie names never collide |
+| Secrets on disk | `deploy/secrets.env`, `deploy/laptop/.env`, `deploy/out/*/.env` and the VMs' `.env` are mode 600 and git-ignored; every secret is `[A-Za-z0-9_-]` only |
+
+## Where data is stored
+
+Volume names are the same on whichever VM a module runs, and the same as earlier single-VM installs.
+
+| Module | Laptop volume | VM volume | Database |
+|---|---|---|---|
+| EASM | `easm-data` | `easm-mirror-data` | SQLite `/data/easm.db`; mirror backups `/data/mirror-backups/` |
+| VulnManagement | `aether-vuln-db` (or the older `vulnmanagement_db_data`), files `aether-vuln-data` | database `aether-vuln-vm-db` (`VULN_DB_VOLUME`), files `aether-vuln-vm-data` | PostgreSQL 16, `vuln_platform`; previous copies `vuln_platform__prev_<time>` |
+| Aether Prism | `aether-edr-data` (or the older `edr-automate_edr-data`) | `aether-edr-vm-data` | SQLite `/data/edr_assets.db`, sign-ins `/data/edr_auth.db` |
+| Portal | `aether-portal-laptop-data` (only with `--profile portal`) | `aether-portal-data` (portal VM) | SQLite `/data/portal/portal.db` |
+| Gateway | | `aether-gateway-data` (Caddy's own CA, HTTPS) | |
+
+A volume stays on the VM where it was made. Moving a module to another VM does not move its volume:
+[install-multi-vm.md](install-multi-vm.md#moving-later-from-one-vm-to-several).
 
 ## Rules that always hold
 
-- **EASM never uses callback / OAST services.** The image has no interactsh client; callback templates are removed
-  from the nuclei tree at build time (the build fails if one is left); every tool runs with update checks and cloud
-  uploads off; a DNS block list (`EASM_EGRESS_FILTER`, on by default on the laptop) stops lookups of OAST, webhook and
-  paste hosts. See `easm/egress.py` and `easm/docs/scan-tool-audit.md`.
-- **Version-only CVEs are not findings** in EASM (a CVE matched only on a version string is not reported).
-- **VMs never make outbound calls** to the internet. On the single VM nothing leaves the VM at all; with three VMs the
-  only traffic that leaves a VM is the portal's revoke push to the other two VMs.
-
-## Where things are stored
-
-| Product | Laptop volume | VM volume / folder | Database |
-|---|---|---|---|
-| EASM | `easm-data` (the same volume the older EASM compose files used) | `easm-mirror-data` (single VM and EASM VM; same name as before) | SQLite `/data/easm.db`; mirror backups `/data/mirror-backups/` |
-| Vuln | `aether-vuln-db` (or the older `vulnmanagement_db_data`), files `aether-vuln-data` | single VM: database volume `aether-vuln-vm-db` (`VULN_DB_VOLUME`), files `aether-vuln-vm-data`. Vuln VM: compose project `vulnmanagement-offline`, database volume `vulnmanagement-offline_db_data`, files in `~/aether-sc/vm-vuln/data` | PostgreSQL 16, database `vuln_platform`; previous copies `vuln_platform__prev_<time>` |
-| EDR | `aether-edr-data` (or the older `edr-automate_edr-data`) | `aether-edr-vm-data` | SQLite `/data/edr_assets.db`; sign-ins in `/data/edr_auth.db`; mirror backups `/data/mirror-backups/` |
-| Portal | `aether-portal-laptop-data` (only with `--profile portal`) | `aether-portal-data` (single VM and EASM VM; same name as before) | SQLite `/data/portal/portal.db` |
-| Gateway | | `aether-gateway-data` (single VM; Caddy's own CA when HTTPS is on) | |
+- **EASM never uses callback / OAST services.** No interactsh client in the image, callback templates removed from the
+  nuclei tree at build time, update checks and cloud uploads off, and a DNS block list (`EASM_EGRESS_FILTER`) for OAST,
+  webhook and paste hosts. See `easm/egress.py` and `easm/docs/scan-tool-audit.md`.
+- **Version-only CVEs are not findings** in EASM.
+- **VMs never make outbound calls to the internet.** With several VMs the only traffic between them is the portal's
+  revoke push to the other VMs' gateway ports (and browsers moving between VMs).
 
 ## Per-product documentation
 
-Each product keeps its own detailed docs:
-
-- EASM: [`easm/README.md`](../easm/README.md), [`easm/docs/`](../easm/docs/) (scanning, mirror, portal, laptop scanner)
-- Vulnerability management: [`vuln/docs/`](../vuln/docs/) (architecture, offline VM, sync, integrations, prioritization)
-- EDR asset console: [`edr/docs/README.md`](../edr/docs/README.md), [`edr/docs/deployment.md`](../edr/docs/deployment.md),
-  [`edr/docs/security-center.md`](../edr/docs/security-center.md)
-- Portal: the docstrings of `portal/app.py`, `portal/store.py`, `portal/ticket.py`, and [rbac.md](rbac.md)
+- EASM: [`easm/README.md`](../easm/README.md), [`easm/docs/`](../easm/docs/)
+- VulnManagement: [`vuln/docs/`](../vuln/docs/)
+- Aether Prism: [`edr/docs/README.md`](../edr/docs/README.md), [`edr/docs/security-center.md`](../edr/docs/security-center.md)
+- Portal: the docstrings of `portal/app.py`, `portal/registry.py`, `portal/store.py`, `portal/ticket.py`; [rbac.md](rbac.md)

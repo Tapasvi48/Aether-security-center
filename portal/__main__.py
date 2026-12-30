@@ -6,14 +6,28 @@ import sys
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m portal",
-                                 description="Aether Security Center: one sign-in for Aether EASM, VulnManagement and the EDR Asset Console")
+                                 description="Aether Security Center: one sign-in for every registered module (built-in: Aether EASM, VulnManagement, Aether Prism)")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--new-secret", action="store_true",
                    help="print a new 64-hex secret and exit (run it once per module: PORTAL_EASM_SECRET, PORTAL_VULN_SECRET, "
                         "PORTAL_EDR_SECRET; never reuse one secret for two modules)")
     g.add_argument("--reset-admin", metavar="USER",
                    help="break-glass: give USER a new one-time password (printed), enable it and make it a portal admin")
+    g.add_argument("--list-modules", action="store_true",
+                   help="check the module registry (SC_MODULES_FILE, default /etc/aether/modules.json) and list the "
+                        "modules the portal would offer; exits 1 if an entry was skipped")
     args = ap.parse_args(argv)
+    if args.list_modules:
+        from . import registry
+        problems = []
+        mods, source = registry.load(logger=problems.append)
+        for p in problems:
+            if not p.startswith("modules from "):
+                print(f"problem: {p}", file=sys.stderr)
+        print(f"modules ({'built-in list' if source == 'built-in' else source}):")
+        for m in mods:
+            print(f"  {m['id']:<16} {m['name']}  env PORTAL_{m['env']}_*  base {m['path']}  roles {', '.join(m['roles'][1:])}")
+        return 1 if any(not p.startswith("modules from ") for p in problems) else 0
     if args.new_secret:
         print(secrets.token_hex(32))
         return 0

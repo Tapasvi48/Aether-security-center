@@ -1,15 +1,20 @@
-"""Aether Security Center (the sign-in portal): one sign-in page for three modules (Aether EASM, VulnManagement and the
-EDR Asset Console), with users, per-user module access, a role in each module and an audit log. The portal never
+"""Aether Security Center (the sign-in portal): one sign-in page for every module (built in: Aether EASM, VulnManagement and
+Aether Prism), with users, per-user module access, a role in each module and an audit log. The portal never
 proxies a console: after sign-in it sends the browser to the module's console with a short-lived signed ticket
 (portal/ticket.py, the "pt1" contract) that the console redeems for its own session.
 
-Modules and roles (portal ids):
+Modules come from the module registry (portal/registry.py): the JSON list in SC_MODULES_FILE (default
+/etc/aether/modules.json, written by sc.py), or, when that file is missing, the built-in three:
     easm  Aether EASM          none | viewer | admin
     vuln  VulnManagement       none | viewer | analyst | admin | oem | msp   (oem / msp need an organization)
-    edr   EDR Asset Console    none | viewer | admin
-"none" (no row) means the module is off for that user: no tile on the home page and 403 on /api/portal/go/<module>.
+    edr   Aether Prism (EDR)   none | viewer | admin
+A module added to the registry later (e.g. examples/hello-module) is just another entry: its name, icon, colours, roles
+and SSO paths come from the file, the page draws it from /api/portal/me (catalog), and every existing user has it off
+until an admin switches it on. "none" (no row) means the module is off for that user: no tile on the home page and 403
+on /api/portal/go/<module>. Browser hand-off: <module URL><sso.redeem>?ticket=<pt1>; revoke push: POST
+<internal URL><sso.revoke> {"ticket": ...}; both URLs are the module's root with its base path (see registry.py).
 
-Environment (per module, <MOD> = EASM | VULN | EDR):
+Environment (per module, <MOD> = its env_prefix: EASM | VULN | EDR | ...; these win over the modules file):
     PORTAL_<MOD>_SECRET        shared with that console's PORTAL_SECRET; at least 32 characters, one per module
                                (`python -m portal --new-secret`). Empty or short = the module shows as "not set up".
     PORTAL_<MOD>_URL           the console's address as the *browser* reaches it: an absolute http(s) URL such as
@@ -29,12 +34,12 @@ and /edr on the same origin. The tiles and /api/portal/go/<module> then use thos
 signed-out browser to "/?app=<module>" gets it straight into that module after sign-in, and with PORTAL_TRUST_PROXY=1
 the Origin check and the cookie Secure flag follow the gateway's X-Forwarded-Host / X-Forwarded-Proto.
 
-Three VMs (one per console): the portal runs on one of them (by default the EASM VM) and every module's console is on
-its own machine, so PORTAL_EASM_URL, PORTAL_VULN_URL and PORTAL_EDR_URL MUST be set, for example
-    PORTAL_EASM_URL=https://easm-vm:8770   PORTAL_VULN_URL=https://vuln-vm:8080   PORTAL_EDR_URL=https://edr-vm:8765
-and the matching PORTAL_<MOD>_INTERNAL_URL if the portal can reach those VMs directly (often the same values). Each
-console then sets PORTAL_URL to the portal's browser address (e.g. https://easm-vm:8700) and PORTAL_SECRET to its own
-module's secret. GET /api/portal/health lists which modules are configured (booleans only, never secrets or URLs).
+Several VMs (any split, written by `sc.py setup --vm A=portal,easm --vm B=vuln,edr`): every VM has its own gateway
+on its own port with its modules under their base paths, and one VM also runs this portal. sc.py writes each module's
+url and internal_url into modules.json: a path such as /easm for modules on the portal's VM, and the other VM's gateway
+URL plus base path (http://10.0.0.12:8080/vuln) for modules elsewhere. Each console sets PORTAL_URL to the portal's
+browser address and PORTAL_SECRET to its own module's secret. GET /api/portal/health lists which modules are configured
+(booleans only, never secrets or URLs).
 
 Portal itself: PORTAL_PORT (8700), PORTAL_HOST (0.0.0.0), PORTAL_DB_PATH (/data/portal/portal.db), PORTAL_ADMIN_USER,
 PORTAL_ADMIN_PASSWORD, PORTAL_SESSION_HOURS (8), PORTAL_IDLE_MINUTES (60), PORTAL_COOKIE_SECURE (auto|1|0),
@@ -64,8 +69,8 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import security, ticket
-from .store import (MODULES, PORTAL_ROLES, PROJECTS, Store, clean_display_name, clean_email, clean_portal_role, clean_roles,
+from . import registry, security, ticket
+from .store import (MODULES, MODULES_SOURCE, PORTAL_ROLES, PROJECTS, Store, clean_display_name, clean_email, clean_portal_role, clean_roles,
                     session_seconds)
 
 SESSION_COOKIE = "portal_session"
@@ -98,53 +103,17 @@ def app_secret(project):
     return os.environ.get(f"PORTAL_{PROJECTS[project]['env']}_SECRET", "")
 
 
-_BAD_URL_CHARS = re.compile(r"[\\\s\x00-\x1f\x7f]")      # backslash, whitespace, control characters
-_REL_PATH_RE = re.compile(r"^(?:/[A-Za-z0-9._~-]+)+$")      # /seg[/seg...]: no "//", no query, no scheme, no "%"
-
-
 def gateway():
     return _env("PORTAL_GATEWAY") == "1"
 
 
-def _http_url(v):
-    """An absolute http(s) URL (host required, no user info, query or fragment), without a trailing "/"; else ""."""
-    v = (v or "").strip().rstrip("/")
-    if not v or _BAD_URL_CHARS.search(v):
-        return ""
-    try:
-        sp = urlsplit(v)
-        sp.port   # raises ValueError on a bad port
-    except ValueError:
-        return ""
-    if sp.scheme not in ("http", "https") or not sp.netloc or "@" in sp.netloc or sp.query or sp.fragment \
-            or "?" in v or "#" in v or not sp.hostname:
-        return ""
-    return v
-
-
-def _rel_path(v):
-    """A path on the portal's own origin such as "/edr" or "/tools/edr" (trailing "/" dropped); else "".
-    Refuses what a browser could read as another host or scheme: "//evil", "/\\evil", "https:evil", "/%2f..", ".."."""
-    v = (v or "").strip()
-    if len(v) > 1:
-        v = v.rstrip("/")
-    if not v or len(v) > 200 or not _REL_PATH_RE.match(v):
-        return ""
-    if any(seg in (".", "..") for seg in v.split("/")[1:]):
-        return ""
-    return v
-
-
-def module_url(v):
-    """PORTAL_<MOD>_URL as accepted: an absolute http(s) URL or an origin-relative path; "" when empty or refused."""
-    v = (v or "").strip()
-    if v.startswith("/"):
-        return _rel_path(v)
-    return _http_url(v)
+# URL checks live in portal/registry.py (the modules file uses the same rules); kept here under their old names
+_http_url, _rel_path, module_url = registry.http_url, registry.rel_path, registry.module_url
 
 
 def configured_url(project):
-    return module_url(os.environ.get(f"PORTAL_{PROJECTS[project]['env']}_URL", ""))
+    """The module's browser URL from PORTAL_<P>_URL (wins), else the modules file's url; "" when neither is set."""
+    return module_url(os.environ.get(f"PORTAL_{PROJECTS[project]['env']}_URL", "")) or PROJECTS[project].get("url") or ""
 
 
 def client_ip(request):
@@ -212,13 +181,14 @@ def _origin_ok(request):
 
 
 def app_url(request, project):
-    """The console's browser URL: PORTAL_<APP>_URL (absolute, or a path such as /edr), else the gateway path when
-    PORTAL_GATEWAY=1, else this request's host name with the console's port, same scheme."""
+    """The console's browser URL (its root, base path included): PORTAL_<APP>_URL (absolute, or a path such as /edr),
+    else the modules file's url, else the gateway path when PORTAL_GATEWAY=1, else this request's host name with the
+    console's port, same scheme (a module with no known port: its base path on this origin)."""
     p = PROJECTS[project]
     configured = configured_url(project)
     if configured:
         return configured
-    if gateway():
+    if gateway() or not p.get("port"):
         return p["path"]
     try:
         hostname = urlsplit("//" + _host_header(request)).hostname or ""
@@ -236,7 +206,9 @@ def app_url(request, project):
 
 
 def internal_url(project):
-    return _http_url(os.environ.get(f"PORTAL_{PROJECTS[project]['env']}_INTERNAL_URL", ""))
+    """The module's root as the portal server reaches it: PORTAL_<P>_INTERNAL_URL (wins), else the modules file's
+    internal_url; "" = no revoke push."""
+    return _http_url(os.environ.get(f"PORTAL_{PROJECTS[project]['env']}_INTERNAL_URL", "")) or PROJECTS[project].get("internal_url") or ""
 
 
 # ------------------------------------------------------------------ revoke push (server to server, best effort)
@@ -423,12 +395,19 @@ def create_app(db_path=None, *, bootstrap=True, out=None):
         resp.delete_cookie(SESSION_COOKIE, path="/", samesite="strict", httponly=True)
         resp.delete_cookie(CSRF_COOKIE, path="/", samesite="strict")
 
+    def look(pid):
+        """How a module is drawn on the page (all plain text / validated values from the registry)."""
+        p = PROJECTS[pid]
+        return {"name": p["name"], "short": p["short"], "blurb": p["blurb"], "icon": p["icon"], "color": list(p["color"]),
+                "order": p["order"]}
+
     def apps_for(request, uid):
         """The home page's tiles: only the modules this user can open, with their role. A module whose secret is not
         set (or too short) comes back with configured false and is shown as "not set up"."""
         roles = store.roles_of(uid)
-        return [{"id": pid, "name": PROJECTS[pid]["name"], "short": PROJECTS[pid]["short"], "blurb": PROJECTS[pid]["blurb"],
-                 "role": roles[pid]["role"], "org": roles[pid]["org"],
+        return [{"id": pid, **look(pid), "role": roles[pid]["role"],
+                 "role_label": PROJECTS[pid]["role_short"].get(roles[pid]["role"], roles[pid]["role"]),
+                 "org": roles[pid]["org"],
                  "configured": ticket.secret_ok(app_secret(pid)), "url": app_url(request, pid)}
                 for pid in MODULES if roles[pid]["role"] != "none"]
 
@@ -444,7 +423,8 @@ def create_app(db_path=None, *, bootstrap=True, out=None):
 
     def catalog():
         return {"portal_roles": list(PORTAL_ROLES), "modules": list(MODULES),
-                "projects": {pid: {"name": p["name"], "short": p["short"], "blurb": p["blurb"], "roles": list(p["roles"]),
+                "projects": {pid: {**look(pid), "roles": list(p["roles"]),
+                                   "role_labels": dict(p["role_labels"]), "role_short": dict(p["role_short"]),
                                    "default_role": p["roles"][1], "org_roles": list(p["org_roles"]),
                                    "configured": ticket.secret_ok(app_secret(pid))}
                              for pid, p in PROJECTS.items()}}
@@ -472,6 +452,7 @@ def create_app(db_path=None, *, bootstrap=True, out=None):
                    for pid, p in PROJECTS.items()}
         return {"ok": True, "service": "aether-portal", "product": "Aether Security Center",
                 "schema": store.schema_version(), "gateway": gateway(), "modules": modules,
+                "registry": "built-in" if MODULES_SOURCE[0] == "built-in" else "file",
                 "configured": [pid for pid in MODULES if modules[pid]["configured"]]}
 
     # -------------------------------------------------------------- sign-in
@@ -708,13 +689,15 @@ def serve():
     port = int(_env("PORTAL_PORT", "8700") or 8700)
     print(f"[portal] Aether Security Center on http://{host}:{port} (db {app.state.store.path})"
           + (" behind the one-port gateway" if gateway() else ""), flush=True)
+    print(f"[portal] modules: {', '.join(MODULES)} ({'built-in list' if MODULES_SOURCE[0] == 'built-in' else MODULES_SOURCE[0]})",
+          flush=True)
     for pid in MODULES:
         p = PROJECTS[pid]
         state = "set up" if ticket.secret_ok(app_secret(pid)) else f"not set up (PORTAL_{p['env']}_SECRET missing or short)"
         raw = _env(f"PORTAL_{p['env']}_URL")
         if raw and not configured_url(pid):
             print(f"[portal]   WARNING PORTAL_{p['env']}_URL is not an http(s) URL or a /path; ignored", flush=True)
-        where = configured_url(pid) or (f"{p['path']} (gateway default)" if gateway()
+        where = configured_url(pid) or (f"{p['path']} (gateway default)" if gateway() or not p.get("port")
                                         else f"<portal host>:{p['port']} (PORTAL_{p['env']}_URL empty)")
         print(f"[portal]   {pid:<5} {p['name']}: {state}; browser URL {where}", flush=True)
     uvicorn.run(app, host=host, port=port, proxy_headers=False, server_header=False, log_level="info")

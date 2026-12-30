@@ -1,0 +1,4 @@
+# written by scripts/sc.py (they hold this site's addresses; the repository may be public)
+topology.json
+laptop/generated.yml
+laptop/modules.json

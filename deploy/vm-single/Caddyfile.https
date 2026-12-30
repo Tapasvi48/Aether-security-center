@@ -1,3 +1,5 @@
+# LEGACY: sc.py now GENERATES each VM's Caddyfile.https from deploy/topology.json + deploy/modules/ (same routes and
+# options for the single VM). Kept for reference only.
 # Aether Security Center gateway: the ONE port the VPN opens. Every module sits behind it on its own path.
 #   /easm/*  EASM console        /vuln/*  vulnerability management        /edr/*  EDR asset console
 #   everything else: the sign-in portal (the landing page with a tile per module)

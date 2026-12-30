@@ -1,22 +1,15 @@
-# Install on the VMs (offline)
+# Preparing and running a VM (offline)
 
-> **This is the three-VM layout (one VM per module, for later).** The default is **one VM behind one port**:
-> [install-single-vm.md](install-single-vm.md). Section 1.1 below (Docker from offline media) applies to both.
+This page covers what every VM needs, whatever the layout: one VM with everything
+([install-single-vm.md](install-single-vm.md)) or two, three or more VMs
+([install-multi-vm.md](install-multi-vm.md)). It also lists, per module, what to expect on a VM and the break-glass
+sign-ins.
 
-Three VMs, one product each, **no internet**. Each runs its product as a **read-only copy** of the laptop's console
-(mirror role) and keeps its own users and sign-ins. The EASM VM also runs the sign-in portal.
+> This file is also copied into every bundle folder (under `docs/`). Commands that start with `python3 sc.py` run
+> **on the VM**, in the bundle folder or in the install folder `~/aether-sc/<vm>/`.
 
-| VM | Containers | Ports to open | Bundle |
-|---|---|---|---|
-| EASM VM | `aether-easm` (mirror), `aether-portal` | 8770, 8700 | `dist/vm-easm-<date>/` |
-| Vuln VM | `backend` (aether-vuln, mirror + offline), `db` (postgres) | 8080 | `dist/vm-vuln-<date>/` |
-| EDR VM | `aether-edr` (mirror, or standalone) | 8765 | `dist/vm-edr-<date>/` |
-
-The bundles are made on the laptop with `python3 scripts/sc.py bundle all` ([install-laptop.md](install-laptop.md),
-step C8). Nothing is pulled or built on a VM.
-
-> This file is also copied into every bundle folder. Commands below that start with `python3 sc.py` run **in the
-> bundle folder on the VM**.
+A VM is known by its name in the topology: `vm-single` for a one-VM install, `vm1`, `vm2`, ... for several. Its bundle
+folder is `dist/<vm>-<YYYYMMDD-HHMM>/` on the laptop, and it installs into `~/aether-sc/<vm>/`.
 
 ---
 
@@ -42,237 +35,179 @@ With no internet, install Docker from packages you bring along:
   sudo usermod -aG docker "$USER"     # optional; log out and in. sc.py uses sudo docker otherwise
   ```
 
-Check: `docker version` and `docker compose version`.
+Check: `docker version` and `docker compose version`. Disk: the images of a VM take up to about 5 GB (one VM with
+everything), plus the data.
 
 ### 1.2 Clock
 
-Sign-in tickets live 60 seconds and allow 30 seconds of clock difference. The **three VMs must agree on the time
-within 30 seconds** (the portal on the EASM VM signs, the other VMs check). Use your internal NTP server, or set the
-time by hand: `sudo timedatectl set-time "2026-12-29 14:05:00"`.
+Sign-in tickets live 60 seconds and allow 30 seconds of clock difference. With several VMs, **all VMs must agree on the
+time within 30 seconds** (the portal VM signs, the module VMs check). Use your internal NTP server, or set the time by
+hand: `sudo timedatectl set-time "2026-12-30 14:05:00"`.
 
 ### 1.3 Firewall
 
-Allow these **inbound** TCP ports, from your management network / VPN only:
+Each VM publishes **one** TCP port: its gateway port (8080 unless the topology says otherwise; `SC_PORT` in `.env`).
+Allow it inbound, from your management network / VPN only:
 
-| VM | Port | From |
-|---|---|---|
-| EASM VM | 8770 | browsers, the laptop (pushes) |
-| EASM VM | 8700 | browsers (portal) |
-| Vuln VM | 8080 | browsers, the laptop (pushes), the EASM VM (portal revoke) |
-| EDR VM | 8765 | browsers, the laptop (pushes), the EASM VM (portal revoke) |
+| VM | From |
+|---|---|
+| the VM with the portal | browsers; the laptop (pushes of the modules on this VM) |
+| any other VM | browsers; the laptop (pushes); the portal VM (sign-out pushes) |
 
-The EASM VM must be able to reach the Vuln VM on 8080 and the EDR VM on 8765 (the portal ends a user's sessions there
-when an admin takes access away). Nothing else leaves a VM.
-
-Examples:
+Nothing else needs to reach a VM, and a VM never needs to reach the internet.
 
 ```bash
 # ufw
-sudo ufw allow from 10.0.0.0/24 to any port 8770 proto tcp
-sudo ufw allow from 10.0.0.0/24 to any port 8700 proto tcp
+sudo ufw allow from 10.0.0.0/24 to any port 8080 proto tcp
 # firewalld
 sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=10.0.0.0/24 port port=8080 protocol=tcp accept'
 sudo firewall-cmd --reload
 ```
 
-Note: ports that Docker publishes are opened by Docker's own iptables rules, ahead of ufw. To restrict them, use the
-network firewall in front of the VM, the `DOCKER-USER` iptables chain, or set `BIND_ADDR` in `.env` (EASM and EDR
-VMs) to the one interface address that should listen.
+Ports that Docker publishes are opened by Docker's own iptables rules, ahead of ufw. To restrict them, use the network
+firewall in front of the VM, the `DOCKER-USER` iptables chain, or set `BIND_ADDR` in the VM's `.env` to the one
+interface address that should listen.
 
 ### 1.4 Copy the bundle
 
-From the laptop (or by USB disk):
+Copy the whole bundle folder made for **this** VM (USB disk, RDP shared drive, jump host, or `scp` if SSH is open):
 
 ```bash
-scp -r dist/vm-easm-20261229-1130 <user>@<easm-vm>:~/
-scp -r dist/vm-vuln-20261229-1130 <user>@<vuln-vm>:~/
-scp -r dist/vm-edr-20261229-1130  <user>@<edr-vm>:~/
+scp -r dist/vm2-20261230-1015 <user>@<vm2>:~/
 ```
 
-Keep the whole folder together: `images.tar.gz`, `docker-compose.yml`, `.env`, `sc.py`, `bundle.json`.
+`bundle.json` in the folder names the VM it is for (`"target"`). Keep the files together.
 
 ---
 
-## 2. The steps on every VM
+## 2. Install and start
 
 ```bash
-cd ~/vm-<name>-<date>
-python3 sc.py load      # checks the SHA-256 of images.tar.gz and docker-compose.yml, then docker load
-python3 sc.py up        # installs into ~/aether-sc/vm-<name>/, starts, waits until healthy, prints the URLs
+cd ~/vm2-20261230-1015
+python3 sc.py load      # checks the SHA-256 of the images and config files, then docker load
+python3 sc.py up        # installs into ~/aether-sc/vm2/, starts, waits until healthy
 ```
 
-What `up` does on a VM:
+What `up` does:
 
-1. Copies `docker-compose.yml` and `.env` into `~/aether-sc/vm-<name>/` (set `SC_HOME` to use another folder than
-   `~/aether-sc`).
-2. If `~/aether-sc/vm-<name>/.env` already exists, it is **kept**: only the image names / tags are taken from the new
-   bundle, and `sc.py` lists the keys that differ. Use `python3 sc.py up --replace-env` to take the bundle's `.env`
-   instead.
-3. `docker compose up -d` with that compose file and `.env`.
-4. Waits up to 4 minutes for the health check of each service and prints the sign-in address.
+1. Copies the compose files (`vm-base.yml`, `portal.yml` on the portal VM, `<module>.vm.yml`, `<module>.normal.yml`,
+   `generated.yml`), `Caddyfile`, `Caddyfile.https`, `modules.json` (portal VM), `sc.py` and `bundle.json` into
+   `~/aether-sc/<vm>/` (set `SC_HOME` to use another folder than `~/aether-sc`).
+2. Installs `.env`:
+   - **first install** of this folder: the bundle's `.env`. If another install on this machine (`~/aether-sc/*/.env`)
+     already chose a mode for a module, that mode is kept, and an older data volume of a module is picked up when it
+     is found (for example the earlier offline VulnManagement database);
+   - **later installs**: the existing `.env` is **kept** (hand edits and modes stay). Only the keys the topology owns
+     come from the new bundle: the VM's image keys (`EASM_IMAGE`, `VULN_IMAGE`, `EDR_IMAGE`, ...) and `SC_PORT`,
+     `SC_LISTEN_PORT`, `SC_SITE`, `SC_CADDYFILE`, `SC_TLS_HOST`, `PORTAL_URL`. Keys the old file lacks are added. The
+     keys taken, added and kept-but-different are listed. `python3 sc.py up --replace-env` takes the bundle's `.env`
+     as a whole instead (modes go back to `sync`).
+3. Writes `COMPOSE_FILE` into that `.env` (the list of this VM's compose files, plus each `<module>.normal.yml` in
+   normal mode), so a plain `docker compose ps` or `docker compose logs aether-vuln` in `~/aether-sc/<vm>/` uses the
+   same files as `sc.py`.
+4. Refuses to start, with a message naming the old folder, when containers of **an earlier install** (another compose
+   project, such as the old `aether-easm-vm`) use the same container names. Stop that one first, in its folder and
+   without `-v`: `docker compose down`.
+5. Runs `docker compose up -d --remove-orphans` (compose project `aether-sc` on every VM).
+   `--remove-orphans` removes the containers of modules that are no longer placed on this VM; **their volumes stay**.
+6. Waits up to 4 minutes for each health check through the gateway (`http://127.0.0.1:<port>/...`; HTTPS without
+   certificate check when the gateway uses HTTPS) and prints where to sign in.
 
-Afterwards, from the bundle folder:
+## 3. Day-to-day commands on a VM
+
+In the bundle folder or in `~/aether-sc/<vm>/`:
 
 ```bash
 python3 sc.py status            # containers + health
 python3 sc.py logs              # recent logs (all services)
-python3 sc.py logs aether-easm  # one service
+python3 sc.py logs aether-vuln  # one service: aether-gateway, aether-portal, aether-easm, vuln-db, aether-vuln, aether-edr, ...
+python3 sc.py mode              # each module's mode on this VM (sync / normal)
+python3 sc.py mode edr normal   # switch one module (or: all), restarts only that module
 python3 sc.py down              # stop (data stays)
+python3 sc.py doctor            # Docker, .env files (no $, no CRLF), YAML without TABs
 ```
 
-Without the bundle folder, plain compose in the install folder works too (the `.env` there is read automatically):
+Plain compose in the install folder works too: `cd ~/aether-sc/<vm> && docker compose ps`.
+
+Check by hand (on the VM itself; from elsewhere use the VM's address):
 
 ```bash
-cd ~/aether-sc/vm-easm && docker compose ps
+curl -s http://127.0.0.1:8080/api/portal/health       # portal VM: "configured": [...modules with a secret]
+curl -s http://127.0.0.1:8080/easm/api/easm/health    # EASM: "role":"mirror", "last_snapshot_at": null until the first push
+curl -s http://127.0.0.1:8080/vuln/api/health         # VulnManagement: "status":"ok", "offline_mode":true
+curl -s http://127.0.0.1:8080/edr/api/auth/config     # Aether Prism: "enabled":true, "only":true
+curl -sI http://127.0.0.1:8080/                       # a VM without the portal: 302 to the portal VM
 ```
+
+## 4. The modules on a VM
+
+### Sign-in portal (the portal VM only)
+
+- Address: `http://<portal-vm>:<port>/`. User `admin`, password `PORTAL_ADMIN_PASSWORD` (printed by `sc.py setup` /
+  `quick` on the laptop; also in the laptop's `deploy/secrets.env` and in this VM's `.env`).
+- An existing portal database (volume `aether-portal-data`, from an earlier portal on this VM) keeps its users and
+  passwords; `PORTAL_ADMIN_PASSWORD` only applies to a brand-new portal. With an empty `PORTAL_ADMIN_PASSWORD` a
+  one-time password is printed once in `docker logs aether-portal`.
+- Its module list: `docker exec aether-portal python -m portal --list-modules`.
+- Locked out: `docker exec aether-portal python -m portal --reset-admin admin` prints a new one-time password.
+
+### Aether EASM
+
+- At `/easm/`, container `aether-easm`, volume `easm-mirror-data`.
+- Sync mode: `EASM_ROLE=mirror` (no scheduler, no scans, no scan tool started), `EASM_OFFLINE=1`, no DNS server in the
+  container (`dns: 127.0.0.1`), internal network only.
+- Normal mode (`sc.py mode easm normal`): a full console; `EASM_OFFLINE` stays `1` unless `EASM_VM_OFFLINE=0` is in
+  `.env`, then it can scan what the VM itself can reach.
+- Break-glass: `http://<vm>:<port>/easm/?local=1`, user `admin`, password `EASM_ADMIN_PASSWORD` from this VM's `.env`
+  (only for a **new** volume; an existing one keeps its earlier admin password).
+
+### VulnManagement
+
+- At `/vuln/`, containers `aether-vuln` and `aether-vuln-db` (PostgreSQL 16, internal), volumes `aether-vuln-vm-data`
+  and the database volume `VULN_DB_VOLUME` (default `aether-vuln-vm-db`).
+- Always `OFFLINE_MODE=1`: the backend refuses every outbound connection; prioritization uses the intel already
+  stored. Sync mode adds `VULN_ROLE=mirror` (read-only copy).
+- **First sign-in.** The console always asks for a sign-in. The first portal sign-in of a user with a Vuln role
+  creates that user's account. The portal sends `admin` as `admin@portal.local` unless the portal user has an e-mail
+  (Vuln links accounts by e-mail).
+- **Break-glass:** `http://<vm>:<port>/vuln/?local=1` shows the password form for a **local** Vuln account. Create one
+  in advance on the Vuln **Users** page while signed in as an admin through the portal (users and roles stay writable
+  on the read-only copy). With no account at all, the first one can only be made from inside the container:
+
+  ```bash
+  docker exec -it aether-vuln python -c "import json,urllib.request as u; print(u.build_opener(u.ProxyHandler({})).open(u.Request('http://127.0.0.1:8080/api/auth/setup', data=json.dumps({'name':'Break-glass admin','email':'admin@vm.local','password':'CHOOSE-A-LONG-PASSWORD'}).encode(), headers={'Content-Type':'application/json'})).read().decode())"
+  ```
+
+### Aether Prism (the EDR asset console)
+
+- At `/edr/`, container `aether-edr`, volume `aether-edr-vm-data`.
+- Sync mode: `EDR_ROLE=mirror`, no CrowdStrike / Splunk schedule, every outbound connection refused.
+- Normal mode (`sc.py mode edr normal`): uploads, settings and users work on the VM; it can reach CrowdStrike, Splunk
+  and the rest only if the VM itself can.
+- Break-glass: `http://<vm>:<port>/edr/?local=1`, Basic sign-in `EDR_ADMIN_USER` / `EDR_ADMIN_PASSWORD` from this VM's
+  `.env` (always admin).
+
+### Other modules
+
+A module added through `deploy/modules/` runs at `/<its base path>/` with the container and volume names in its own
+`vm.yml` ([adding-a-module.md](adding-a-module.md)).
 
 ---
 
-## 3. EASM VM (with the portal)
+## 5. A VM that already ran an earlier install
 
-```bash
-cd ~/vm-easm-<date>
-python3 sc.py load
-python3 sc.py up
-```
+| Earlier install | What to do |
+|---|---|
+| The single-VM install (`~/aether-sc/vm-single/`, before the module registry) | nothing: a new `vm-single` bundle has the same compose project, container and volume names and upgrades it in place. If the VM is now `vm1` of a several-VM layout, see [install-multi-vm.md](install-multi-vm.md#moving-later-from-one-vm-to-several) |
+| The old three-VM layout (`~/aether-sc/vm-easm`, `vm-vuln`, `vm-edr`; ports 8770 + 8700, 8080, 8765) | stop it first, in its folder, **without** `-v`: `cd ~/aether-sc/vm-easm && docker compose down` (likewise `vm-vuln`, `vm-edr`). The new install reuses `easm-mirror-data`, `aether-portal-data`, `aether-edr-vm-data` and the old Vuln database volume `vulnmanagement-offline_db_data` (with its password). The old Vuln files folder `~/aether-sc/vm-vuln/data/` is not moved: the laptop's next push sends the files the VM lacks. Close the old ports |
+| The older EASM mirror (`docker-compose.vm.yml`) | `docker compose -f docker-compose.vm.yml down` in its folder (no `-v`). Its volumes `easm-mirror-data` and `aether-portal-data` are reused |
+| The older offline VulnManagement console (`vmctl.py`, `offline-bundle-<date>`) | `docker compose down` in its folder (no `-v`). The first install picks up its database volume `vulnmanagement-offline_db_data` and keeps its password (`vuln`) |
 
-Expected:
+The file path for VulnManagement data still exists for a VM the laptop cannot reach over the network:
+`vuln/scripts/offline/vmctl.py` (`vuln/docs/offline-vm.md`, `vuln/docs/sync.md`).
 
-```
-  EASM: up on port 8770
-  Sign-in portal: up on port 8700
-Started vm-easm. Sign in through the portal: http://<easm-vm>:8700
-```
+## 6. Next
 
-Check:
-
-```bash
-curl -s http://127.0.0.1:8770/api/easm/health      # "role":"mirror", "last_snapshot_at": null until the first push
-curl -s http://127.0.0.1:8700/api/portal/health    # which modules are set up (true / false only)
-```
-
-**First sign-in (portal).** Open `http://<easm-vm>:8700`, user `admin`, password `PORTAL_ADMIN_PASSWORD` (printed by
-`sc.py setup` on the laptop; also in `deploy/secrets.env`). The first admin is admin in all three modules. Create the
-other users: [rbac.md](rbac.md).
-
-- If the portal's database already existed (volume `aether-portal-data` from the earlier Aether Portal), its users and
-  passwords are **kept**; `PORTAL_ADMIN_PASSWORD` only applies to a brand-new portal.
-- With an empty `PORTAL_ADMIN_PASSWORD` a one-time password is printed once in `docker logs aether-portal`.
-
-**Break-glass EASM sign-in:** `http://<easm-vm>:8770/?local=1`, user `admin`, password `EASM_ADMIN_PASSWORD` from the
-VM's `.env` (only for a **new** `easm-mirror-data` volume; an existing volume keeps its earlier admin password).
-
-**This VM was already running the earlier mirror** (`docker-compose.vm.yml`, containers `aether-easm` and
-`aether-portal`): stop the old containers first, from the old folder, **without** `-v`:
-
-```bash
-cd ~/aether-mirror-bundle && docker compose -f docker-compose.vm.yml down
-```
-
-The new compose file uses the same volumes, `easm-mirror-data` and `aether-portal-data`: scan data, the VM's users and
-the portal's users all stay.
-
-What keeps the EASM VM offline: `EASM_ROLE=mirror` (no scheduler, no scans, no scan tool started), `EASM_OFFLINE=1`,
-no DNS server inside the container (`dns: 127.0.0.1`) and a Docker network with IP masquerading off.
-
----
-
-## 4. Vuln VM
-
-```bash
-cd ~/vm-vuln-<date>
-python3 sc.py load      # loads tapasvi11qwe/aether-vuln:<tag> and postgres:16-alpine
-python3 sc.py up
-```
-
-Check:
-
-```bash
-curl -s http://127.0.0.1:8080/api/health
-```
-
-The compose file is `vuln/docker-compose.offline.yml`. Its project name is always `vulnmanagement-offline`, so the
-containers are `vulnmanagement-offline-backend-1` and `vulnmanagement-offline-db-1`, and the database volume is
-`vulnmanagement-offline_db_data`. Files (uploads, External ASM data, sync state) are in `~/aether-sc/vm-vuln/data/`.
-The `.env` sets `VULN_ROLE=mirror` (read-only copy) and the compose file sets `OFFLINE_MODE=1` (the backend refuses
-every outbound connection; the database sits on an internal Docker network).
-
-**First sign-in.** On this VM the console always asks for a sign-in, even before any account exists (it is a
-read-only copy and portal sign-in is on). The first portal sign-in of a user with a Vuln role creates that user's
-account. The portal sends `admin` as `admin@portal.local` unless the portal user has an e-mail (Vuln links accounts
-by e-mail).
-
-**Break-glass:** `http://<vuln-vm>:8080/?local=1` shows the password form. It needs a local account with a password
-on this VM. Once signed in as an admin through the portal, create one on the Users page (users and roles stay writable
-on the read-only copy). If the VM has no account at all yet, the first local admin can only be made from inside the
-container (nobody who merely reaches port 8080 can claim it):
-
-```bash
-docker exec -it vulnmanagement-offline-backend-1 python -c "import json,urllib.request as u; print(u.build_opener(u.ProxyHandler({})).open(u.Request('http://127.0.0.1:8080/api/auth/setup', data=json.dumps({'name':'Break-glass admin','email':'admin@vm.local','password':'CHOOSE-A-LONG-PASSWORD'}).encode(), headers={'Content-Type':'application/json'})).read().decode())"
-```
-
-**This VM was already running the earlier offline console** (`vmctl.py` bundle folder `offline-bundle-<date>`):
-
-1. The project name is the same (`vulnmanagement-offline`), so `sc.py up` takes over the same containers and the
-   same **database volume**: the VM's accounts stay.
-2. **Database password**: `sc.py up` sees the existing database and keeps its password (`vuln`, what `vmctl.py`
-   used) in `~/aether-sc/vm-vuln/.env`. Nothing to do. (If you had set another password yourself, put it in that
-   file as `POSTGRES_PASSWORD`.)
-3. **Files**: the old `data/` folder (uploads, External ASM data) is in the old bundle folder. Copy it on the first
-   install with `python3 sc.py up --copy-data-from ~/offline-bundle-<date>`, or let the next push from the laptop
-   send the files the VM does not have.
-
-Optional, the older file path: `vmctl.py` (in `vuln/scripts/offline/`) still makes data bundles and imports them, for a
-VM the laptop cannot reach over the network. See `vuln/docs/offline-vm.md` and `vuln/docs/sync.md`.
-
----
-
-## 5. EDR VM
-
-```bash
-cd ~/vm-edr-<date>
-python3 sc.py load
-python3 sc.py up
-```
-
-Check:
-
-```bash
-curl -s http://127.0.0.1:8765/api/auth/config
-```
-
-Data lives in the volume `aether-edr-vm-data`. The console runs in mirror role (`EDR_ROLE=mirror`): a read-only copy
-of the laptop's EDR console, no CrowdStrike / Splunk schedule, no outbound connection.
-
-**Break-glass:** `http://<edr-vm>:8765/?local=1` asks for `EDR_ADMIN_USER` / `EDR_ADMIN_PASSWORD` from the VM's `.env`
-(Basic sign-in, always admin).
-
-### Standalone EDR console (no laptop sync)
-
-To run the EDR VM as a normal console that works on its own, exactly as before:
-
-1. Edit `~/aether-sc/vm-edr/.env`: set `EDR_ROLE=` (empty; the line must stay, an absent line means `mirror`).
-2. Optionally remove `EDR_MIRROR_URL` / `EDR_MIRROR_TOKEN` from the laptop's `deploy/laptop/.env` so the laptop stops
-   pushing (`python3 scripts/sc.py up laptop`).
-3. `cd ~/aether-sc/vm-edr && docker compose up -d` (or `python3 sc.py up` from the bundle folder).
-
-The console then accepts changes again (uploads, settings, users) and portal sign-in keeps working. Note that the
-VM compose file gives the container a network with IP masquerading off (no way out to other networks), as fits a VM
-with no internet: CrowdStrike / Splunk syncs from the VM itself would need a compose network with outbound access.
-
----
-
-## 6. After all three are up
-
-On the laptop:
-
-```bash
-python3 scripts/sc.py sync check
-python3 scripts/sc.py sync push
-```
-
-Then open `http://<easm-vm>:8700`, sign in, and open each tile. Every console shows a banner such as
-**Read-only copy of laptop, last updated ...** (EASM: **Mirror of laptop · last updated ...**).
-
-Next: create users ([rbac.md](rbac.md)), learn what syncs ([sync.md](sync.md)), and keep the URLs for upgrades
-([upgrades.md](upgrades.md)). Problems: [troubleshooting.md](troubleshooting.md).
+- Sign in and create users: [rbac.md](rbac.md).
+- Check the laptop's pushes: `python3 scripts/sc.py sync check` on the laptop ([sync.md](sync.md)).
+- Upgrades, backups, rollback: [upgrades.md](upgrades.md). Problems: [troubleshooting.md](troubleshooting.md).

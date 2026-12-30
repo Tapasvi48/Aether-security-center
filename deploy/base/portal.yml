@@ -1,0 +1,37 @@
+# The Security Center sign-in portal (one RBAC for every module), on the ONE VM that hosts it.
+# Its module list comes from modules.json (written by sc.py from deploy/modules/*/module.json + the topology);
+# each module's PORTAL_<PREFIX>_SECRET and URLs are added by generated.yml. Runs from the EASM image (python -m portal).
+services:
+  aether-portal:
+    pull_policy: never
+    restart: unless-stopped
+    image: ${EASM_IMAGE:-tapasvi11qwe/aether-scan:latest}
+    container_name: aether-portal
+    command: ["python", "-m", "portal"]
+    volumes:
+      - portal-data:/data/portal
+      - ./modules.json:/etc/aether/modules.json:ro
+    environment:
+      PORTAL_PORT: "8700"
+      PORTAL_DB_PATH: /data/portal/portal.db
+      SC_MODULES_FILE: /etc/aether/modules.json
+      TZ: ${TZ:-UTC}
+      EASM_EGRESS_FILTER: "0"
+      PORTAL_GATEWAY: "1"               # a module on this VM opens at /<base> on this same address
+      PORTAL_TRUST_PROXY: "1"
+      PORTAL_ADMIN_USER: ${PORTAL_ADMIN_USER:-admin}
+      PORTAL_ADMIN_PASSWORD: ${PORTAL_ADMIN_PASSWORD:-}
+      PORTAL_COOKIE_SECURE: ${PORTAL_COOKIE_SECURE:-auto}
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      NO_PROXY: "*"
+    networks: [apps]                    # + egress when the modules sit on more than one VM (generated.yml)
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8700/api/portal/health', timeout=4)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+
+volumes:
+  portal-data:
+    name: aether-portal-data            # same volume as the earlier portal: users stay

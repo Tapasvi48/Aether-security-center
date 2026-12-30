@@ -1,8 +1,9 @@
 # External connections: what each module talks to
 
 This page lists every network connection the Security Center code makes to something outside its own machine, for the
-four modules: EASM (`easm/`), vulnerability management (`vuln/backend`, `vuln/frontend`), the EDR asset console
-(`edr/app`, `edr/frontend`) and the sign-in portal (`portal/`). It is a code audit (file:line references are to this
+four built-in parts: EASM (`easm/`), vulnerability management (`vuln/backend`, `vuln/frontend`), Aether Prism, the EDR
+asset console (`edr/app`, `edr/frontend`), and the sign-in portal (`portal/`). A module added later through
+`deploy/modules/` is not covered here. It is a code audit (file:line references are to this
 repository); nothing here was measured on a live network.
 
 ## The short answer
@@ -15,24 +16,25 @@ is not the only thing that talks to the outside on the laptop:
 | EASM scans (laptop console or `easm/agent.py` scanners) | yes | the scanning traffic to your targets, plus passive lookups and CVE intel during the scan (sections 1-2) |
 | EASM console, outside a scan | a little | CDN range lists once a week, CVE score back-fill at start-up, the Connectors "Test" buttons, the host "Intel" and "Resolve ASN" buttons, and only if you set them up: Jira / ServiceNow / Splunk HEC / webhook / Teams, Nessus / OpenVAS, OIDC single sign-on (section 2b) |
 | Vulnerability management console | **yes, on its own schedule** | CISA KEV, FIRST EPSS, NVD, CIRCL, exploit / PoC feeds (GitHub, GitLab, Sploitus), vendor advisories (Cisco, Siemens, Red Hat CSAF, GitHub advisories, Microsoft MSRC) every 24 h; Ollama for AI scoring; and only if configured: CrowdStrike Spotlight, Tenable.sc / Tenable.io, Qualys, Rapid7, ServiceNow, Jira, Teams, SMTP / IMAP / Microsoft Graph mail, LDAP (section 3) |
-| EDR asset console | **yes, on its own schedule** | only what you configure: CrowdStrike Falcon (and Falcon MCP), Splunk (and Splunk MCP), Tenable, ServiceNow CMDB, Seceon, Red Hat Satellite, Ollama; on a button press: Shodan InternetDB, RDAP, RIPEstat, GreyNoise, VirusTotal, the CQL Hub download (section 4) |
-| Sign-in portal | no internet | only its best-effort "revoke" call to the consoles (section 5), which stays on the VM / Docker network |
-| Laptop -> VM sync | to the VM only | each console pushes a snapshot to its VM copy through the VM's one port: HTTP on 8080 by default, HTTPS as an option (section 6) |
+| Aether Prism (EDR asset console) | **yes, on its own schedule** | only what you configure: CrowdStrike Falcon (and Falcon MCP), Splunk (and Splunk MCP), Tenable, ServiceNow CMDB, Seceon, Red Hat Satellite, Ollama; on a button press: Shodan InternetDB, RDAP, RIPEstat, GreyNoise, VirusTotal, the CQL Hub download (section 4) |
+| Sign-in portal | no internet | only its best-effort "revoke" call to the modules (section 5): on the same VM over the Docker network, to a module on another VM through that VM's gateway port |
+| Laptop -> VM sync | to the VMs only | each console pushes a snapshot to its VM copy through that VM's one port: HTTP on 8080 by default, HTTPS as an option (section 6) |
 
 So the answer to "all connection will be from scanner only, right?" is: **all from the laptop, yes; from the scan
 engine only, no.** The vulnerability-management and EDR consoles on the laptop pull their intel and their vendor APIs
 themselves, on their own timers, whether a scan runs or not. That is fine for the design (the laptop has internet,
 the VM does not), but it means the laptop's firewall / proxy must allow those hosts too, not just the scan traffic.
 
-**What the offline VM needs:** inbound only, on one port: browsers and the laptop's three pushes (sections 6 and 8).
-Nothing outbound. On the single VM the consoles, the portal and Postgres sit on a Docker network with `internal: true`
-(no route out of the VM at all), and each console also refuses outbound calls in code:
+**What an offline VM needs:** inbound only, on its one port: browsers, the laptop's pushes of the modules on that
+VM, and (on a VM without the portal) the portal VM's revoke calls (sections 5, 6 and 8). Nothing to the internet. On
+every VM the consoles, the portal and Postgres sit on a Docker network with `internal: true` (no route out of the VM
+at all), and each console in sync mode also refuses outbound calls in code:
 
 - EASM: `EASM_ROLE=mirror` returns from start-up before any scheduler, scan, tool probe or upkeep starts
   (`easm/server.py:115-129`), forces `EASM_OFFLINE=1` (`easm/server.py:36-37`), and every outside lookup session raises
   at once on the mirror (`easm/outside.py:73-76`).
 - Vulnerability management: `VULN_ROLE=mirror` turns off every background job (`vuln/backend/app/main.py:304-311`), and
-  `OFFLINE_MODE=1` (set by `deploy/vm-single/docker-compose.yml` and `vuln/docker-compose.offline.yml`) patches the socket module so every connect and DNS lookup
+  `OFFLINE_MODE=1` (set by `deploy/modules/vuln/vm.yml`, in both modes) patches the socket module so every connect and DNS lookup
   to anything but loopback, the database and `OFFLINE_ALLOW_HOSTS` is refused (`vuln/backend/app/net_guard.py:619-930`),
   and API actions that need the outside answer 409 (`vuln/backend/app/offline.py:30-58`).
 - EDR: `EDR_ROLE=mirror` starts no scheduler and installs a socket guard that refuses every non-loopback connect
@@ -203,7 +205,7 @@ Public feeds go through the fail-fast tracker in `vuln/backend/app/net_guard.py:
 
 The browser UI (`vuln/frontend`) loads nothing from third-party hosts; the hosts in it are links the user clicks.
 
-## 4. EDR asset console integrations (laptop)
+## 4. Aether Prism (EDR asset console) integrations (laptop)
 
 Schedulers start on the laptop only (`edr/app/main.py:61-71`); each runs only when configured and due. HTTPS 443
 unless noted. Paths under `edr/app/`.
@@ -232,8 +234,9 @@ The EDR frontend loads nothing from third-party hosts; VirusTotal / GreyNoise / 
 
 No internet connections. Its only outbound call is the best-effort revoke push to a console when an admin removes a
 role or disables / deletes a user: `POST <PORTAL_<MOD>_INTERNAL_URL><revoke path>`, 3 s deadline, skipped when that
-variable is empty (`portal/app.py:239-290`, `PUSH_DEADLINE` line 75). On one VM this goes over the internal Docker
-network to the console containers; nothing leaves the VM. The consoles check portal tickets locally (shared
+variable is empty (`portal/app.py`, `push_revokes`, `PUSH_DEADLINE`). For a module on the portal VM this goes over the
+internal Docker network to the console container; for a module on another VM it goes to that VM's gateway port (the
+portal then also joins the `egress` network). Nothing goes to the internet. The consoles check portal tickets locally (shared
 `PORTAL_<MOD>_SECRET`), they never call the portal. The portal page uses its own fonts (`portal/static/portal.html:16-21`).
 
 ## 6. Laptop -> VM sync
@@ -249,12 +252,13 @@ laptop). Laptop outbound, VM inbound; the VM never calls the laptop.
 | Vuln | `VULN_MIRROR_URL`, `VULN_MIRROR_TOKEN`, `VULN_MIRROR_CA`, `VULN_MIRROR_INSECURE` | `POST /api/mirror/hello`, `/plan`, `/snapshot` | `VULN_MIRROR_SECONDS` (300; 0 = on demand) | `vuln/backend/app/mirror.py:9-45`, `:661` |
 | EDR | `EDR_MIRROR_URL`, `EDR_MIRROR_TOKEN`, `EDR_MIRROR_CA`, `EDR_MIRROR_INSECURE` | `POST /api/mirror/hello`, `/snapshot` | `EDR_MIRROR_SECONDS` (300) | `edr/app/mirror.py:1-40`, `:320-322` |
 
-With the one-port gateway on a single VM (the default), all three `*_MIRROR_URL`s point at the same host and port,
-each with its module's path prefix: `http://<vm>:8080/easm`, `http://<vm>:8080/vuln`, `http://<vm>:8080/edr` (the
-console's API paths above are then under `/easm`, `/vuln`, `/edr`). With three VMs each URL is that VM's own port.
+Each `*_MIRROR_URL` is the gateway of the VM its module is placed on, plus the module's path prefix: on a single VM
+`http://<vm>:8080/easm`, `http://<vm>:8080/vuln`, `http://<vm>:8080/edr`; with several VMs each module's own VM and
+port (the console's API paths above are then under `/easm`, `/vuln`, `/edr`).
 
 The image transfer (`scripts/sc.py bundle` on the laptop, copy, `scripts/sc.py load` on the VM: `docker save` /
-`docker load`, `scripts/sc.py:392-470`) needs a way to copy one folder of about 1.3 GB to the VM: whatever copy path
+`docker load`, `cmd_bundle` / `cmd_load` in `scripts/sc.py`) needs a way to copy one folder per VM (about 1.3 GB for a
+single VM with every module) to that VM: whatever copy path
 you have (USB disk, RDP drive, a jump host; `scp` only if SSH is reachable, which the one-port VPN may not allow); the
 VM pulls nothing from a registry.
 
@@ -294,18 +298,21 @@ Ollama models are pulled by you with `ollama pull` (from `registry.ollama.ai`), 
   `cloud.tenable.com` / Nessus 8834, ServiceNow, Jira, Seceon, Satellite, Qualys, Rapid7, Teams webhook, SMTP
   587/465, IMAP 993 or `login.microsoftonline.com` + `graph.microsoft.com`, LDAP 636/389, Nessus / OpenVAS (8834 / 9390).
 - Ollama: local (`host.docker.internal:11434`); no rule needed unless it runs elsewhere.
-- The VM: its one gateway port (8080 HTTP by default, or the port of the HTTPS option), for the three pushes.
+- The VMs: each VM's one gateway port (8080 HTTP by default, or the port given in `--vm`), for the pushes of the
+  modules on it.
 - Installs / upgrades only: Docker Hub, and for local builds `deb.debian.org`, `pypi.org`, `files.pythonhosted.org`,
   `registry.npmjs.org`, `proxy.golang.org`, `sum.golang.org`, `github.com`, `codeload.github.com`.
 - Nothing needs to reach the laptop from outside, except the Seceon webhook if you use it, and remote scanners if you
   run them (they connect to the laptop's EASM console).
 
-**VM, inbound:** one port, the gateway's (8080, plain HTTP, by default; `SC_PORT`; HTTPS with Caddy's own CA as an
-option, [install-single-vm.md](install-single-vm.md#https-option)), from the VPN: browsers (portal at `/`, consoles
-under `/easm`, `/vuln`, `/edr`) and the laptop's pushes. The consoles' own ports (8770, 8080, 8765, 8700) and Postgres
-stay on the VM's internal Docker network and are not published. Plus whatever you use to copy the image bundle on
+**Each VM, inbound:** one port, its gateway's (8080, plain HTTP, by default; `SC_PORT`; HTTPS with Caddy's own CA as
+an option, [install-single-vm.md](install-single-vm.md#https-option)), from the VPN: browsers (portal at `/` of the
+portal VM, each module under `/easm`, `/vuln`, `/edr` on its VM), the laptop's pushes, and on a VM without the portal
+the portal VM's revoke calls. The consoles' own ports (8770, 8080, 8765, 8700) and Postgres stay on the VM's internal
+Docker network and are not published. Plus whatever you use to copy the image bundle on
 install / upgrade (USB, RDP drive, jump host, or scp 22 if open), which can be closed again afterwards.
 
-**VM, outbound:** nothing. Block all egress. The only connections the VM makes are inside it (the portal's revoke call
-to the consoles, the vuln console to its Postgres). Exceptions only if you deliberately enable EASM's own OIDC sign-in
+**VM, outbound:** nothing to the internet. Block all egress, except, with several VMs, from the portal VM to the
+other VMs' gateway ports (the portal's revoke calls). All other connections stay inside a VM (the vuln console to its
+Postgres, the portal to modules on its own VM). Exceptions only if you deliberately enable EASM's own OIDC sign-in
 or vuln's own AD sign-in on the VM (then: the identity provider or domain controller, inside your network).

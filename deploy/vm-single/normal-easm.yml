@@ -1,3 +1,4 @@
+# LEGACY: now deploy/modules/easm/normal.yml (sc.py uses that one).
 # EASM on this VM in NORMAL mode (sc.py mode easm normal): a full console with its own data, not a copy of the laptop.
 # Pushes from the laptop are refused while it is in this mode. Added to docker-compose.yml by sc.py when EASM_MODE=normal.
 services:

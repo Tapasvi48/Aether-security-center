@@ -121,9 +121,8 @@ main { max-width: 1240px; margin: 0 auto; padding: 30px 24px 60px; }
 .tile .row { display: flex; align-items: center; gap: 12px; }
 .tile .ico { width: 44px; height: 44px; border-radius: 11px; display: grid; place-items: center; flex: none; color: #fff; }
 .tile .ico svg { width: 22px; height: 22px; stroke: #fff; }
-.ico.easm { background: linear-gradient(135deg, #3567ff, #1531a8); }
-.ico.vuln { background: linear-gradient(135deg, #ff8a4c, #d9480f); }
-.ico.edr { background: linear-gradient(135deg, #22b8a0, #0b6e66); }
+/* each module's two colours come from the registry (/api/portal/me catalog) as --m1 / --m2 on the element */
+.ico { background: linear-gradient(135deg, var(--m1, #64748b), var(--m2, #334155)); }
 .tiles-empty { padding: 40px 28px; text-align: center; color: rgb(var(--c-muted)); }
 .tiles-empty h3 { color: rgb(var(--c-fg)); font-size: 16px; margin-bottom: 6px; }
 .signed-as { margin-left: auto; font-size: 12.5px; color: rgb(var(--c-muted)); align-self: flex-end; }
@@ -235,7 +234,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
   <form id="f-signin" class="card auth anim" autocomplete="on">
     <div class="brand"><svg class="brand-mark"><use href="#i-mark"/></svg><span class="brand-word">Aether</span><span class="pill">Security Center</span></div>
     <h1>Sign in</h1>
-    <p class="sub">One sign-in for Aether EASM, VulnManagement and Aether Prism.</p>
+    <p class="sub">One sign-in for every Security Center module.</p>
     <p class="next hidden" id="si-next"></p>
     <div class="field"><label class="lbl" for="si-user">User name</label><input id="si-user" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
     <div class="field"><label class="lbl" for="si-pass">Password</label><input id="si-pass" type="password" name="password" autocomplete="current-password" required></div>
@@ -389,18 +388,20 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
   "use strict";
   var ME = null, CSRF = "", USERS = [], CATALOG = null, AUDIT = { page: 1, size: 50, total: 0 }, EDIT = null;
   var $ = function (id) { return document.getElementById(id); };
-  var ROLE_LABEL = { none: "No access", viewer: "Viewer", analyst: "Analyst", admin: "Admin", oem: "OEM", msp: "MSP" };
-  var ROLE_HELP = { easm: { none: "No access", viewer: "Viewer — read only", admin: "Admin — scans, settings, users" },
-                    edr: { none: "No access", viewer: "Viewer — read only", admin: "Admin — sync, settings, everything" },
-                    vuln: { none: "No access", viewer: "Viewer — read only", analyst: "Analyst — triage and work findings", admin: "Admin — everything",
-                            oem: "OEM — one organization's view", msp: "MSP — managed customers' view" } };
+  // Modules, their names, icons, colours and role labels all come from the server's registry (catalog); nothing
+  // about a particular module is hard-coded here, so a module added later shows up without a page change.
   var PARAMS = new URLSearchParams(location.search);
-  var MOD_ICON = { easm: "radar", vuln: "shield", edr: "cpu" };
-  var MOD_NAME = { easm: "Aether EASM", vuln: "VulnManagement", edr: "Aether Prism" };
+  var ID_RE = /^[a-z][a-z0-9]{1,15}$/, ICON_RE = /^[a-z][a-z0-9-]{0,31}$/, COLOR_RE = /^#[0-9a-fA-F]{6}$/;
   // "/?app=<module>": a console sent a signed-out browser here; after sign-in go straight into that module
-  var WANT_APP = /^(easm|vuln|edr)$/.test(PARAMS.get("app") || "") ? PARAMS.get("app") : "";
+  var WANT_APP = ID_RE.test(PARAMS.get("app") || "") ? PARAMS.get("app") : "";
   var APP_NOTE = "";
-  if (WANT_APP) { $("si-next").textContent = "Sign in to continue to " + MOD_NAME[WANT_APP] + "."; $("si-next").classList.remove("hidden"); }
+  if (WANT_APP) {   // the public health check names the registered modules (names only)
+    fetch("/api/portal/health", { credentials: "same-origin", headers: { "Accept": "application/json" } })
+      .then(function (r) { return r.ok ? r.json() : {}; }).then(function (h) {
+        var m = h && h.modules && Object.prototype.hasOwnProperty.call(h.modules, WANT_APP) ? h.modules[WANT_APP] : null;
+        if (m && WANT_APP && typeof m.name === "string") { $("si-next").textContent = "Sign in to continue to " + m.name + "."; $("si-next").classList.remove("hidden"); }
+      }).catch(function () {});
+  }
 
   function el(tag, attrs, kids) {
     var n = document.createElement(tag);
@@ -416,6 +417,18 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
   function icon(name, cls) {
     var s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), u = document.createElementNS("http://www.w3.org/2000/svg", "use");
     s.setAttribute("class", cls || "i"); u.setAttribute("href", "#i-" + name); s.appendChild(u); return s;
+  }
+  // the module's icon (a symbol in this page's sprite, else the generic grid) on its two registry colours
+  function modIco(m) {
+    m = m || {};
+    var name = ICON_RE.test(m.icon || "") && document.getElementById("i-" + m.icon) ? m.icon : "grid";
+    var box = el("div", { cls: "ico" }, [icon(name)]), c = m.color || [];
+    if (COLOR_RE.test(c[0] || "") && COLOR_RE.test(c[1] || "")) { box.style.setProperty("--m1", c[0]); box.style.setProperty("--m2", c[1]); }
+    return box;
+  }
+  function roleShort(id, role) {
+    var p = CATALOG && CATALOG.projects[id];
+    return (p && p.role_short && p.role_short[role]) || role;
   }
   function cookie(name) {
     var m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
@@ -464,8 +477,9 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
     return api("GET", "/api/portal/me").then(function (me) {
       ME = me; CSRF = me.csrf; CATALOG = me.catalog;
       if (me.must_change) { $("mc-user").value = me.username; show("mustchange"); setTimeout(function () { $("mc-cur").focus(); }, 30); return; }
+      if (WANT_APP && !Object.prototype.hasOwnProperty.call(CATALOG.projects, WANT_APP)) WANT_APP = "";   // not a registered module
       if (WANT_APP) {
-        var a = me.apps.filter(function (x) { return x.id === WANT_APP; })[0], want = MOD_NAME[WANT_APP];
+        var a = me.apps.filter(function (x) { return x.id === WANT_APP; })[0], want = CATALOG.projects[WANT_APP].name;
         WANT_APP = ""; $("si-next").classList.add("hidden");
         history.replaceState(null, "", location.pathname + location.hash);
         if (a && a.configured) { location.replace("/api/portal/go/" + a.id); return; }
@@ -498,12 +512,12 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
     }
     ME.apps.forEach(function (a) {
       var ready = a.configured;
-      var foot = [el("span", { cls: "pill accent", text: "Your role: " + (ROLE_LABEL[a.role] || a.role) + (a.org ? " · " + a.org : "") })];
+      var foot = [el("span", { cls: "pill accent", text: "Your role: " + (a.role_label || roleShort(a.id, a.role)) + (a.org ? " · " + a.org : "") })];
       if (!ready) foot.push(el("span", { cls: "pill warn", text: "Not set up — ask an admin" }));
       else foot.push(el("span", { cls: "go" }, ["Open", icon("arrow")]));
       var t = el(ready ? "a" : "div", ready ? { cls: "card tile", href: "/api/portal/go/" + a.id, title: "Open " + a.name }
         : { cls: "card tile off", "aria-disabled": "true", title: a.name + " is not set up in the Security Center yet" }, [
-        el("div", { cls: "row" }, [el("div", { cls: "ico " + a.id }, [icon(MOD_ICON[a.id] || "grid")]),
+        el("div", { cls: "row" }, [modIco(a),
           el("div", null, [el("h3", { text: a.name }), el("div", { cls: "url mono", text: shownUrl(a.url) })])]),
         el("p", { cls: "desc", text: a.blurb }),
         el("div", { cls: "foot" }, foot)
@@ -569,7 +583,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
     return el("div", { cls: "mod-pills" }, on.map(function (id) {
       var r = u.roles[id];
       return el("span", { cls: "pill" + (r.role === "admin" ? " accent" : ""), title: CATALOG.projects[id].name,
-                          text: modName(id) + " · " + (ROLE_LABEL[r.role] || r.role) + (r.org ? " · " + r.org : "") });
+                          text: modName(id) + " · " + roleShort(id, r.role) + (r.org ? " · " + r.org : "") });
     }));
   }
   function loadUsers() {
@@ -620,7 +634,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
       chk.checked = on;
       var sel = el("select", { id: "du-role-" + id });
       spec.roles.filter(function (r) { return r !== "none"; }).forEach(function (r) {
-        sel.appendChild(el("option", { value: r, text: (ROLE_HELP[id] && ROLE_HELP[id][r]) || ROLE_LABEL[r] || r }));
+        sel.appendChild(el("option", { value: r, text: (spec.role_labels && spec.role_labels[r]) || r }));
       });
       sel.value = on ? cur.role : (spec.default_role || "viewer");
       var org = el("input", { type: "text", id: "du-org-" + id, maxlength: "120" }); org.value = cur.org || "";
@@ -631,7 +645,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
       var state = el("span", { cls: "st" });
       var row = el("div", { cls: "mod" }, [
         el("div", { cls: "mod-h" }, [
-          el("div", { cls: "ico " + id }, [icon(MOD_ICON[id] || "grid")]),
+          modIco(spec),
           el("div", { cls: "t" }, [el("b", { text: spec.name }),
             el("span", { text: spec.configured ? spec.blurb : spec.blurb + " Not set up in the Security Center yet." })]),
           el("label", { cls: "switch" }, [chk, el("span", { cls: "track" }), state])

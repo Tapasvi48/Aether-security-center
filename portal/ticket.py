@@ -7,7 +7,7 @@ algorithm below is the contract they all follow.
     token = "pt1." + B + "." + b64url_nopad(HMAC_SHA256(secret_bytes, ("pt1." + B).encode()))
     B     = b64url_nopad(json.dumps(payload, separators=(",", ":")).encode())
 
-payload: typ ("login" | "revoke"), iss ("aether-portal"), aud ("easm" | "vuln" | "edr"), jti (32 hex), iat (int), exp (iat + 60),
+payload: typ ("login" | "revoke"), iss ("aether-portal"), aud (the module id: "easm" | "vuln" | "edr" | any registered), jti (32 hex), iat (int), exp (iat + 60),
 sub (portal user id as a string), username, email (str | None), name, role (None for revoke), org (str | None).
 
 A secret shorter than 32 characters means the feature is off: `mint` and `verify` both refuse.
@@ -25,7 +25,9 @@ import time
 PREFIX = "pt1"
 ISSUER = "aether-portal"
 TYPES = ("login", "revoke")
-AUDIENCES = ("easm", "vuln", "edr")
+AUDIENCES = ("easm", "vuln", "edr")   # the built-in modules; the portal adds registered ones with set_audiences()
+_AUD_RE = re.compile(r"^[a-z][a-z0-9]{1,15}$")
+_audiences = set(AUDIENCES)
 TTL = 60              # seconds a ticket lives
 LEEWAY = 30           # clock skew allowed on iat (future) and exp (past)
 REPLAY_KEEP = 300     # a receiver remembers a used jti until exp + this
@@ -71,12 +73,27 @@ def new_jti():
     return secrets.token_hex(16)
 
 
+def set_audiences(ids):
+    """The audiences `mint` accepts: the portal's registered module ids (each ^[a-z][a-z0-9]{1,15}$). `verify` does not
+    use this list: a receiver only checks that the ticket's aud equals its own id."""
+    ids = {str(i) for i in ids}
+    bad = [i for i in ids if not _AUD_RE.match(i)]
+    if bad:
+        raise ValueError(f"bad audience id(s): {bad[:3]}")
+    _audiences.clear()
+    _audiences.update(ids)
+
+
+def audiences():
+    return tuple(sorted(_audiences))
+
+
 def mint(secret, *, typ, aud, sub, username, name="", email=None, role=None, org=None, now=None, ttl=TTL):
     """A signed ticket for one console. role must be None for typ="revoke" and a string for typ="login"."""
     if typ not in TYPES:
         raise ValueError(f"typ must be one of {TYPES}")
-    if aud not in AUDIENCES:
-        raise ValueError(f"aud must be one of {AUDIENCES}")
+    if aud not in _audiences:
+        raise ValueError(f"aud must be one of {audiences()}")
     if typ == "login" and not (isinstance(role, str) and role):
         raise ValueError("a login ticket needs a role")
     if typ == "revoke":
@@ -95,7 +112,7 @@ def _is_int(v):
 def verify(token, secret, *, aud, typ=None, now=None, replay=None):
     """Check a ticket and return its payload dict, or raise TicketError.
 
-    aud    the receiving console ("easm", "vuln" or "edr"); the ticket's aud must equal it.
+    aud    the receiving console's module id ("easm", "vuln", "edr", "hello", ...); the ticket's aud must equal it.
     typ    "login" or "revoke" to insist on one kind (None accepts both).
     replay an object with `use(jti, exp) -> bool` (False = already used), e.g. ReplayGuard(); None skips the check
            (the receiver must then keep used jti values itself until exp + 300 s).

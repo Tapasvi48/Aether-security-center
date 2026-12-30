@@ -1,0 +1,34 @@
+# EASM on a VM, behind that VM's gateway at /easm. Default: sync mode (read-only copy of the laptop's console,
+# filled by its pushes). normal.yml switches it to a full console (sc.py mode easm normal).
+# Container and volume names are the ones the single-VM install has used: its data stays.
+services:
+  aether-easm:
+    pull_policy: never
+    restart: unless-stopped
+    image: ${EASM_IMAGE:-tapasvi11qwe/aether-scan:latest}
+    container_name: aether-easm
+    dns: ["127.0.0.1"]
+    volumes:
+      - easm-data:/data
+    environment:
+      EASM_PORT: "8770"
+      EASM_BASE_PATH: /easm
+      TZ: ${TZ:-UTC}
+      EASM_ROLE: mirror                 # sync-only copy; `sc.py mode easm normal` switches (normal.yml)
+      EASM_OFFLINE: "1"
+      EASM_EGRESS_FILTER: "0"
+      EASM_TRUST_PROXY: 172.16.0.0/12,192.168.0.0/16,10.0.0.0/8
+      EASM_MIRROR_TOKEN: ${EASM_MIRROR_TOKEN:-}
+      EASM_MIRROR_USERS: vm
+      EASM_MIRROR_MAX_MB: ${EASM_MIRROR_MAX_MB:-4096}
+      EASM_ADMIN_USER: ${EASM_ADMIN_USER:-admin}
+      EASM_ADMIN_PASSWORD: ${EASM_ADMIN_PASSWORD:-}
+      EASM_COOKIE_SECURE: ${EASM_COOKIE_SECURE:-auto}
+      PORTAL_SECRET: ${PORTAL_EASM_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-/}      # "/" = the portal on this VM; else the portal VM's address (sc.py writes it)
+      PORTAL_ONLY: ${PORTAL_ONLY:-1}
+    networks: [apps]
+
+volumes:
+  easm-data:
+    name: easm-mirror-data              # same volume as the earlier EASM VM copy

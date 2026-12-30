@@ -1,0 +1,31 @@
+# Aether Prism (the EDR asset console) on a VM, behind that VM's gateway at /edr. Default: sync mode (read-only copy
+# of the laptop's console). normal.yml switches it to a full console (sc.py mode edr normal).
+# Container and volume names are the ones the single-VM install has used: its data stays.
+services:
+  aether-edr:
+    pull_policy: never
+    restart: unless-stopped
+    image: ${EDR_IMAGE:-tapasvi11qwe/aether-edr:latest}
+    container_name: aether-edr
+    volumes:
+      - edr-data:/data
+    environment:
+      TZ: ${TZ:-UTC}
+      EDR_BASE_PATH: /edr
+      EDR_ROLE: mirror                  # sync-only copy; `sc.py mode edr normal` switches (normal.yml)
+      EDR_MIRROR_TOKEN: ${EDR_MIRROR_TOKEN:-}
+      EDR_MIRROR_MAX_MB: ${EDR_MIRROR_MAX_MB:-4096}
+      APP_USERNAME: ${EDR_ADMIN_USER:-}
+      APP_PASSWORD: ${EDR_ADMIN_PASSWORD:-}
+      PORTAL_SECRET: ${PORTAL_EDR_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-/}      # "/" = the portal on this VM; else the portal VM's address (sc.py writes it)
+      PORTAL_ONLY: ${PORTAL_ONLY:-1}
+      FORWARDED_ALLOW_IPS: "*"
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      NO_PROXY: "*"
+    networks: [apps]
+
+volumes:
+  edr-data:
+    name: aether-edr-vm-data

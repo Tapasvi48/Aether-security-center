@@ -1,0 +1,79 @@
+# Vulnerability management on the laptop (intel feeds sync here; pushes to the VM it is placed on). http://127.0.0.1:8080
+# Relative paths are relative to deploy/laptop/ (the laptop's project directory).
+services:
+  vuln-db:
+    image: postgres:16-alpine
+    container_name: aether-vuln-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vuln
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vuln}
+      POSTGRES_DB: vuln_platform
+    volumes:
+      - vuln-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vuln -d vuln_platform"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # one-shot: the console runs as uid 10001, this makes its data folder its own
+  vuln-data-perms:
+    image: ${VULN_IMAGE:-tapasvi11qwe/aether-vuln:latest}
+    pull_policy: missing
+    user: "0:0"
+    entrypoint: ["sh", "-c"]
+    command: ["mkdir -p /data/uploads /data/easm /data/mirror && chown -R 10001:10001 /data"]
+    volumes:
+      - vuln-data:/data
+    network_mode: none
+    restart: "no"
+
+  aether-vuln:
+    image: ${VULN_IMAGE:-tapasvi11qwe/aether-vuln:latest}
+    pull_policy: missing
+    build:
+      context: ../..
+      dockerfile: vuln/Dockerfile
+    container_name: aether-vuln
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${VULN_HOST_PORT:-8080}:8080"
+    volumes:
+      - vuln-data:/data
+      - ../../vuln/certs:/certs:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # Ollama on the laptop, if you use the AI features
+    environment:
+      DATABASE_URL: postgresql+psycopg://vuln:${POSTGRES_PASSWORD:-vuln}@vuln-db:5432/vuln_platform
+      UPLOAD_DIR: /data/uploads
+      EASM_DB_PATH: /data/easm/easm.db
+      VULN_MIRROR_DIR: /data/mirror
+      TZ: ${TZ:-UTC}
+      PUBLIC_SSL_VERIFY: ${PUBLIC_SSL_VERIFY:-0}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      NVD_API_KEY: ${NVD_API_KEY:-}
+      VULNCHECK_API_KEY: ${VULNCHECK_API_KEY:-}
+      GREYNOISE_API_KEY: ${GREYNOISE_API_KEY:-}
+      CROWDSTRIKE_CLIENT_ID: ${CROWDSTRIKE_CLIENT_ID:-}
+      CROWDSTRIKE_CLIENT_SECRET: ${CROWDSTRIKE_CLIENT_SECRET:-}
+      # push to the VM's read-only copy (vuln/docs/sync.md)
+      VULN_MIRROR_URL: ${VULN_MIRROR_URL:-}
+      VULN_MIRROR_TOKEN: ${VULN_MIRROR_TOKEN:-}
+      VULN_MIRROR_SECONDS: ${VULN_MIRROR_SECONDS:-300}
+      VULN_MIRROR_CA: ${VULN_MIRROR_CA:-}
+      VULN_MIRROR_INSECURE: ${VULN_MIRROR_INSECURE:-}
+      VULN_MIRROR_NAME: ${MIRROR_NAME:-laptop}
+      PORTAL_SECRET: ${PORTAL_VULN_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-}
+    depends_on:
+      vuln-db:
+        condition: service_healthy
+      vuln-data-perms:
+        condition: service_completed_successfully
+
+volumes:
+  vuln-db:
+    name: ${VULN_DB_VOLUME:-aether-vuln-db}       # sc.py setup points this at an older VulnManagement volume if it finds one
+  vuln-data:
+    name: ${VULN_DATA_VOLUME:-aether-vuln-data}

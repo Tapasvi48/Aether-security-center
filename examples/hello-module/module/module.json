@@ -1,0 +1,23 @@
+{
+  "id": "hello",
+  "name": "Hello module",
+  "short": "Hello",
+  "blurb": "Example module: shows who you are and your role. Proves the plug-in contract.",
+  "icon": "grid",
+  "color": ["#8b5cf6", "#5b21b6"],
+  "order": 90,
+  "base_path": "/hello",
+  "service": "aether-hello",
+  "internal_port": 8790,
+  "health": "/api/health",
+  "image": {"repo": "aether-hello", "dockerfile": "examples/hello-module/Dockerfile", "target": null,
+            "context": "examples/hello-module", "version_file": "examples/hello-module/IMAGE_VERSION", "env": "HELLO_IMAGE"},
+  "extra_images": [],
+  "env_prefix": "HELLO",
+  "roles": [{"id": "viewer", "label": "Viewer — sees the hello page"},
+            {"id": "admin", "label": "Admin — the same page, shown as admin"}],
+  "org_roles": [],
+  "sso": {"redeem": "/api/auth/portal", "revoke": "/api/auth/portal/revoke"},
+  "sync": {"supported": false},
+  "laptop": {"host_port_env": "HELLO_HOST_PORT", "default_port": 8790}
+}

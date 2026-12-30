@@ -1,3 +1,6 @@
+# NOTE: scripts/sc.py now runs the laptop from deploy/base/laptop-base.yml + deploy/modules/<module>/laptop.yml
+# (+ deploy/laptop/generated.yml), the same services, container and volume names as this file. This file still
+# works by hand for the three built-in modules; a module added in deploy/modules/ is only in the sc.py way.
 # Aether Security Center on the LAPTOP (has internet): all three consoles, each pushing its data to its own VM.
 #
 #   python3 scripts/sc.py setup laptop ...     writes deploy/laptop/.env (secrets generated, nothing to type)

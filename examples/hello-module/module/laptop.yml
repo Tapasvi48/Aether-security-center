@@ -1,0 +1,16 @@
+# Hello module on the laptop (merged with the laptop's base compose file). No sync to the VM: "sync.supported" is
+# false in module.json. Opens http://127.0.0.1:${HELLO_HOST_PORT:-8790}/hello/
+services:
+  aether-hello:
+    image: ${HELLO_IMAGE:-aether-hello:latest}
+    pull_policy: missing
+    restart: unless-stopped
+    container_name: aether-hello
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${HELLO_HOST_PORT:-8790}:8790"
+    environment:
+      TZ: ${TZ:-UTC}
+      HELLO_PORT: "8790"
+      HELLO_BASE_PATH: /hello
+      PORTAL_SECRET: ${PORTAL_HELLO_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-/}

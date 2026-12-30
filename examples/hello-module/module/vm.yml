@@ -1,0 +1,26 @@
+# Hello module (example) on a VM. Behind the VM's gateway at /hello (the gateway proxies to aether-hello:8790).
+# The module has no laptop sync (module.json "sync": {"supported": false}), so the VM always runs it as a normal
+# module; normal.yml changes nothing. Self-contained: merges with the VM's base file (`docker compose -f base.yml
+# -f vm.yml ...`), which also declares the `apps` network.
+#   PORTAL_HELLO_SECRET  shared with the portal (python -m portal --new-secret); empty = sign-in off
+#   PORTAL_URL           the portal's browser address: "/" when the portal is on this VM's gateway,
+#                        else e.g. http://10.0.0.11:8080
+services:
+  aether-hello:
+    image: ${HELLO_IMAGE:-aether-hello:latest}
+    pull_policy: never
+    restart: unless-stopped
+    container_name: aether-hello
+    environment:
+      TZ: ${TZ:-UTC}
+      HELLO_PORT: "8790"
+      HELLO_BASE_PATH: /hello
+      HELLO_TRUST_PROXY: "1"            # behind the gateway: X-Forwarded-Proto decides the cookie's Secure flag
+      PORTAL_SECRET: ${PORTAL_HELLO_SECRET:-}
+      PORTAL_URL: ${PORTAL_URL:-/}
+    networks: [apps]
+
+networks:
+  apps:
+    external: false
+    internal: true                      # no route out of the VM
