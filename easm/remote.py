@@ -17,7 +17,7 @@ import os
 import re
 import secrets
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import db, evidence, findings, policy, scanner
 from . import policy as _policy_mod   # `policy` is shadowed by dispatch()'s argument
@@ -32,6 +32,23 @@ STALE_MESSAGE = "The scanner stopped reporting — the job was closed as failed"
 OUTPUT_TAIL = 8000
 MAX_ARTIFACTS = 3000
 _INGEST_LOCK = threading.Lock()
+_DISPATCH_LOCK = threading.Lock()   # the "already queued or running?" check and the insert happen as one step
+# a scanner that stops reporting mid-scan gets its job put back in the queue this many times before it is failed
+REQUEUE_LIMIT = max(0, int(os.environ.get("EASM_NODE_REQUEUE") or 1))
+REQUEUED_MESSAGE = "The scanner stopped reporting — the scan was put back in the queue"
+# a worker that sends no worker id (an agent older than worker slots) is slot "0"
+LEGACY_WORKER = "0"
+PIN_NODE, PIN_POOL, PIN_PREFER = 1, 0, 2   # remote_jobs.pinned (see db.py)
+
+
+def worker_of(data):
+    """The worker slot a request comes from: the agent sends `worker` (EASM_AGENT_SLOTS); older agents send none."""
+    w = str((data or {}).get("worker") or "").strip()[:80]
+    return w or LEGACY_WORKER
+
+
+def _claimant(row):
+    return str(row.get("claimed_by") or LEGACY_WORKER)
 
 
 def _now():
@@ -121,10 +138,15 @@ def touch(node, meta=None, ip=""):
     meta = meta or {}
     tools = meta.get("tools")
     tools = json.dumps([str(t)[:40] for t in tools][:60]) if isinstance(tools, list) else None
+    try:
+        slots = max(1, min(64, int(meta.get("slots")))) if meta.get("slots") not in (None, "") else None
+    except (TypeError, ValueError):
+        slots = None
     db.get_conn().execute(
         """UPDATE scanner_nodes SET last_seen_at=?, last_ip=?, version=COALESCE(NULLIF(?,''), version), status='online',
-           tools=COALESCE(?, tools), hostname=COALESCE(NULLIF(?,''), hostname) WHERE id=?""",
-        (_iso(), str(ip or "")[:64], str(meta.get("version") or "")[:80], tools, str(meta.get("hostname") or "")[:120], node["id"]))
+           tools=COALESCE(?, tools), hostname=COALESCE(NULLIF(?,''), hostname), slots=COALESCE(?, slots) WHERE id=?""",
+        (_iso(), str(ip or "")[:64], str(meta.get("version") or "")[:80], tools, str(meta.get("hostname") or "")[:120],
+         slots, node["id"]))
     db.get_conn().commit()
 
 
@@ -140,16 +162,34 @@ def pick_node():
     rows = list_nodes()
     if not rows:
         return None
-    rows.sort(key=lambda r: (not r["online"], (r.get("queued") or 0) + (r.get("running") or 0), r["id"]))
+    # least loaded per worker slot: a scanner that runs four scans at once takes four times the queue
+    rows.sort(key=lambda r: (not r["online"], ((r.get("queued") or 0) + (r.get("running") or 0)) / max(1, r.get("slots") or 1),
+                             r["id"]))
     return db.one("SELECT * FROM scanner_nodes WHERE id=?", (rows[0]["id"],))
 
 
+def _pin_for(node, target):
+    """How tightly a job stays on `node` when the caller did not say: a seed pinned to that scanner (targets.scanner_id)
+    stays there; a job sent to the default scanner (default_scanner_id) stays there unless that scanner has been
+    offline for a while; any other job may be taken by whichever online scanner has a free slot."""
+    try:
+        if target.get("scanner_id") and int(target["scanner_id"]) == int(node["id"]):
+            return PIN_NODE
+    except (TypeError, ValueError):
+        pass
+    if str(db.get_settings().get("default_scanner_id") or "").strip() == str(node["id"]):
+        return PIN_PREFER
+    return PIN_POOL
+
+
 def dispatch(node_id, target, mode="full", deep=False, asset_ips=None, policy="ondemand", trigger="manual", profile=None,
-             profile_source=None):
+             profile_source=None, pinned=None):
     """Queue one scan for a node. Returns (remote_job_id, scan_id). `profile` (a built-in or saved profile key) runs
     that profile's steps instead of the policy's for this scan only; the scanner receives them in the job's settings
     (resolved here when it claims the job, so a saved profile never has to exist on the scanner).
-    `profile_source` (run | seed | cadence) is recorded on the scan row: why the run uses those steps."""
+    `profile_source` (run | seed | cadence) is recorded on the scan row: why the run uses those steps.
+    `pinned` (PIN_NODE / PIN_POOL / PIN_PREFER): whether another scanner may take the job; None decides from the seed
+    and the default scanner (_pin_for)."""
     profile = str(profile).strip().lower() if profile and _policy_mod.is_profile(profile) else None
     if mode != "full":
         profile, profile_source = None, None
@@ -161,15 +201,34 @@ def dispatch(node_id, target, mode="full", deep=False, asset_ips=None, policy="o
     if not node:
         raise ValueError("No such scanner")
     tid = int(target["id"])
-    if db.one("SELECT 1 FROM remote_jobs WHERE target_id=? AND status IN ('queued','running','ingesting')", (tid,)):
+    pinned = _pin_for(node, target) if pinned not in (PIN_NODE, PIN_POOL, PIN_PREFER) else pinned
+    asset_ips = sorted({str(x).strip() for x in (asset_ips or []) if str(x).strip()})
+    label = target.get("label") or target.get("value") or f"target {tid}"
+    scope = label if not asset_ips else (", ".join(asset_ips[:3]) + (f" +{len(asset_ips) - 3} more" if len(asset_ips) > 3 else ""))
+    # The check and the insert are one step: two Scan-now clicks (or the scheduler and a click) at the same moment used
+    # to both pass the check and queue the same seed twice. The lock covers this process's threads, the IMMEDIATE
+    # transaction any other process writing the same database.
+    with _DISPATCH_LOCK:
+        c = db.get_conn()
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            rid, sid = _dispatch_locked(c, node, tid, mode, deep, asset_ips, policy, trigger, profile, profile_source,
+                                        pinned, scope)
+            c.execute("COMMIT")
+        except BaseException:
+            if c.in_transaction:
+                c.execute("ROLLBACK")
+            raise
+    return rid, sid
+
+
+def _dispatch_locked(c, node, tid, mode, deep, asset_ips, policy, trigger, profile, profile_source, pinned, scope):
+    if c.execute("SELECT 1 FROM remote_jobs WHERE target_id=? AND status IN ('queued','running','ingesting') LIMIT 1",
+                 (tid,)).fetchone():
         raise ValueError("That seed is already queued or running on a remote scanner")
     for j in scanner.jobs_snapshot():
         if j.get("running") and (scanner._job_scope(j) is None or tid in scanner._job_scope(j)):
             raise ValueError("That seed is already being scanned on this server")
-    asset_ips = sorted({str(x).strip() for x in (asset_ips or []) if str(x).strip()})
-    label = target.get("label") or target.get("value") or f"target {tid}"
-    scope = label if not asset_ips else (", ".join(asset_ips[:3]) + (f" +{len(asset_ips) - 3} more" if len(asset_ips) > 3 else ""))
-    c = db.get_conn()
     sid = c.execute(
         """INSERT INTO scans(target_id, scope, kind, profile, status, started_at, tool, trigger, asset_ips, message,
                              scan_profile, policy, profile_source)
@@ -179,11 +238,10 @@ def dispatch(node_id, target, mode="full", deep=False, asset_ips=None, policy="o
          profile_source)).lastrowid
     rid = c.execute(
         """INSERT INTO remote_jobs(node_id, scan_id, target_id, mode, deep, policy, asset_ips, status, created_at, message,
-                                   profile)
-           VALUES (?,?,?,?,?,?,?, 'queued', ?, ?, ?)""",
+                                   profile, pinned, attempts)
+           VALUES (?,?,?,?,?,?,?, 'queued', ?, ?, ?, ?, 0)""",
         (node["id"], sid, tid, mode, 1 if deep else 0, policy or "ondemand", json.dumps(asset_ips), _iso(),
-         f"Queued on {node['name']}", profile)).lastrowid
-    c.commit()
+         f"Queued on {node['name']}", profile, pinned)).lastrowid
     return rid, sid
 
 
@@ -192,19 +250,53 @@ def _target_of(row):
     return t or {}
 
 
+def _claim(node, worker):
+    """Atomically take the next queued job for one free worker slot of `node`: its own oldest queued job first, else the
+    oldest job of another scanner that any scanner may run (pinned 0), or whose default scanner has been offline for
+    longer than NODE_ONLINE_SECONDS (pinned 2). Two slots (or two scanners) asking at once never get the same job: the
+    UPDATE only succeeds while the job is still queued on the scanner it was read from. -> the claimed row or None."""
+    nid = int(node["id"])
+    for _ in range(8):
+        cand = db.one("SELECT id, node_id FROM remote_jobs WHERE node_id=? AND status='queued' ORDER BY id LIMIT 1", (nid,))
+        if not cand:
+            cutoff = _iso(_now() - timedelta(seconds=NODE_ONLINE_SECONDS))
+            cand = db.one("""SELECT j.id, j.node_id FROM remote_jobs j LEFT JOIN scanner_nodes n ON n.id=j.node_id
+                              WHERE j.status='queued' AND j.node_id<>?
+                                AND (COALESCE(j.pinned,1)=0
+                                     OR (j.pinned=2 AND (n.last_seen_at IS NULL OR n.last_seen_at<?)))
+                              ORDER BY j.id LIMIT 1""", (nid, cutoff))
+        if not cand:
+            return None
+        cur = db.get_conn().execute(
+            """UPDATE remote_jobs SET status='running', node_id=?, claimed_by=?, started_at=?, heartbeat_at=?, progress=NULL,
+                      message=? WHERE id=? AND status='queued' AND node_id=?""",
+            (nid, worker, _iso(), _iso(), f"Claimed by {node['name']}", cand["id"], cand["node_id"]))
+        db.get_conn().commit()
+        if cur.rowcount != 1:
+            continue   # another slot or scanner took it a moment earlier: look again
+        row = db.one("SELECT * FROM remote_jobs WHERE id=?", (cand["id"],))
+        if int(cand["node_id"]) != nid and row.get("scan_id"):
+            # taken over from another scanner: the scan says where it really runs
+            db.get_conn().execute("UPDATE scans SET tool=?, message=? WHERE id=?",
+                                  (f"remote:{node['name']}", f"Taken over by {node['name']}", row["scan_id"]))
+            db.get_conn().commit()
+        return row
+    return None
+
+
 def next_job(node, meta=None, ip=""):
-    """Heartbeat plus claim: the oldest queued job for this node, or the job it already has in flight."""
+    """Heartbeat plus claim for one worker slot (`meta["worker"]`): the job this slot already has in flight (it
+    restarted mid-scan), else a newly claimed queued job (_claim). A running job is only ever handed back to the slot
+    that claimed it: another slot, or a second process with the same token, gets a different job."""
     touch(node, meta, ip)
     sweep_stale()
-    row = db.one("""SELECT * FROM remote_jobs WHERE node_id=? AND status IN ('queued','running')
-                    ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END, id LIMIT 1""", (node["id"],))
+    worker = worker_of(meta)
+    row = db.one("""SELECT * FROM remote_jobs WHERE node_id=? AND status='running' AND COALESCE(claimed_by,?)=?
+                    ORDER BY id LIMIT 1""", (node["id"], LEGACY_WORKER, worker))
+    if not row:
+        row = _claim(node, worker)
     if not row:
         return None
-    if row["status"] == "queued":
-        db.get_conn().execute("UPDATE remote_jobs SET status='running', started_at=?, heartbeat_at=?, message=? WHERE id=? AND status='queued'",
-                              (_iso(), _iso(), f"Claimed by {node['name']}", row["id"]))
-        db.get_conn().commit()
-        row = db.one("SELECT * FROM remote_jobs WHERE id=?", (row["id"],))
     target = _target_of(row)
     if not target:
         _fail_job(row, "The seed for this job no longer exists")
@@ -234,6 +326,8 @@ def progress(node, job_id, data):
     row = db.one("SELECT * FROM remote_jobs WHERE id=? AND node_id=?", (int(job_id), node["id"]))
     if not row or row["status"] not in ("running", "ingesting"):
         return None
+    if row["status"] == "running" and _claimant(row) != worker_of(data):
+        return None   # the job was put back in the queue and another slot runs it now: that slot's heartbeat counts
     allowed = ("phase", "done", "total", "overall", "hosts", "ports", "vulns", "live")
     payload = {k: data.get(k) for k in allowed if data.get(k) is not None}
     db.get_conn().execute("UPDATE remote_jobs SET progress=?, heartbeat_at=?, message=? WHERE id=?",
@@ -279,12 +373,35 @@ def sweep_stale():
         age = _age_seconds(row.get("heartbeat_at") or row.get("started_at"))
         limit = JOB_STALE_SECONDS * (4 if row.get("status") == "ingesting" else 1)
         if age is not None and age > limit:
+            if (row["status"] == "running" and not row.get("cancel_requested")
+                    and int(row.get("attempts") or 0) < REQUEUE_LIMIT and _requeue(row)):
+                continue
             _fail_job(row, STALE_MESSAGE, cancelled=bool(row.get("cancel_requested")))
+    pool_alive = None
     for row in db.rows("SELECT * FROM remote_jobs WHERE status='queued'"):
         age = _age_seconds(row.get("created_at"))
         if age is not None and age > QUEUE_TTL_SECONDS:
+            if int(row.get("pinned") if row.get("pinned") is not None else PIN_NODE) != PIN_NODE:
+                # any online scanner may still take it: it waits, it is not lost
+                if pool_alive is None:
+                    pool_alive = any(n["online"] for n in list_nodes())
+                if pool_alive:
+                    continue
             _fail_job(row, f"No scanner picked this scan up within {QUEUE_TTL_SECONDS // 3600} h — check that the scanner is running")
     prune_finished()
+
+
+def _requeue(row):
+    """Put a job whose scanner stopped reporting back in the queue (once, REQUEUE_LIMIT): a restarted worker slot, or
+    any other scanner allowed to run it, starts it again. -> True when it was re-queued."""
+    cur = db.get_conn().execute(
+        """UPDATE remote_jobs SET status='queued', claimed_by=NULL, started_at=NULL, heartbeat_at=NULL, progress=NULL,
+                  attempts=COALESCE(attempts,0)+1, created_at=?, message=? WHERE id=? AND status='running'""",
+        (_iso(), REQUEUED_MESSAGE, row["id"]))
+    if cur.rowcount and row.get("scan_id"):
+        db.get_conn().execute("UPDATE scans SET message=? WHERE id=? AND status='running'", (REQUEUED_MESSAGE, row["scan_id"]))
+    db.get_conn().commit()
+    return bool(cur.rowcount)
 
 
 def prune_finished(keep=None):
@@ -760,21 +877,38 @@ def push(node, body):
     return {"ok": True, "scan_id": sid, "target_id": tid, **(res or {})}
 
 
+INGESTING = {"ok": True, "ingesting": True, "status": "ingesting",
+             "message": "The console is still storing this result; send it again later to learn the outcome"}
+
+
 def finish(node, job_id, body):
+    """A worker's result. -> the outcome; INGESTING (HTTP 202) while an earlier upload of the same result is still being
+    stored, so the worker keeps its copy and asks again; None (HTTP 409) when the job is not this scanner's to close."""
     row = db.one("SELECT * FROM remote_jobs WHERE id=? AND node_id=?", (int(job_id), node["id"]))
     if not row:
         return None
-    if row["status"] == "error" and str(row.get("message") or "").startswith(STALE_MESSAGE) and body.get("ok"):
-        # The console gave up on the heartbeat, but the scan kept running and finished: its measurement is still good.
-        # Re-open the job once and ingest it, saying so, instead of dropping a whole scan's results.
-        db.get_conn().execute("UPDATE remote_jobs SET status='running', message=? WHERE id=? AND status='error'",
-                              ("Late result accepted after a heartbeat gap", row["id"]))
+    worker = worker_of(body)
+    late = body.get("ok") and not body.get("cancelled")
+    if ((row["status"] == "error" and str(row.get("message") or "").startswith(STALE_MESSAGE) and body.get("ok"))
+            or (row["status"] == "queued" and int(row.get("attempts") or 0) > 0 and late)):
+        # The console gave up on the heartbeat (failed the job, or put it back in the queue), but the scan kept running
+        # and finished: its measurement is still good. Re-open the job and ingest it, saying so, instead of dropping a
+        # whole scan's results.
+        db.get_conn().execute("""UPDATE remote_jobs SET status='running', claimed_by=?, message=?,
+                                        started_at=COALESCE(started_at, ?) WHERE id=? AND status=?""",
+                              (worker, "Late result accepted after a heartbeat gap", _iso(), row["id"], row["status"]))
         db.get_conn().commit()
         row = db.one("SELECT * FROM remote_jobs WHERE id=?", (row["id"],))
     if row["status"] in ("done", "cancelled", "error"):
         return {"ok": True, "duplicate": True, "status": row["status"]}
-    if row["status"] not in ("running", "ingesting"):
+    if row["status"] == "ingesting":
+        return dict(INGESTING)
+    if row["status"] != "running":
         return None
+    if _claimant(row) != worker and not late:
+        # the job was re-queued and another slot runs it now: a failure or a cancelled partial result from the slot
+        # that lost it must not close that slot's scan (a complete result is still taken: the first one wins)
+        return {"ok": True, "ignored": True, "status": "running", "message": "Another worker of this scanner runs this scan now"}
     if not body.get("ok"):
         _fail_job(row, body.get("error") or "The scanner could not run this scan", cancelled=bool(row.get("cancel_requested")))
         return {"ok": True, "status": "cancelled" if row.get("cancel_requested") else "error"}
@@ -787,6 +921,8 @@ def finish(node, job_id, body):
                                 (_iso(), row["id"]))
     if cur.rowcount == 0:
         now = db.one("SELECT status FROM remote_jobs WHERE id=?", (row["id"],))
+        if now and now["status"] == "ingesting":
+            return dict(INGESTING)   # the first upload is still being stored (its answer timed out at the worker)
         return {"ok": True, "duplicate": True, "status": now["status"]} if now and now["status"] in ("done", "cancelled", "error") else None
     db.get_conn().commit()
     if not db.one("SELECT 1 FROM targets WHERE id=?", (row["target_id"],)):
@@ -800,7 +936,9 @@ def finish(node, job_id, body):
         _fail_job(row, f"Could not ingest the scanner's results: {exc}")
         return {"ok": False, "status": "error", "message": str(exc)}
     final = "cancelled" if cancelled else ("error" if stats["status"] == "error" else "done")
-    db.get_conn().execute("UPDATE remote_jobs SET status=?, finished_at=?, heartbeat_at=?, message=?, result=? WHERE id=?",
+    # only the ingest this call started may close the job (a sweep or a cancel in between keeps its own outcome)
+    db.get_conn().execute("""UPDATE remote_jobs SET status=?, finished_at=?, heartbeat_at=?, message=?, result=?
+                             WHERE id=? AND status='ingesting'""",
                           (final, _iso(), _iso(), str(body.get("message") or "")[:500],
                            json.dumps({k: v for k, v in stats.items() if k != "errors"}), row["id"]))
     db.get_conn().execute("UPDATE scanner_nodes SET last_seen_at=?, status='online' WHERE id=?", (_iso(), node["id"]))
@@ -814,13 +952,13 @@ def remote_views():
     rows = db.rows("""SELECT j.*, t.label scope, t.value scope_value, n.name node_name
                         FROM remote_jobs j LEFT JOIN targets t ON t.id=j.target_id
                         LEFT JOIN scanner_nodes n ON n.id=j.node_id
-                       WHERE j.status IN ('queued','running') ORDER BY j.id""")
+                       WHERE j.status IN ('queued','running','ingesting') ORDER BY j.id""")
     out = []
     for r in rows:
         p = _json(r.get("progress"), {})
         started = r.get("started_at") or r.get("created_at")
         age = _age_seconds(started)
-        running = r["status"] == "running"
+        running = r["status"] in ("running", "ingesting")   # storing the result is still part of the scan
         overall = p.get("overall")
         if overall is None:
             overall = 0.05 if running else 0.02
@@ -833,7 +971,8 @@ def remote_views():
             "job_id": -int(r["id"]), "remote_job_id": int(r["id"]), "remote": True,
             "scan_id": r.get("scan_id"), "target": r.get("scope") or r.get("scope_value") or f"target {r.get('target_id')}",
             "node": r.get("node_name") or "scanner", "mode": r.get("mode") or "full",
-            "phase": p.get("phase") or ("waiting for scanner" if not running else "remote scan"),
+            "phase": ("storing results" if r["status"] == "ingesting" else
+                      p.get("phase") or ("waiting for scanner" if not running else "remote scan")),
             "started_at": started, "running": True, "overall": overall, "eta": None, "elapsed": age,
             "found_ports": p.get("ports") or 0, "found_vulns": p.get("vulns") or 0,
             "live": {"hosts": p.get("hosts") or 0, "ports": live.get("ports") or [], "vulns": live.get("vulns") or []},

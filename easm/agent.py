@@ -7,6 +7,11 @@ Run this on a machine (or in the bundled scan image) that can reach the targets 
 It polls the console for one queued seed, runs the exact same `easm/scanner.py` pipeline locally against a throw-away
 local database, then posts the measured hosts / ports / findings / web fingerprints back. The console owns the
 baseline diff, the Events feed and alert delivery. The worker never sends alerts itself.
+
+EASM_AGENT_SLOTS (default "auto" = half the CPUs, 1-4; up to 16) runs that many scans at once: the process becomes a
+supervisor that starts one worker process per slot, each with its own throw-away database (<data>/slot-<k>/easm.db),
+and restarts a worker that dies. The slots share this machine's packet-rate ceiling and heavy-tool cap (slot_share).
+EASM_AGENT_SLOTS=1 runs the single worker in this process, as before.
 """
 from __future__ import annotations
 
@@ -16,8 +21,10 @@ import gzip
 import json
 import os
 import re
+import secrets
 import socket
 import ssl
+import subprocess
 import sys
 import time
 import traceback
@@ -27,7 +34,7 @@ import urllib.request
 # The worker must use its own database, never the console's. Set this before db is imported.
 os.environ.setdefault("EASM_DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "agent.db"))
 
-from . import db, nettrust, scanner, sources  # noqa: E402
+from . import db, nettrust, ratebudget, scanner, sources  # noqa: E402
 
 VERSION = os.environ.get("EASM_VERSION", "dev")
 POLL_SECONDS = max(2, int(os.environ.get("EASM_NODE_POLL") or 5))
@@ -39,10 +46,94 @@ CLEAR_TABLES = ("alert_delivery", "alerts", "changes", "scan_engine_failures", "
 MEDIA_MB = float(os.environ.get("EASM_NODE_MEDIA_MB") or 40)
 MEDIA_FILE_MB = float(os.environ.get("EASM_NODE_MEDIA_FILE_MB") or 3)
 GZIP_MIN_BYTES = 32 * 1024
+# set by the supervisor on each worker process it starts (EASM_AGENT_SLOTS > 1)
+SLOT_ENV, SLOTS_ENV, BASE_ENV, BEAT_ENV = "EASM_AGENT_SLOT", "EASM_AGENT_SLOTS_TOTAL", "EASM_AGENT_BASE_DIR", "EASM_AGENT_HEARTBEAT"
+MAX_SLOTS = 16
+
+
+def slot_count(raw=None, cpus=None):
+    """EASM_AGENT_SLOTS: scans this machine runs at once. "auto" (the default) = half the CPUs, at least 1 and at most
+    4; a number is clamped to 1..16."""
+    raw = str(os.environ.get("EASM_AGENT_SLOTS", "auto") if raw is None else raw).strip().lower()
+    if raw not in ("", "auto"):
+        try:
+            return max(1, min(MAX_SLOTS, int(raw)))
+        except ValueError:
+            pass
+    cpus = cpus if cpus is not None else (os.cpu_count() or 1)
+    return max(1, min(4, int(cpus) // 2))
+
+
+def _slot():
+    try:
+        return int(os.environ.get(SLOT_ENV) or 0)
+    except ValueError:
+        return 0
+
+
+def _slots_total():
+    """How many worker slots this machine runs (the supervisor tells its workers; a lone worker is one slot)."""
+    try:
+        return max(1, int(os.environ.get(SLOTS_ENV) or 1))
+    except ValueError:
+        return 1
+
+
+def _base_dir():
+    return os.environ.get(BASE_ENV) or os.path.dirname(os.path.abspath(db.DB_PATH))
+
+
+def _instance_id():
+    """A random id kept in the data folder, so a restarted worker (same volume) is recognised as the same one and gets
+    its in-flight scan back, while a second machine started with the same token is a different worker."""
+    path = os.path.join(_base_dir(), "agent-id")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = fh.read().strip()
+        if re.fullmatch(r"[0-9a-f]{8,32}", got):
+            return got
+    except OSError:
+        pass
+    got = secrets.token_hex(6)
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(got)
+    except OSError:
+        pass
+    return got
+
+
+_WORKER = {}
+
+
+def worker_id():
+    """This worker slot's id at the console (<instance>-<slot>): a job it claims is only ever handed back to it."""
+    if "id" not in _WORKER:
+        _WORKER["id"] = f"{_instance_id()}-{_slot()}"
+    return _WORKER["id"]
+
+
+def slot_share(settings, slots):
+    """One slot's part of the machine's limits: the packet-rate ceiling (scan_rate_pps), the discovery rate (fast_rate)
+    and the heavy-tool cap (max_tool_procs) are divided by the number of slots, so N scans at once never send more than
+    one scan was allowed to. Floors keep a slot able to scan (ratebudget.MIN_PPS packets/s, one heavy tool)."""
+    s = dict(settings or {})
+    n = max(1, int(slots or 1))
+    if n == 1:
+        return s
+    pps = max(ratebudget.MIN_PPS, ratebudget.total(s) // n)
+    fast = max(ratebudget.MIN_PPS, min(pps, ratebudget.discovery_rate(s) // n))
+    try:
+        procs = int(s.get("max_tool_procs") or 12)
+    except (TypeError, ValueError):
+        procs = 12
+    s.update(scan_rate_pps=str(pps), fast_rate=str(fast), max_tool_procs=str(max(1, procs // n)))
+    return s
 
 
 def _heartbeat_path():
-    return os.path.join(os.path.dirname(os.path.abspath(db.DB_PATH)), "heartbeat")
+    return os.environ.get(BEAT_ENV) or os.path.join(os.path.dirname(os.path.abspath(db.DB_PATH)), "heartbeat")
 
 
 def _beat():
@@ -81,7 +172,8 @@ def check():
         for line in nettrust.describe_check(nettrust.check_interception()):
             print(line)
     try:
-        res = _post(base, node_id, token, f"/api/easm/nodes/{node_id}/ping", _meta(), timeout=20)
+        # the slot count this machine runs (the check itself is no worker slot of the supervisor)
+        res = _post(base, node_id, token, f"/api/easm/nodes/{node_id}/ping", {**_meta(), "slots": slot_count()}, timeout=20)
     except urllib.error.HTTPError as exc:
         print(f"FAILED  : console answered HTTP {exc.code}" +
               (" - token rejected (rotated or scanner deleted)" if exc.code in (401, 403) else
@@ -97,7 +189,8 @@ def check():
     node = res.get("node") or {}
     tools = _meta().get("tools") or []
     missing = [t for t in ("nmap", "nuclei", "httpx") if t not in tools]
-    print(f"OK      : connected as \"{node.get('name')}\"; {res.get('queued', 0)} scan(s) queued")
+    print(f"OK      : connected as \"{node.get('name')}\"; {res.get('queued', 0)} scan(s) queued; "
+          f"{slot_count()} scan(s) at once (EASM_AGENT_SLOTS)")
     print("tools   : " + (", ".join(tools) or "none found"))
     if missing:
         print("warning : missing " + ", ".join(missing) + " - scans that need them will skip those steps")
@@ -105,7 +198,8 @@ def check():
 
 
 def log(message):
-    print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + " " + str(message), flush=True)
+    tag = f"[slot {_slot()}] " if os.environ.get(SLOT_ENV) else ""
+    print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + " " + tag + str(message), flush=True)
 
 
 def _config():
@@ -172,7 +266,8 @@ def _meta():
     names = dict.fromkeys(b for t in sources.TOOLS for b in t["bins"])
     names.update(dict.fromkeys(("chromium", "chromium-browser", "google-chrome", "curl", "openssl", "dig")))
     tools = [t for t in names if scanner.have(t)]
-    return {"version": VERSION, "hostname": socket.gethostname(), "tools": tools}
+    return {"version": VERSION, "hostname": socket.gethostname(), "tools": tools, "worker": worker_id(),
+            "slots": _slots_total()}
 
 
 def _clear_local():
@@ -194,6 +289,11 @@ def _prepare(job):
     for key in ("webhook_url", "teams_webhook_url", "splunk_hec_url", "splunk_hec_token"):
         settings[key] = ""
     settings["console_db"] = ""
+    if _slots_total() > 1:
+        # this slot's share of the machine's packet rate and heavy-tool cap; the tool cap is sized again from it
+        settings = slot_share(settings, _slots_total())
+        with scanner._TOOL_SEM_LOCK:
+            scanner._TOOL_SEM["sem"] = None
     db.set_settings(settings)
     t = job.get("target") or {}
     value = str(t.get("value") or "").strip()
@@ -446,7 +546,7 @@ def run_job(base, node_id, token, job):
                     "overall": _overall(local.get("phase"), local.get("done") or 0, local.get("total") or 0),
                     "hosts": live["hosts"], "ports": local.get("found_ports") or 0,
                     "vulns": local.get("found_vulns") or 0, "live": {"ports": live["ports"], "vulns": live["vulns"]},
-                    "message": local.get("phase") or ""}
+                    "message": local.get("phase") or "", "worker": worker_id()}
             try:
                 res = _post(base, node_id, token, f"/api/easm/nodes/{node_id}/jobs/{rid}/progress", body, timeout=30)
                 _beat()
@@ -486,7 +586,7 @@ def run_job(base, node_id, token, job):
     message = scan_row.get("message") or ""
     if warning:
         message = (message + " | " if message else "") + warning
-    body = {"ok": True, "cancelled": cancelled, "message": message, "payload": payload}
+    body = {"ok": True, "cancelled": cancelled, "message": message, "payload": payload, "worker": worker_id()}
     log(f"job {rid}: local scan {sid} {scan_row.get('status')} — uploading {len(payload['hosts'])} hosts, "
         f"{len(payload['ports'])} ports, {len(payload['vulns'])} findings, {len(payload['intel'])} intel records, "
         f"{len(payload['media'])} files")
@@ -494,18 +594,37 @@ def run_job(base, node_id, token, job):
 
 
 UPLOAD_RETRIES = max(1, int(os.environ.get("EASM_NODE_UPLOAD_RETRIES") or 40))
+# while the console answers 202 "still storing" (an earlier upload of the same result outlived its answer), ask again
+# every INGEST_POLL seconds, up to INGEST_WAIT seconds, before keeping the result on disk
+INGEST_POLL = 30
+INGEST_WAIT = int(os.environ.get("EASM_NODE_INGEST_WAIT") or 4 * 3600)
 
 
 def upload(base, node_id, token, rid, body, sleep=time.sleep):
     """Post a job's results with exponential backoff (15 s doubling to 5 min, EASM_NODE_UPLOAD_RETRIES attempts). The
-    console ingests a job once, so a retried upload after a dropped response is safe. A 409 means the console already
-    closed the job; 401 / 403 means this token no longer works (rotated or the scanner was deleted) — retrying cannot
-    help. When the upload finally fails, the results are saved next to the worker database for a manual re-upload
-    instead of being lost. -> "uploaded" | "closed" | "saved:<path>"."""
+    console ingests a job once, so a retried upload after a dropped response is safe. An answer with "ingesting" (HTTP
+    202) means an earlier upload is still being stored: the result is kept and the outcome asked for again until the
+    console says done or failed. A 409 means the console already closed the job; 401 / 403 means this token no longer
+    works (rotated or the scanner was deleted) — retrying cannot help. When the upload finally fails, the results are
+    saved next to the worker database for a manual re-upload instead of being lost.
+    -> "uploaded" | "closed" | "saved:<path>"."""
     delay = 15
-    for attempt in range(1, UPLOAD_RETRIES + 1):
+    waited = 0
+    attempt = 0
+    while attempt < UPLOAD_RETRIES:
         try:
             res = _post(base, node_id, token, f"/api/easm/nodes/{node_id}/jobs/{rid}/result", body, timeout=300)
+            if res.get("ingesting"):
+                if waited < INGEST_WAIT:
+                    log(f"job {rid}: the console is still storing this result; asking again in {INGEST_POLL} s")
+                    sleep(INGEST_POLL)
+                    waited += INGEST_POLL
+                    continue
+                log(f"job {rid}: the console was still storing this result after {waited // 60} min; keeping it")
+                break
+            if res.get("ignored"):
+                log(f"job {rid}: another worker runs this scan now; result not used")
+                return "closed"
             log(f"job {rid}: uploaded ({res.get('status') or 'ok'})")
             return "uploaded"
         except RuntimeError as exc:
@@ -516,9 +635,10 @@ def upload(base, node_id, token, rid, body, sleep=time.sleep):
             if "HTTP 401" in msg or "HTTP 403" in msg:
                 log(f"job {rid}: the console rejected this scanner's token ({msg[:80]}) — not retrying")
                 break
-            log(f"job {rid}: upload attempt {attempt}/{UPLOAD_RETRIES} failed: {msg[:160]}")
+            log(f"job {rid}: upload attempt {attempt + 1}/{UPLOAD_RETRIES} failed: {msg[:160]}")
         except Exception as exc:  # noqa: BLE001
-            log(f"job {rid}: upload attempt {attempt}/{UPLOAD_RETRIES} failed: {exc}")
+            log(f"job {rid}: upload attempt {attempt + 1}/{UPLOAD_RETRIES} failed: {exc}")
+        attempt += 1
         if attempt < UPLOAD_RETRIES:
             sleep(delay)
             delay = min(delay * 2, 300)
@@ -535,12 +655,31 @@ def upload(base, node_id, token, rid, body, sleep=time.sleep):
         return "lost"
 
 
+def _unsent_folders():
+    """Where saved results wait: this worker's own folder; slot 0 also looks after the single-worker folder and the
+    folders of slots this machine no longer runs (EASM_AGENT_SLOTS was lowered)."""
+    own = os.path.dirname(db.DB_PATH) or "."
+    out = [own]
+    if os.environ.get(SLOT_ENV) and _slot() == 0:
+        base = _base_dir()
+        out.append(base)
+        for d in glob.glob(os.path.join(base, "slot-*")):
+            m = re.search(r"slot-(\d+)$", d)
+            if m and int(m.group(1)) >= _slots_total():
+                out.append(d)
+    seen, uniq = set(), []
+    for d in out:
+        if os.path.realpath(d) not in seen:
+            seen.add(os.path.realpath(d))
+            uniq.append(d)
+    return uniq
+
+
 def resend_unsent(base, node_id, token, sleep=time.sleep):
     """Upload results an earlier run had to save to disk (the console was unreachable, the VPN dropped, the worker
     restarted). Each file is removed once the console accepted it or already closed that job."""
-    folder = os.path.dirname(db.DB_PATH) or "."
     done = 0
-    for path in sorted(glob.glob(os.path.join(folder, "unsent-job-*.json"))):
+    for path in sorted(p for folder in _unsent_folders() for p in glob.glob(os.path.join(folder, "unsent-job-*.json"))):
         m = re.search(r"unsent-job-(\d+)\.json$", path)
         if not m:
             continue
@@ -553,6 +692,9 @@ def resend_unsent(base, node_id, token, sleep=time.sleep):
         rid = int(m.group(1))
         try:
             res = _post(base, node_id, token, f"/api/easm/nodes/{node_id}/jobs/{rid}/result", body, timeout=300)
+            if res.get("ingesting"):
+                log(f"job {rid}: the console is still storing this result; keeping the saved copy for now")
+                continue
             log(f"job {rid}: saved result re-uploaded ({res.get('status') or 'ok'})")
         except RuntimeError as exc:
             if "HTTP 409" not in str(exc) and "HTTP 404" not in str(exc):
@@ -570,18 +712,91 @@ def resend_unsent(base, node_id, token, sleep=time.sleep):
     return done
 
 
+def _spawn_slot(k, slots, base_db):
+    """Start worker slot k as its own process (`python -m easm.agent --worker`) with its own database folder."""
+    base_dir = os.path.dirname(os.path.abspath(base_db))
+    folder = os.path.join(base_dir, f"slot-{k}")
+    os.makedirs(folder, exist_ok=True)
+    pkg_parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ)
+    env.update({"EASM_DB_PATH": os.path.join(folder, "easm.db"), SLOT_ENV: str(k), SLOTS_ENV: str(slots),
+                BASE_ENV: base_dir, BEAT_ENV: _heartbeat_path(),
+                "PYTHONPATH": pkg_parent + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")})
+    return subprocess.Popen([sys.executable, "-m", "easm.agent", "--worker"], env=env)
+
+
+def supervise(slots, base_db=None, spawn=None, sleep=time.sleep, rounds=None):
+    """Run `slots` worker processes and restart any that exits (after 30 s when it died within a minute of starting,
+    so a broken setup does not spin). Stops them all on Ctrl-C / SIGTERM. `rounds` limits the loop (tests)."""
+    import signal
+    base_db = base_db or db.DB_PATH
+    spawn = spawn or _spawn_slot
+    procs, started, not_before = {}, {}, {}
+
+    def _stop(*_a):
+        raise KeyboardInterrupt
+
+    try:
+        old_term = signal.signal(signal.SIGTERM, _stop)
+    except (ValueError, OSError):   # not the main thread
+        old_term = None
+    log(f"supervisor: {slots} worker slot(s) (EASM_AGENT_SLOTS), databases under {os.path.dirname(os.path.abspath(base_db))}/slot-*")
+    n = 0
+    try:
+        while rounds is None or n < rounds:
+            n += 1
+            for k in range(slots):
+                p = procs.get(k)
+                if p is not None and p.poll() is None:
+                    continue
+                if p is not None:
+                    quick = time.time() - started.get(k, 0) < 60
+                    log(f"supervisor: worker slot {k} exited (code {p.returncode}); restarting" + (" in 30 s" if quick else ""))
+                    procs.pop(k, None)
+                    not_before[k] = time.time() + (30 if quick else 0)
+                if time.time() < not_before.get(k, 0):
+                    continue
+                procs[k] = spawn(k, slots, base_db)
+                started[k] = time.time()
+            sleep(2)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for p in procs.values():
+            try:
+                p.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+        for p in procs.values():
+            try:
+                p.wait(timeout=15)
+            except Exception:  # noqa: BLE001 - still running: stop it hard
+                try:
+                    p.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+        if old_term is not None:
+            signal.signal(signal.SIGTERM, old_term)
+    return 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if "--health" in argv:
         return health()
     if "--check" in argv:
         return check()
+    if "--worker" not in argv and not os.environ.get(SLOT_ENV):
+        slots = slot_count()
+        if slots > 1:
+            _config()   # fail fast on a missing URL / id / token, before any worker starts
+            return supervise(slots)
     if os.getenv("EASM_DB_PATH"):
         os.makedirs(os.path.dirname(os.environ["EASM_DB_PATH"]) or ".", exist_ok=True)
     db.init_db()
     scanner.WARM_PROFILES_IN_BACKGROUND = False   # run_job warms them before it collects the result
     base, node_id, token = _config()
-    log(f"scanner {node_id} -> {base} (db {db.DB_PATH})")
+    log(f"scanner {node_id} worker {worker_id()} -> {base} (db {db.DB_PATH})")
     for line in nettrust.describe_install(nettrust.install_extra_ca()):
         log(line)
     if nettrust.mode() != "off":
@@ -609,7 +824,7 @@ def main(argv=None):
                 traceback.print_exc()
                 try:
                     _post(base, node_id, token, f"/api/easm/nodes/{node_id}/jobs/{int(job['id'])}/result",
-                          {"ok": False, "error": str(exc)[:500]}, timeout=60)
+                          {"ok": False, "error": str(exc)[:500], "worker": worker_id()}, timeout=60)
                 except Exception:  # noqa: BLE001
                     pass
             time.sleep(POLL_SECONDS)

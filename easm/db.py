@@ -865,6 +865,17 @@ def init_db(recover=True):
         c.execute("ALTER TABLE scanner_nodes ADD COLUMN tools TEXT")
         c.execute("ALTER TABLE scanner_nodes ADD COLUMN hostname TEXT")
         c.execute("ALTER TABLE scanner_nodes ADD COLUMN token_rotated_at TEXT")
+    if ncols and "slots" not in ncols:  # scans a scanner runs at once (its EASM_AGENT_SLOTS), as it last reported
+        c.execute("ALTER TABLE scanner_nodes ADD COLUMN slots INTEGER")
+    rjcols = {r[1] for r in c.execute("PRAGMA table_info(remote_jobs)")}
+    if rjcols and "claimed_by" not in rjcols:
+        # claimed_by: the worker slot of a scanner that runs the job (an agent runs several at once: EASM_AGENT_SLOTS);
+        # pinned: 1 = only its scanner may run it, 0 = any online scanner may take it, 2 = its scanner (the default
+        # scanner) unless that one has been offline for a while; attempts: times it was put back in the queue after its
+        # scanner stopped reporting. Older rows were all bound to their scanner, so they stay pinned.
+        c.execute("ALTER TABLE remote_jobs ADD COLUMN claimed_by TEXT")
+        c.execute("ALTER TABLE remote_jobs ADD COLUMN pinned INTEGER DEFAULT 1")
+        c.execute("ALTER TABLE remote_jobs ADD COLUMN attempts INTEGER DEFAULT 0")
     chcols = {r[1] for r in c.execute("PRAGMA table_info(changes)")}
     if "remark" not in chcols:  # closure remark for change-type events
         c.execute("ALTER TABLE changes ADD COLUMN remark TEXT")
