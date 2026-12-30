@@ -40,6 +40,12 @@ Baseline (Dec 30 2026, main bbd64b3 on image v23, 4 CPUs / 15 GB, connect method
   at 2,244 s (37 min); the batch alone took 1,889 s (its nmap -sT -p- discovery shares one 1,000 packets/s budget
   over all 17 hosts). Max running 3, average 1.3; no 'database is locked'. With -n 24 the run passed 25 minutes.
 
+After (v25 scan queue + auto pool, same machine and settings, -n 20): every seed's first scan started or queued at
+  add; the pool (auto: 8 on 4 CPUs / 15 GB) ran 8 at once (average 7.0) and queued scans started as slots freed.
+  Every seed had a finished scan at 1,673 s (28 min; median seed 1,025 s vs 2,244 s); all 20 scans ok, no
+  'database is locked'. The remaining limit is the shared packet ceiling: a 65,535-port connect sweep of one host
+  at 1,000 packets/s is ~65 s, so 20 hosts need ~22 min of sweep however many scans run.
+
 Notes
   * EASM_OFFLINE=1 by default (--online to drop it): no template refresh or CVE back-fill at start-up, so a run does
     not depend on the internet. The targets are private addresses, so the passive lookups have nothing to find.
