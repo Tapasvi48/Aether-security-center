@@ -184,7 +184,9 @@ Volume `aether-portal-data` (the same name the EASM VM's portal uses: users stay
 |---|---|---|---|
 | `EASM_IMAGE` | (image) | `tapasvi11qwe/aether-scan:latest` | |
 | | `EASM_PORT`, `EASM_BASE_PATH` | `8770`, `/easm` (fixed) | served under `/easm` (and still without it) |
-| | `EASM_ROLE`, `EASM_OFFLINE`, `EASM_EGRESS_FILTER` | `mirror`, `1`, `0` (fixed) | read-only copy, no outside lookups; no DNS server (`dns: 127.0.0.1`) |
+| | `EASM_ROLE`, `EASM_OFFLINE`, `EASM_EGRESS_FILTER` | `mirror`, `1`, `0` | read-only copy, no outside lookups; no DNS server (`dns: 127.0.0.1`) |
+| `EASM_MODE` | (selects `normal-easm.yml`) | `sync` | `normal` = works on its own here (`EASM_ROLE` empty, scan capabilities, the `egress` network); set with `sc.py mode easm normal|sync` |
+| `EASM_VM_OFFLINE` | `EASM_OFFLINE` (normal mode) | `1` | `0` lets EASM in normal mode scan what the VM can reach |
 | | `EASM_TRUST_PROXY` | `172.16.0.0/12,192.168.0.0/16,10.0.0.0/8` (fixed) | believe `X-Forwarded-*` only from peers in these private ranges (the gateway on the Docker network) |
 | | `EASM_MIRROR_USERS` | `vm` (fixed) | the VM keeps its own users |
 | | `PORTAL_URL` | `/` (fixed) | the portal on the same address |
@@ -217,7 +219,7 @@ Container `aether-vuln-db`; user `vuln`, database `vuln_platform` (fixed).
 | | `EASM_SCAN_MODE`, `UPLOAD_DIR`, `EASM_DB_PATH`, `VULN_MIRROR_DIR` | `local`, `/data/uploads`, `/data/easm/easm.db`, `/data/mirror` (fixed) | |
 | | `FORWARDED_ALLOW_IPS` | `*` (fixed) | only the gateway can reach this container (internal network) |
 | | `PORTAL_URL` | `/` (fixed) | |
-| `VULN_ROLE` | same | `mirror` (also when absent) | `mirror` = read-only copy; set it empty (`VULN_ROLE=`) for an ordinary offline console |
+| `VULN_MODE` | (selects `normal-vuln.yml`) | `sync` | `sync` = read-only copy of the laptop (`VULN_ROLE=mirror`); `normal` = works on its own here (`VULN_ROLE` empty, still offline). Set with `sc.py mode vuln normal|sync` |
 | `VULN_MIRROR_TOKEN` | same | empty | the token the VM accepts |
 | `VULN_MIRROR_MAX_MB` | same | `4096` | largest accepted push |
 | `PORTAL_VULN_SECRET` | `PORTAL_SECRET` | empty | = the portal's `PORTAL_VULN_SECRET` |
@@ -234,7 +236,7 @@ Volume `aether-vuln-vm-data` at `/data`.
 | | `EDR_BASE_PATH` | `/edr` (fixed) | served under `/edr` (and still without it); the UI in the image is built for the same prefix |
 | | `FORWARDED_ALLOW_IPS` | `*` (fixed) | |
 | | `PORTAL_URL` | `/` (fixed) | |
-| `EDR_ROLE` | same | `mirror` when the key is **absent**; empty when set to empty | `EDR_ROLE=` (empty) = the console works on its own |
+| `EDR_MODE` | (selects `normal-edr.yml`) | `sync` | `sync` = read-only copy of the laptop (`EDR_ROLE=mirror`); `normal` = works on its own here. Set with `sc.py mode edr normal|sync` |
 | `EDR_MIRROR_TOKEN` | same | empty | the token the VM accepts |
 | `EDR_MIRROR_MAX_MB` | same | `4096` | |
 | `EDR_ADMIN_USER`, `EDR_ADMIN_PASSWORD` | `APP_USERNAME`, `APP_PASSWORD` | empty | break-glass Basic sign-in at `/edr/?local=1` (setup: `admin`, `EDR_VM_ADMIN_PASSWORD`) |

@@ -76,8 +76,9 @@ prefix (Docker build args `VULN_BASE_PATH`, `EDR_BASE_PATH`, same defaults); EAS
   laptop's pushes). Plain HTTP on 8080 by default; HTTPS with Caddy's own CA as an option
   ([install-single-vm.md](install-single-vm.md#https-option)).
 - The **portal** is at `/`. People sign in once and open any module they have been given.
-- The **EDR console** can also run as a normal console that works on its own: set `EDR_ROLE=` (empty) in the VM's
-  `.env`. It then accepts changes again, with no laptop sync (its network still has no route out).
+- **Each module** can also run as a normal console that works on its own, with its own data: on the VM,
+  `python3 sc.py mode <easm|vuln|edr|all> normal` (and `... sync` to go back to a copy of the laptop). In normal mode
+  laptop pushes to that module are refused ([install-single-vm.md](install-single-vm.md#each-module-sync-only-or-normal)).
 
 Install: [install-single-vm.md](install-single-vm.md).
 
