@@ -218,7 +218,7 @@ def seed_artifacts(c, rnd, sid, t0, ips, scope, scale=1.0, until=None):
     t_vuln = t_ver - 120
     urls = [u for _i, _p, u in web]
     for st, dur, url in _pool(rnd, [(logn(3.0, .6, 5, 120), u) for u in urls[: n(40)]], 4, t_vuln):
-        add(st, dur, "hakrawler", f"hakrawler -d 2 -t 8 -insecure -u -timeout 20", url.split("/")[2].split(":")[0],
+        add(st, dur, "hakrawler", "hakrawler -d 2 -t 8 -insecure -u -timeout 20", url.split("/")[2].split(":")[0],
             "web & tls · crawl", "\n".join(f"{url}{p}" for p in rnd.sample(["login", "static/app.js", "api/v1/health", "about", "contact", "admin/"], 3)) + "\n")
     vj = [(480 if rnd.random() < .05 else logn(4.2, .7, 15, 470), ("nuclei", ip)) for ip in sorted({w[0] for w in web})[: n(120)]]
     vj += [(logn(5.3, .3, 90, 320), ("zap", u)) for u in urls[: n(8)]]
