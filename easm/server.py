@@ -535,7 +535,7 @@ def _scan_queue():
     # newest row (possibly still 'running', which the console has no pill for → "Never run") next to targets.last_scan_at
     # (stamped by a different, older run) showed "Never run · 3h ago" and "Failed · 3h ago" for a run that failed 14m ago.
     rows = db.rows(f"""SELECT t.id, t.label, t.value, t.profile, t.enabled, t.schedule_minutes, t.last_scan_at, t.scanner_id,
-                      t.scan_profile, t.last_attempt_at,
+                      t.scan_profile, t.last_attempt_at, t.last_attempt_scan_id,
                       lr.id last_scan_id, lr.status last_scan_status, lr.started_at last_run_started_at,
                       COALESCE(lr.finished_at, lr.started_at) last_run_at, lr.scan_profile last_scan_profile,
                       lr.profile_source last_scan_profile_source, lr.policy last_scan_policy,
@@ -551,6 +551,10 @@ def _scan_queue():
         job = running.get(t["id"])
         if job:
             st, phase = "running", (job.get("phase") or "scanning")
+        elif not t["last_scan_at"] and t["last_attempt_at"] and not t["last_attempt_scan_id"] and not t["last_scan_id"]:
+            # added with "wait for the schedule" / "don't scan yet": not pending — nothing is meant to scan it now
+            st, phase = (("scheduled", "first scan on its schedule") if t["schedule_minutes"] and t["enabled"]
+                         else ("idle", "not scanned yet"))
         elif not t["last_scan_at"]:
             st, phase = "pending", "never scanned"
         elif t["schedule_minutes"] and t["enabled"]:
@@ -1024,13 +1028,100 @@ def _seed_name(t):
     return f"“{t['label']}” ({t['value']})" + ("" if t["enabled"] else " — disabled")
 
 
+# What happens after a seed is added (POST /api/easm/targets `first_scan`):
+#   now      — scan it straight away (the default);
+#   schedule — no scan now; the scheduler first scans it one repeat interval after it was added;
+#   manual   — no scan now and no repeat of its own: it is scanned when someone runs it.
+_FIRST_SCAN = {"now": "now", "schedule": "schedule", "wait": "schedule", "manual": "manual", "none": "manual",
+               "later": "manual"}
+
+
+def _first_scan_choice(data):
+    """The add's first-scan choice: now | schedule | manual, or "next_pass" for a bare autoscan=false (no scan now;
+    the scheduler picks the never-scanned seed up on its next pass, as before first_scan existed)."""
+    raw = data.get("first_scan")
+    if raw not in (None, ""):
+        key = _FIRST_SCAN.get(str(raw).strip().lower())
+        if not key:
+            raise HTTPException(400, "first_scan must be now (scan it straight away), schedule (first scan when its "
+                                     "repeat interval has passed) or manual (not scanned until someone runs it)")
+        if "autoscan" in data and bool(_bool01(data["autoscan"])) != (key == "now"):
+            raise HTTPException(400, "autoscan and first_scan disagree — send first_scan alone")
+        return key
+    return "now" if _bool01(data.get("autoscan", True)) else "next_pass"
+
+
+def _scan_outcome(job):
+    """What a seed-added run_scan answer means: started | queued | busy (every scan slot taken, nothing started).
+    A negative id is a job queued on a remote scanner; a non-integer answer that says "queued" is a queued scan."""
+    if job is None or job is False:
+        return "busy"
+    if isinstance(job, int) and not isinstance(job, bool):
+        return "started" if job > 0 else ("queued" if job < 0 else "busy")
+    if isinstance(job, dict):
+        return "queued" if job.get("queued") or str(job.get("status") or "").lower() == "queued" else "started"
+    return "queued" if "queue" in str(job).lower() else "started"
+
+
+def _first_scans(ids, key, s):
+    """Start the seed-added scan of these new seeds with their own profile `key` (None = the On-demand policy).
+    Small seeds are packed into one batch scan the way the scheduler packs them (scanner.plan_batches), so ticking
+    ten small subnets of an ASN is one scan instead of ten scans fighting for the few scan slots.
+    Returns (jobs started or queued, seed ids covered, seed ids not started)."""
+    rows = [t for t in _rows_by_ids("SELECT * FROM targets", sorted(set(ids)))]
+    jobs, covered, missed = 0, [], []
+    src = "seed" if key else None
+    for item in scanner.plan_batches(rows, s):
+        item_ids = [t["id"] for t in item]
+        if len(item_ids) == 1:
+            job = scanner.run_scan(item_ids[0], None, trigger="seed-added", mode="full", policy="ondemand",
+                                   scan_profile=key, profile_source=src)
+        else:
+            job = scanner.run_scan(None, None, trigger="seed-added", mode="full", policy="ondemand",
+                                   target_ids=item_ids, scan_profile=key, profile_source=src)
+        if _scan_outcome(job) == "busy":
+            missed += item_ids
+        else:
+            jobs += 1
+            covered += item_ids
+    return jobs, covered, missed
+
+
+def _defer_first_scan(ids):
+    """A seed added with first_scan schedule / manual: stamp its creation as its last attempt, so the scheduler's
+    interval (scanner.due_targets, policy.next_run) counts from now instead of finding a never-scanned seed due on
+    its very next pass. last_attempt_scan_id stays empty: no scan has run yet."""
+    if not ids:
+        return
+    now, c = db.iso(), db.get_conn()
+    for i in range(0, len(ids), 500):
+        ch = list(ids)[i:i + 500]
+        c.execute(f"UPDATE targets SET last_attempt_at=? WHERE id IN ({','.join('?' * len(ch))})", [now] + ch)
+    c.commit()
+
+
 @app.post("/api/easm/targets")
 def add_target(request: Request, data: dict = Body(...)):
+    """Add one seed (or, for an ASN, the announced subnets the caller picked). Besides the seed's own fields:
+    scan_profile (a profile key; empty = the cadence policies), schedule_minutes (its repeat interval, 0 = none;
+    default weekly) and first_scan (now | schedule | manual, see _FIRST_SCAN; the older autoscan=true/false still
+    works). The answer says what happened to the first scan: scan = started | queued | busy | schedule | manual |
+    next_pass, scan_started (a scan was started or queued) and next_scan_at."""
     value = str(data.get("value") or "").strip()
     if len(value) > 260:
         raise HTTPException(400, "Target value too long")
     auth.set_audit(request, target=value)
     s = db.get_settings()
+    first = _first_scan_choice(data)
+    if first == "manual":   # "don't scan yet": no repeat of its own either
+        try:
+            asked = int(data.get("schedule_minutes") or 0)
+        except (TypeError, ValueError):
+            asked = 0
+        if asked > 0:
+            raise HTTPException(400, "first_scan manual adds the seed without a repeat scan — send schedule_minutes 0, "
+                                     "or first_scan schedule to scan it on its repeat interval")
+        data = {**data, "schedule_minutes": 0}
     v = _target_fields({"schedule_minutes": 10080, "max_ips": 1024, **data},
                        ("label", "owner", "tags", "lob", "note", "schedule_minutes", "max_ips", "surface", "scan_profile"))
     # who added the seed is the signed-in caller, never a value the request body claims
@@ -1069,7 +1160,7 @@ def add_target(request: Request, data: dict = Body(...)):
                     cur = db.get_conn().execute("""INSERT INTO targets(label, kind, value, owner, tags, lob, authorized, enabled, schedule_minutes, max_ips, profile, note, created_at, surface, created_by, scanner_id)
                                      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                                   (f"{value} · {cidr}", "cidr", cidr, data.get("owner", ""), data.get("tags", ""), data.get("lob", ""),
-                                   1, 1, max(0, int(data.get("schedule_minutes", 10080))), int(data.get("max_ips") or 1024),
+                                   1, 1, v["schedule_minutes"], int(data.get("max_ips") or 1024),
                                    "standard", f"Expanded from {value} via asnmap", db.iso(),
                                    "internal" if data.get("surface") == "internal" else "external",
                                    str(data.get("created_by") or "aether.admin"),
@@ -1082,9 +1173,18 @@ def add_target(request: Request, data: dict = Body(...)):
                 except sqlite3.IntegrityError:
                     skipped.append(cidr)
             db.get_conn().commit()
-            started = sum(1 for tid in scan_ids if scanner.run_scan(tid, None, trigger="seed-added", mode="full", policy="ondemand"))
+            # the ticked subnets are scanned now (first_scan now); every other new subnet waits for its own repeat
+            # interval — it used to be "never scanned", so the scheduler scanned it on its next pass anyway
+            if first != "now":
+                scan_ids = []
+            started, covered, missed = _first_scans(scan_ids, v.get("scan_profile") or None, s) if scan_ids else (0, [], [])
+            if first != "next_pass":
+                scanning = set(covered) | set(missed)   # a subnet whose scan found no free slot stays due: not deferred
+                _defer_first_scan([t for t in created if t not in scanning])
             return {"ok": True, "expanded_from": value, "cidrs": len(created), "skipped": skipped,
-                    "scans_started": started, "scan_started": started > 0}
+                    "scans_started": started, "scan_started": started > 0, "first_scan": first,
+                    "seeds_scanning": len(covered), "seeds_not_started": len(missed),
+                    "scan_profile": v.get("scan_profile") or "", "schedule_minutes": v["schedule_minutes"]}
         if is_asn:
             raise HTTPException(400, f"asnmap found no announced ranges for {value} (is asnmap installed and the ASN valid?)")
     if not kind:
@@ -1105,7 +1205,7 @@ def add_target(request: Request, data: dict = Body(...)):
         cur = db.get_conn().execute("""INSERT INTO targets(label, kind, value, owner, tags, lob, authorized, enabled, schedule_minutes, max_ips, profile, note, created_at, surface, created_by, scanner_id)
                                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                               (data.get("label") or value, kind, value, data.get("owner", ""), data.get("tags", ""), data.get("lob", ""),
-                               1, 1, max(0, int(data.get("schedule_minutes", 10080))), int(data.get("max_ips") or 1024),
+                               1, 1, v["schedule_minutes"], int(data.get("max_ips") or 1024),
                                "standard", data.get("note", ""), db.iso(), "internal" if data.get("surface") == "internal" else "external",
                                str(data.get("created_by") or "aether.admin"), pin))
         tid = cur.lastrowid
@@ -1119,10 +1219,29 @@ def add_target(request: Request, data: dict = Body(...)):
         raise HTTPException(400, "That target is already added")
     # Begin the normal pipeline for a new seed: passive discovery, fast reachability,
     # service identification and safe targeted checks. Nessus remains a separate on-demand action.
-    job_id = None
-    if data.get("autoscan", True):
-        job_id = scanner.run_scan(tid, None, trigger="seed-added", mode="full", policy="ondemand")
-    return {"ok": True, "id": tid, "scan_started": bool(job_id)}
+    # The first scan runs the seed's own profile when it names one (recorded as profile_source "seed"), else the
+    # On-demand policy.
+    key = v.get("scan_profile") or None
+    if first == "now":
+        job_id = scanner.run_scan(tid, None, trigger="seed-added", mode="full", policy="ondemand",
+                                  scan_profile=key, profile_source="seed" if key else None)
+        outcome = _scan_outcome(job_id)
+    else:
+        job_id, outcome = None, first
+        if first in ("schedule", "manual"):
+            _defer_first_scan([tid])
+    t = db.one("SELECT * FROM targets WHERE id=?", (tid,)) or {}
+    nxt = policy.next_run(t, s) if outcome in ("busy", "schedule", "manual", "next_pass") else None
+    msg = {"started": "First scan started", "queued": "First scan queued",
+           "busy": "Every scan slot is busy — the first scan was not started" + (
+               "; the scheduler scans it when a slot frees" if nxt else "; run it from Scan Console"),
+           "schedule": ("No scan now — first scan when its repeat interval has passed" if nxt else
+                        "No scan now — it has no repeat interval, so it is scanned when you run it"),
+           "manual": "Not scanned yet — run it from Scan Console when you are ready",
+           "next_pass": "No scan now — the scheduler picks it up on its next pass" if nxt else "No scan now"}[outcome]
+    return {"ok": True, "id": tid, "scan_started": outcome in ("started", "queued"), "scan": outcome,
+            "first_scan": first, "job_id": job_id if outcome in ("started", "queued") else None,
+            "scan_profile": key or "", "schedule_minutes": v["schedule_minutes"], "next_scan_at": nxt, "message": msg}
 
 
 @app.put("/api/easm/targets/{tid}")
