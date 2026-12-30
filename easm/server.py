@@ -524,9 +524,10 @@ def _scan_queue():
         if j.get("running"):
             for tid_ in j.get("scope_target_ids") or ():
                 running.setdefault(tid_, j)
-    for r in db.rows("SELECT target_id, status, progress FROM remote_jobs WHERE status IN ('queued','running') AND target_id IS NOT NULL"):
+    for r in db.rows("SELECT target_id, status, progress FROM remote_jobs WHERE status IN ('queued','running','ingesting') AND target_id IS NOT NULL"):
         try:
-            phase = (json.loads(r.get("progress") or "{}").get("phase") or ("remote scan" if r["status"] == "running" else "waiting for scanner"))
+            phase = ("storing results" if r["status"] == "ingesting" else
+                     json.loads(r.get("progress") or "{}").get("phase") or ("remote scan" if r["status"] == "running" else "waiting for scanner"))
         except (TypeError, ValueError):
             phase = "remote scan"
         running.setdefault(r["target_id"], {"phase": phase, "remote": True})
@@ -751,7 +752,7 @@ def _overview_build(kind="active"):
         "edr": _edr_summary(),
         "scan_queue": _scan_queue(),
         "last_scan": db.one("SELECT * FROM scans ORDER BY id DESC LIMIT 1"),
-        "scanning": scanner.any_running() or bool(db.one("SELECT 1 FROM remote_jobs WHERE status IN ('queued','running') LIMIT 1")),
+        "scanning": scanner.any_running() or bool(db.one("SELECT 1 FROM remote_jobs WHERE status IN ('queued','running','ingesting') LIMIT 1")),
         "tools": _tool_flags(),
         "top_risky": db.rows("""SELECT ip, port, proto, service, product, version, risk FROM ports WHERE state='open' ORDER BY risk DESC, ip LIMIT 10"""),
         "recent_alerts": db.rows("SELECT * FROM alerts WHERE status='open' ORDER BY id DESC LIMIT 8"),
@@ -1465,7 +1466,9 @@ def _node_deploy(request: Request, node, token):
     # a container's 127.0.0.1 is the container itself: point it at the Docker host instead
     container_base = base.replace(pu.netloc, pu.netloc.replace(pu.hostname or "", "host.docker.internal"), 1) if local else base
     env = (f"EASM_CENTRAL_URL={container_base}\nEASM_NODE_ID={node['id']}\nEASM_NODE_TOKEN={token}\n"
-           f"EASM_DB_PATH=/data/agent.db\n")
+           f"EASM_DB_PATH=/data/agent.db\n"
+           # scans this scanner runs at once (auto = half its CPUs, 1-4; up to 16); they share its packet-rate ceiling
+           f"EASM_AGENT_SLOTS=auto\n")
     compose = f"""# Aether ASM remote scanner #{node['id']} ({node['name']})
 # 1) put {env_name} next to this file and run: chmod 600 {env_name}
 # 2) docker compose pull && docker compose up -d
@@ -1595,6 +1598,9 @@ def node_result(request: Request, node_id: int, job_id: int, data: dict = Body(d
     res = remote.finish(node, job_id, data)
     if res is None:
         raise HTTPException(409, "This scan is no longer running or was already closed")
+    if res.get("ingesting"):
+        # an earlier upload of this result is still being stored: not final, the worker keeps its copy and asks again
+        return JSONResponse(res, status_code=202)
     return res
 
 
@@ -1790,8 +1796,9 @@ def start_scan(request: Request, data: dict = Body(default={})):
         if not tid:
             raise HTTPException(400, "Choose a seed to scan on a remote scanner")
         try:
+            # a scanner chosen by hand for this run: only that scanner runs it (it may be the only one that reaches it)
             rid, sid = remote.dispatch(int(node_id), t, mode=mode, deep=deep, asset_ips=asset_ips, policy="ondemand",
-                                       profile=scan_profile, profile_source=profile_source)
+                                       profile=scan_profile, profile_source=profile_source, pinned=remote.PIN_NODE)
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         node = db.one("SELECT name FROM scanner_nodes WHERE id=?", (int(node_id),)) or {}

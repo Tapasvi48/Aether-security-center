@@ -23,7 +23,8 @@ console (8770)                                   scanner host
 
 1. **Scanners → Add scanner.** Give it a name. The console shows the token once and generates two files for that
    scanner:
-   - **`aether-scanner-<id>.env`** holding `EASM_CENTRAL_URL`, `EASM_NODE_ID`, `EASM_NODE_TOKEN` and `EASM_DB_PATH`.
+   - **`aether-scanner-<id>.env`** holding `EASM_CENTRAL_URL`, `EASM_NODE_ID`, `EASM_NODE_TOKEN`, `EASM_DB_PATH` and
+     `EASM_AGENT_SLOTS` (scans it runs at once, see below).
      The URL is the one this console is reached at (`EASM_PUBLIC_URL` when set). A console on `localhost` is written
      as `host.docker.internal`, because a container's own `127.0.0.1` is the container.
    - **`docker-compose.yml`** with the image (`EASM_SCANNER_IMAGE`), raw-socket capabilities, a persistent volume and
@@ -45,7 +46,7 @@ console (8770)                                   scanner host
    ```
    console : https://aether.example.com
    scanner : #3
-   OK      : connected as "London probe"; 0 scan(s) queued
+   OK      : connected as "London probe"; 0 scan(s) queued; 2 scan(s) at once (EASM_AGENT_SLOTS)
    tools   : nmap, masscan, nuclei, httpx, …
    ```
    A rejected token prints `FAILED : console answered HTTP 401 - token rejected`.
@@ -127,8 +128,9 @@ the scan settings.
 
 ## Behaviour
 
-- **One seed at a time per scanner.** Jobs for a scanner run in queue order. A seed that is already queued or running
-  (on any scanner, or locally) cannot be queued again.
+- **Several seeds at once per scanner** (worker slots, below). Jobs run in queue order. A seed that is already queued
+  or running (on any scanner, or locally) cannot be queued again; the check and the insert are one step, so two
+  clicks at the same moment cannot queue it twice.
 - **Policy:** the console sends the policy's effective settings with the job, so the scanner runs exactly the tools
   the On-demand policy names.
 - **Cancel:** a queued job is cancelled at once. A running job is asked to stop and the worker stops at its next
@@ -136,13 +138,49 @@ the scan settings.
 - **Offline hosts:** the worker starts from an empty database, so the console decides "host went offline". A host
   missing from `port_close_misses` consecutive authoritative remote runs is marked offline.
 
+## Running many scans at once
+
+### Worker slots on one scanner (`EASM_AGENT_SLOTS`)
+
+`EASM_AGENT_SLOTS` sets how many scans one scanner runs at the same time. `auto` (the default) is half the machine's
+CPUs, at least 1 and at most 4; a number is used as given, 1 to 16.
+
+- With more than one slot, `python -m easm.agent` becomes a small supervisor. It starts one worker process per slot
+  (`python -m easm.agent --worker`), each with its own throw-away database under the data folder
+  (`/data/slot-<k>/easm.db`), and restarts a worker that exits (after 30 s when it died within a minute of starting).
+  `docker compose stop` stops them all.
+- Each slot polls `/next` on its own and sends a worker id (`<instance>-<slot>`; the instance id is kept in
+  `/data/agent-id`, so a restarted container is recognised). The console hands a running job back only to the slot
+  that claimed it, so two slots — or two machines started with the same token — never run the same job.
+- **The slots share the machine's limits.** Each slot gets `scan_rate_pps / N`, `fast_rate / N` and
+  `max_tool_procs / N` of what the console's settings allow (at least 10 packets/s and one heavy tool per slot), so
+  four scans at once never send more packets than one scan was allowed to. Raise `scan_rate_pps` on the console when
+  the link can take more.
+- `EASM_AGENT_SLOTS=1` runs the single worker in the main process, exactly as before.
+- The Scanners page shows the slot count next to each scanner's version and hostname.
+
+### Several scanners sharing one queue
+
+Start the same image on more machines, each registered as its own scanner (each has its own token). They all pull
+from the one console queue:
+
+| Job | Who may run it |
+|---|---|
+| Seed **pinned** to a scanner, or a manual **Run on: <scanner>** | Only that scanner. |
+| Sent to the **default scanner** (`default_scanner_id`) | That scanner; any other online scanner takes it once the default has been offline for more than 2 minutes. |
+| Anything else (remote-only console, no default) | Any online scanner with a free slot. A scanner takes its own queue first, then the oldest such job of any scanner. |
+
+When a scanner takes over a job, the scan's *tool* column names the scanner that really runs it. The console sends
+new jobs to the online scanner with the least queued and running work per slot.
+
 ## Failure handling
 
 | Situation | What happens |
 |---|---|
-| Nobody claims a queued job | It closes as failed after `EASM_NODE_QUEUE_TTL` (24 h): "No scanner picked this scan up". |
-| A running scanner stops heartbeating | After `EASM_NODE_STALE_SECONDS` (15 min) the job closes as failed. |
-| …and that scanner later finishes and uploads | The late result is accepted and ingested ("Late result accepted after a heartbeat gap"). It is not dropped. |
+| Nobody claims a queued job | A job pinned to one scanner closes as failed after `EASM_NODE_QUEUE_TTL` (24 h): "No scanner picked this scan up". A job other scanners may run keeps waiting while any scanner is online. |
+| A running scanner stops heartbeating | After `EASM_NODE_STALE_SECONDS` (15 min) the job goes back in the queue once (`EASM_NODE_REQUEUE`, 1) and the restarted slot, or another scanner allowed to run it, starts it again. The second time it closes as failed. |
+| …and that scanner later finishes and uploads | The late result is accepted and ingested ("Late result accepted after a heartbeat gap"). It is not dropped. A failure or a cancelled partial result from a slot that lost the job is ignored. |
+| The upload's answer times out while the console is still storing it | The retry is answered **202** `{"ingesting": true}`; the worker keeps its result and asks again every 30 s (up to `EASM_NODE_INGEST_WAIT`, 4 h) until the console says done or failed. |
 | The upload fails (network, 5xx) | The worker retries with backoff (15 s doubling to 5 min), up to `EASM_NODE_UPLOAD_RETRIES` attempts (40). |
 | The upload is rejected (401 / 403: token rotated or scanner deleted) | No retry. |
 | Retries run out, or the token was rejected | The results are saved to `unsent-job-<id>.json` beside the worker database. The worker log prints the `curl` command that re-uploads them. |
@@ -158,14 +196,17 @@ everything they measured are kept.
 |---|---|---|---|
 | scanner | `EASM_CENTRAL_URL` | — | Console base URL (`https://…`) |
 | scanner | `EASM_NODE_ID` / `EASM_NODE_TOKEN` | — | From the deploy dialog |
-| scanner | `EASM_DB_PATH` | `easm/data/agent.db` | The worker's own throw-away database |
+| scanner | `EASM_DB_PATH` | `easm/data/agent.db` | The worker's own throw-away database (with slots: `slot-<k>/easm.db` beside it) |
+| scanner | `EASM_AGENT_SLOTS` | auto | Scans run at once: `auto` = CPUs / 2, 1-4; or 1-16. The slots share the packet-rate and heavy-tool caps |
+| scanner | `EASM_NODE_INGEST_WAIT` | 14400 | Seconds the worker keeps asking while the console still stores its result |
 | scanner | `EASM_NODE_POLL` | 5 | Seconds between polls when idle |
 | scanner | `EASM_NODE_HEARTBEAT` | 10 | Seconds between progress heartbeats |
 | scanner | `EASM_NODE_UPLOAD_RETRIES` | 40 | Upload attempts before saving the results to a file |
 | scanner | `EASM_NODE_INSECURE` | 0 | 1 = do not verify the console's TLS certificate (testing only) |
 | console | `EASM_PUBLIC_URL` | request URL | URL the generated commands point the scanner at |
 | console | `EASM_SCANNER_IMAGE` | `aether-scanner:latest` | Image in the generated compose file and Docker command |
-| console | `EASM_NODE_STALE_SECONDS` | 900 | Heartbeat silence before a running job is closed |
+| console | `EASM_NODE_STALE_SECONDS` | 900 | Heartbeat silence before a running job is re-queued (then closed) |
+| console | `EASM_NODE_REQUEUE` | 1 | Times a job whose scanner stopped reporting goes back in the queue |
 | console | `EASM_NODE_QUEUE_TTL` | 86400 | Seconds a job may wait in the queue |
 | console | `EASM_NODE_KEEP_FINISHED` | 500 | Finished dispatch records kept per scanner |
 | console | `EASM_SCAN_MODE` | (local) | `remote`: never scan here; queue every scan on a scanner (set in the `aether-console` image) |
