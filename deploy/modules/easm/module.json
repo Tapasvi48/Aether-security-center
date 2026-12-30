@@ -24,5 +24,6 @@
            "push": ["python", "-m", "easm.mirror", "--push-now"], "container": "aether-easm"},
   "laptop": {"service": "aether-easm", "host_port_env": "EASM_HOST_PORT", "default_port": 8770,
              "env": {"EASM_ADMIN_USER": "admin", "EASM_ADMIN_PASSWORD": {"secret": "LAPTOP_EASM_ADMIN_PASSWORD"}}},
-  "vm": {"env": {"EASM_ADMIN_USER": "admin", "EASM_ADMIN_PASSWORD": {"secret": "EASM_VM_ADMIN_PASSWORD"}}}
+  "vm": {"env": {"EASM_ADMIN_USER": "admin", "EASM_ADMIN_PASSWORD": {"secret": "EASM_VM_ADMIN_PASSWORD"}}},
+  "login": {"script": "easm/resetlogin.py", "exec": ["python", "-m", "easm.resetlogin"], "container": "aether-easm", "user_label": "user name", "default_user": "admin", "note": "its own users: sign in with a user name and password (first admin: admin)"}
 }

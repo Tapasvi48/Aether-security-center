@@ -207,6 +207,23 @@ class LoginTests(ApiAuthBase):
             self.assertGreater(int(r.headers["retry-after"]), 0)
             self.assertEqual(c.post("/api/easm/auth/login", json={"username": "alice", "password": PW}).status_code, 200)
 
+    def test_reset_login_unlocks_and_forces_a_new_password(self):
+        from easm import resetlogin
+        c = self.client()
+        with mock.patch.dict(os.environ, {"EASM_LOGIN_MAX_FAILS": "3"}):
+            for _ in range(3):
+                c.post("/api/easm/auth/login", json={"username": "anna", "password": "bad-password-x"})
+            db.get_conn().execute("UPDATE users SET disabled=1 WHERE username='anna'")
+            db.get_conn().commit()
+            time.sleep(1.1)
+            pw = resetlogin.reset("anna", out=io.StringIO())
+            r = c.post("/api/easm/auth/login", json={"username": "anna", "password": pw})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertTrue(r.json()["user"]["must_change"])
+        out = io.StringIO()
+        resetlogin.reset("newadmin", out=out)
+        self.assertIn("created 'newadmin' (role admin)", out.getvalue())
+
     def test_logout_ends_the_session(self):
         c = self.login("victor")
         token = c.cookies.get(auth.SESSION_COOKIE)

@@ -26,5 +26,6 @@
              "env": {"EDR_ADMIN_USER": "admin", "EDR_ADMIN_PASSWORD": {"secret": "LAPTOP_EDR_ADMIN_PASSWORD"}},
              "legacy_volumes": [{"env": "EDR_DATA_VOLUME", "candidates": ["edr-automate_edr-data", "EDR-automate_edr-data"],
                                  "unless": "aether-edr-data", "note": "the EDR console's existing data volume"}]},
-  "vm": {"env": {"EDR_ADMIN_USER": "admin", "EDR_ADMIN_PASSWORD": {"secret": "EDR_VM_ADMIN_PASSWORD"}}}
+  "vm": {"env": {"EDR_ADMIN_USER": "admin", "EDR_ADMIN_PASSWORD": {"secret": "EDR_VM_ADMIN_PASSWORD"}}},
+  "login": {"env": {"user": "EDR_ADMIN_USER", "password": "EDR_ADMIN_PASSWORD"}, "service": "aether-edr", "path": "/?local=1", "secret": {"laptop": "LAPTOP_EDR_ADMIN_PASSWORD", "vm": "EDR_VM_ADMIN_PASSWORD"}, "note": "without the sign-in portal: the browser asks for EDR_ADMIN_USER / EDR_ADMIN_PASSWORD (from .env)"}
 }

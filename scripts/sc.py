@@ -29,6 +29,8 @@ Laptop, step by step:
 
 Laptop, sync (each module pushes to the VM it is placed on, at that VM's gateway + /<module>):
   python3 scripts/sc.py sync check | push | status [module|all]     test / push now / last result
+  python3 scripts/sc.py reset-login <module|portal> [user]   forgotten password / locked out: one-time password
+  python3 scripts/sc.py status                         each console's address and how you sign in
   python3 scripts/sc.py sync off|on [module|all]                    stop or restart a module's pushes to its VM
 
 VM (in a bundle folder copied from the laptop; no internet needed):
@@ -40,6 +42,7 @@ VM (in a bundle folder copied from the laptop; no internet needed):
 VM, each module's mode (the modules on THIS VM):
   python3 sc.py mode                                   show: sync (copy of the laptop) or normal (works on its own)
   python3 sc.py mode <module|all> <sync|normal>        switch, and restart that module
+  python3 sc.py reset-login <module|portal> [user]     forgotten password / locked out: one-time password
 
 Why a script and not copy-and-paste: pasted YAML loses its indentation, and a secret typed as $NAME in .env is read by
 docker compose as a variable. This script writes the files itself, with plain [A-Za-z0-9_-] secrets and LF endings.
@@ -190,6 +193,25 @@ def write_env(path, header, items, keep_extra=True, drop=()):
     say(f"  wrote {path}")
 
 
+def set_env_keys(path, values):
+    """Change or add KEY=value lines in place; every other line (comments included) stays as it is."""
+    path = Path(path)
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    done = set()
+    for i, line in enumerate(lines):
+        k = line.split("=", 1)[0].strip()
+        if "=" in line and not line.lstrip().startswith("#") and k in values and k not in done:
+            lines[i] = f"{k}={values[k]}"
+            done.add(k)
+    lines += [f"{k}={v}" for k, v in values.items() if k not in done]
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 def write_text(path, text):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -327,6 +349,23 @@ def validate_module(m, folder):
                 raise ValueError(f"{where}: env key {k!r} is not an env name")
             if isinstance(v, dict) and not (isinstance(v.get("secret"), str) and ENV_KEY_RE.match(v["secret"])):
                 raise ValueError(f"{where}: env {k}: use a plain value or {{\"secret\": \"NAME\"}}")
+    login = m.setdefault("login", {})
+    if not isinstance(login, dict):
+        raise ValueError(f"{where}: login must be an object")
+    if "exec" in login and not (isinstance(login["exec"], list) and login["exec"]
+                                and all(isinstance(x, str) for x in login["exec"])
+                                and isinstance(login.get("container"), str) and SERVICE_RE.match(login["container"])):
+        raise ValueError(f"{where}: login.exec must be a command list, with login.container")
+    if "env" in login and not (isinstance(login["env"], dict) and all(isinstance(login["env"].get(k), str)
+                                                                      and ENV_KEY_RE.match(login["env"][k]) for k in ("user", "password"))
+                               and isinstance(login.get("service"), str)):
+        raise ValueError(f"{where}: login.env needs user and password env names, with login.service")
+    if "script" in login and not (isinstance(login["script"], str) and re.match(r"^[A-Za-z0-9_./-]+\.py$", login["script"])
+                                  and ".." not in login["script"]):
+        raise ValueError(f"{where}: login.script must be a .py path in the repository")
+    for k in ("note", "user_label", "default_user", "path"):
+        if k in login and not isinstance(login[k], str):
+            raise ValueError(f"{where}: login.{k} must be text")
     for f in ("vm.yml", "laptop.yml"):
         if not (folder / f).exists():
             raise ValueError(f"{folder}/{f} is missing")
@@ -782,7 +821,7 @@ def stage_vm(vm, topo, reg, dest):
                      "health": m["health"], "sync": bool(m["sync"].get("supported")),
                      "mode_env": m["sync"].get("mode_env", "") if m["sync"].get("supported") else "",
                      "normal": normal, "image_env": m["image"]["env"], "extra_images": m["extra_images"],
-                     "legacy_volumes": m["vm"]["legacy_volumes"]}
+                     "legacy_volumes": m["vm"]["legacy_volumes"], "login": m["login"]}
     caddy, caddy_https = caddyfile(vm, topo, reg, https=False), caddyfile(vm, topo, reg, https=True)
     write_text(dest / "generated.yml", vm_generated_yml(vm, topo, reg, config_hash(caddy, caddy_https),
                                                         config_hash(modules_json) if vm["portal"] else ""))
@@ -1120,7 +1159,8 @@ def laptop_ctx(reg=None):
     reg = reg if reg is not None else load_registry()
     info = {m["id"]: {"name": m["name"], "short": m["short"], "base_path": m["base_path"],
                       "service": m["laptop"]["service"], "health": m["health"], "port_env": m["laptop"]["host_port_env"],
-                      "port": m["laptop"]["default_port"]} for m in reg}
+                      "port": m["laptop"]["default_port"], "login": m["login"],
+                      "portal_secret_env": portal_secret_env(m)} for m in reg}
     files = [BASE_DIR / "laptop-base.yml"] + [Path(m["_dir"]) / "laptop.yml" for m in reg] + [LAPTOP_DIR / "generated.yml"]
     return {"kind": "laptop", "name": "laptop", "dir": LAPTOP_DIR, "env": LAPTOP_DIR / ".env", "compose": files,
             "modules": info, "portal": False, "reg": reg}
@@ -1369,6 +1409,124 @@ def cmd_status(args):
     ctx = ctx_for(args)
     run(compose_for_ctx(ctx) + ["ps"], check=False)
     wait_health(ctx, timeout=5)
+    print_logins(ctx)
+
+
+def _host_of(ctx, env):
+    if ctx["kind"] == "laptop":
+        return "http", "127.0.0.1"
+    v = ctx["meta"]["vm"]
+    return ("https" if env.get("SC_CADDYFILE", "").endswith(".https") else v.get("scheme", "http")), v["host"]
+
+
+def print_logins(ctx):
+    """Where each console is and how you sign in to it (no passwords printed)."""
+    env = read_env(ctx["env"])
+    scheme, host = _host_of(ctx, env)
+    envname = "deploy/laptop/.env" if ctx["kind"] == "laptop" else str(ctx["env"])
+    say("")
+    say("Where to sign in:")
+    if ctx["kind"] == "vm":
+        port = int(env.get("SC_PORT") or ctx["port"])
+        portal = ctx["meta"].get("portal_url") or f"{scheme}://{host}:{port}/"
+        say(f"  Sign-in portal   {portal}   one sign-in for every module (users and roles are made there)"
+            + ("" if ctx["portal"] else "  (on another VM)"))
+        if ctx["portal"]:
+            say("                   forgot the admin password: python3 sc.py reset-login portal [user]")
+        for mid, i in ctx["modules"].items():
+            say(f"  {i['name']:<16} {scheme}://{host}:{port}{i['base_path']}/   open it from the portal; "
+                f"break-glass: python3 sc.py reset-login {mid}")
+        return
+    portal_on = bool(env.get("PORTAL_URL"))
+    for mid, i in ctx["modules"].items():
+        port = int(env.get(i["port_env"]) or i["port"])
+        login = i.get("login") or {}
+        via_portal = portal_on and bool(env.get(i.get("portal_secret_env", "")))
+        if via_portal:
+            how = f"through the sign-in portal at {env.get('PORTAL_URL')}"
+        elif "env" in login:
+            how = (f"the browser asks for {env.get(login['env']['user']) or 'admin'} and the password "
+                   f"{login['env']['password']} in {envname}  "
+                   f"(break-glass page: {i['base_path']}{login.get('path', '/')})")
+        else:
+            how = login.get("note") or "see the module's own docs"
+        say(f"  {i['name']:<16} {scheme}://{host}:{port}{i['base_path']}/")
+        say(f"                   sign-in: {how}")
+        if login:
+            say(f"                   forgot it / locked out: python3 scripts/sc.py reset-login {mid}"
+                + (f" [{login.get('user_label', 'user')}]" if "exec" in login else ""))
+
+
+def _container_running(d, name):
+    r = subprocess.run(d + ["ps", "-q", "--filter", f"name=^{name}$"], stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, text=True)
+    return r.returncode == 0 and bool(r.stdout.strip())
+
+
+def _plain_password(n=20):
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+    while True:
+        pw = "".join(secrets.choice(alphabet) for _ in range(n))
+        if any(c.isdigit() for c in pw) and any(c.isupper() for c in pw) and any(c.islower() for c in pw):
+            return pw
+
+
+def cmd_reset_login(args):
+    """A new one-time password for a console's local sign-in (break-glass): the user is switched on again, earlier
+    failed attempts stop counting, and a new password must be chosen at the next sign-in where the console asks for
+    one. `portal` resets a user of the sign-in portal (VM with the portal, or the laptop's optional portal)."""
+    ctx = ctx_for(args)
+    d = docker_cmd()
+    which = args.module
+    if which == "portal":
+        if not _container_running(d, PORTAL_SERVICE):
+            die("the sign-in portal does not run on this machine" + ("" if ctx["kind"] == "laptop" else
+                f": it is on {ctx['meta'].get('portal_url', 'the portal VM')}; run this there"))
+        return run(d + ["exec", PORTAL_SERVICE, "python", "-m", "portal", "--reset-admin", args.user or "admin"],
+                   check=False).returncode
+    info = ctx["modules"].get(which)
+    if not info:
+        die(f"{which}: not a module on this {'laptop' if ctx['kind'] == 'laptop' else 'VM'} "
+            f"(here: {', '.join(list(ctx['modules']) + (['portal'] if ctx['portal'] or ctx['kind'] == 'laptop' else []))})")
+    login = info.get("login") or {}
+    if "exec" in login:
+        if not _container_running(d, login["container"]):
+            die(f"{login['container']} is not running: python3 {'scripts/' if not IN_BUNDLE else ''}sc.py up first")
+        script = ROOT / login["script"] if login.get("script") and not IN_BUNDLE else None
+        if script and script.exists():
+            # the laptop feeds the checkout's script to the container's python, so it also works in an older image
+            cmd = d + ["exec", "-i", login["container"], "python", "-"] + ([args.user] if args.user else [])
+            say(f"  $ {' '.join(cmd)}  < {login['script']}")
+            rc = subprocess.run(cmd, input=script.read_text(encoding="utf-8"), text=True).returncode
+        else:
+            cmd = d + ["exec", login["container"]] + login["exec"] + ([args.user] if args.user else [])
+            rc = run(cmd, check=False).returncode
+        env = read_env(ctx["env"])
+        scheme, host = _host_of(ctx, env)
+        port = int(env.get("SC_PORT") or ctx["port"]) if ctx["kind"] == "vm" else int(env.get(info["port_env"]) or info["port"])
+        say(f"  Sign in at {scheme}://{host}:{port}{info['base_path']}/")
+        return rc
+    if "env" in login:
+        if args.user:
+            die(f"{info['name']} has one break-glass login ({login['env']['user']}); give no user name")
+        pw = _plain_password()
+        env_path = ctx["env"]
+        env = read_env(env_path)
+        user = env.get(login["env"]["user"]) or "admin"
+        set_env_keys(env_path, {login["env"]["user"]: user, login["env"]["password"]: pw})
+        sec = (login.get("secret") or {}).get("laptop" if ctx["kind"] == "laptop" else "vm")
+        if ctx["kind"] == "laptop" and sec and SECRETS_FILE.exists():   # so a later setup writes the same password
+            set_env_keys(SECRETS_FILE, {sec: pw})
+        say(f"  restarting {login['service']} with the new password ...")
+        run(compose_for_ctx(ctx, d) + ["up", "-d", "--no-deps", login["service"]])
+        scheme, host = _host_of(ctx, env)
+        port = int(env.get("SC_PORT") or ctx["port"]) if ctx["kind"] == "vm" else int(env.get(info["port_env"]) or info["port"])
+        bar = "=" * 64
+        say(f"{bar}\n  {info['name']}: new break-glass login\n  user: {user}\n  password: {pw}\n"
+            f"  open {scheme}://{host}:{port}{info['base_path']}{login.get('path', '/')}  (the browser asks for both; "
+            f"use a private window if it remembers the old one)\n  saved in {env_path}\n{bar}")
+        return 0
+    die(f"{info['name']} has no reset command (no \"login\" in its module.json)")
 
 
 def cmd_logs(args):
@@ -1576,6 +1734,11 @@ def main(argv=None):
     sy.add_argument("action", choices=["check", "push", "status", "on", "off"],
                     help="check / push / status of the laptop -> VM sync; on / off: turn a module's push on or off")
     sy.add_argument("module", nargs="?", help="a module id, or all (default)")
+    rl = sub.add_parser("reset-login", help="laptop or VM: a new one-time password for a console's own sign-in "
+                                            "(user switched on, failed attempts cleared), or for the sign-in portal")
+    rl.add_argument("module", help="a module id (easm, vuln, edr, ...) or portal")
+    rl.add_argument("user", nargs="?", default="", help="user name / email (default: the console's admin)")
+    rl.add_argument("--target", help="laptop (default) or a VM name to act on deploy/out/<vm>/ here; ignored on a VM")
     mo = sub.add_parser("mode", help="VM: show or set the mode of the modules on this VM (sync = copy of the laptop, "
                                      "normal = works on its own)")
     mo.add_argument("module", nargs="?", help="a module on this VM, or all")
@@ -1584,7 +1747,8 @@ def main(argv=None):
     a = p.parse_args(argv)
     fn = {"mode": cmd_mode, "quick": cmd_quick, "doctor": cmd_doctor, "modules": cmd_modules, "setup": cmd_setup,
           "build": cmd_build, "bundle": cmd_bundle, "load": cmd_load, "up": cmd_up, "down": cmd_down,
-          "status": cmd_status, "logs": cmd_logs, "sync": cmd_sync}[a.cmd]
+          "status": cmd_status, "logs": cmd_logs, "sync": cmd_sync,
+          "reset-login": cmd_reset_login}[a.cmd]
     return fn(a) or 0
 
 

@@ -148,6 +148,23 @@ sign-in is in the portal's audit log (**Audit** page; kept `PORTAL_AUDIT_KEEP_DA
 
 ## Break-glass (when the portal is down or you are locked out)
 
+The quickest way, on the laptop or on the VM that runs the console:
+
+```bash
+python3 scripts/sc.py reset-login easm [user]      # laptop (in the repository folder)
+python3 sc.py reset-login easm [user]              # VM (in ~/aether-sc/<vm>/)
+python3 sc.py reset-login vuln [email]             # vulnerability management signs in with an email
+python3 sc.py reset-login edr                      # Prism: a new EDR_ADMIN_PASSWORD, container restarted
+python3 sc.py reset-login portal [user]            # the sign-in portal (on the portal VM)
+```
+
+It prints a one-time password. The user is switched on again and earlier failed attempts no longer count; EASM and
+vulnerability management ask for a new password at the next sign-in. Without a user, the console's admin is reset
+(EASM `admin`; Vuln the oldest admin, or a new `admin@local` when there is none). `python3 sc.py status` shows each
+console's address and how you sign in to it.
+
+The manual ways, for reference:
+
 Each module's break-glass sign-in is on the VM that hosts it, with the values from that VM's `~/aether-sc/<vm>/.env`:
 
 | What | How |

@@ -32,5 +32,6 @@
   "vm": {"env": {"POSTGRES_PASSWORD": {"secret": "VM_POSTGRES_PASSWORD"}},
          "legacy_volumes": [{"env": "VULN_DB_VOLUME", "candidates": ["vulnmanagement-offline_db_data"],
                              "unless": "aether-vuln-vm-db", "set": {"POSTGRES_PASSWORD": "vuln"},
-                             "note": "the database of the earlier offline VulnManagement VM (vmctl.py)"}]}
+                             "note": "the database of the earlier offline VulnManagement VM (vmctl.py)"}]},
+  "login": {"script": "vuln/backend/app/resetlogin.py", "exec": ["python", "-m", "app.resetlogin"], "container": "aether-vuln", "user_label": "email", "default_user": "", "note": "its own users: sign in with an email and password (a fresh console asks you to create the first admin)"}
 }

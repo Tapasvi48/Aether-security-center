@@ -39,7 +39,7 @@ import sqlite3
 import sys
 import threading
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -204,15 +204,16 @@ def _rl_keys(ip, username):
     return [(f"u:{str(username or '').lower()}", per_user), (f"ip:{ip}", per_ip)]
 
 
-def login_retry_after(ip, username):
+def login_retry_after(ip, username, since=0.0):
     """Seconds until this user/IP may try again, or 0. A user name is locked after EASM_LOGIN_MAX_FAILS failures and
-    an address after EASM_LOGIN_MAX_FAILS_PER_IP failures inside the window."""
+    an address after EASM_LOGIN_MAX_FAILS_PER_IP failures inside the window. Failures before `since` (the user's last
+    password change, e.g. a reset with `python -m easm.resetlogin`) no longer count."""
     _, _, window = _limits()
     now = time.time()
     wait = 0
     with _FAIL_LOCK:
         for key, limit in _rl_keys(ip, username):
-            hits = [t for t in _FAILS.get(key, []) if now - t < window]
+            hits = [t for t in _FAILS.get(key, []) if now - t < window and t >= since]
             _FAILS[key] = hits
             if len(hits) >= limit:
                 wait = max(wait, int(hits[-limit] + window - now) + 1)
@@ -657,6 +658,14 @@ def health():
     return out
 
 
+def _changed_at(u):
+    """The user's last password change as epoch seconds (0 when unknown)."""
+    try:
+        return datetime.strptime(str(u["password_changed_at"]), db.ISO).replace(tzinfo=timezone.utc).timestamp() if u else 0.0
+    except (TypeError, ValueError, KeyError, IndexError):
+        return 0.0
+
+
 @router.post("/api/easm/auth/login")
 def login(request: Request, data: dict = Body(...)):
     username = str(data.get("username") or "").strip()[:64]
@@ -664,13 +673,13 @@ def login(request: Request, data: dict = Body(...)):
     ip = client_ip(request)
     if not _origin_ok(request):
         raise HTTPException(403, "Cross-site sign-in refused")
-    wait = login_retry_after(ip, username)
+    u = get_user(username) if username else None
+    wait = login_retry_after(ip, username, since=_changed_at(u))
     if wait:
         audit(username or "(blank)", "login", via="password", ip=ip, method="POST", target=username, status=429,
               detail={"result": "rate limited"})
         return JSONResponse({"detail": f"Too many failed sign-ins. Try again in {max(1, wait // 60)} min.", "code": "rate_limited"},
                             status_code=429, headers={"Retry-After": str(wait)})
-    u = get_user(username) if username else None
     ok = verify_password(password, u["password_hash"] if u else _dummy_hash()) and u is not None and not u["disabled"]
     if not ok:
         note_login_failure(ip, username)

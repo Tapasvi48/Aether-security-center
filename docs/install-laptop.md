@@ -281,7 +281,8 @@ The old targets `bundle vm-easm`, `vm-vuln`, `vm-edr` are gone (the command says
 ## Day-to-day commands (laptop)
 
 ```bash
-python3 scripts/sc.py status              # containers + health of every console
+python3 scripts/sc.py status              # containers, health, and each console's address + how you sign in
+python3 scripts/sc.py reset-login easm    # forgot a password / locked out: one-time password (easm | vuln [email] | edr | portal)
 python3 scripts/sc.py logs aether-easm    # recent logs of one service (aether-easm, aether-vuln, vuln-db, aether-edr, ...)
 python3 scripts/sc.py logs --tail 50      # all services
 python3 scripts/sc.py down laptop         # stop (data stays in the volumes)
