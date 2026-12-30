@@ -30,6 +30,6 @@ if [ ! -d frontend/out ] || [ "$REBUILD" == "1" ]; then
 fi
 HOST=$(grep -E '^HOST=' .env | cut -d= -f2); PORT=$(grep -E '^PORT=' .env | cut -d= -f2)
 [ -n "$DEMO" ] && echo "Sample data mode: data/demo.db (your real database is not used)"
-echo "EDR console: http://${HOST:-127.0.0.1}:${PORT:-8000}${BP}/"
+echo "Aether Security Center: http://${HOST:-127.0.0.1}:${PORT:-8000}${BP}/"
 export EDR_BASE_PATH="$BP"
 exec .venv/bin/uvicorn app.main:app --host "${HOST:-127.0.0.1}" --port "${PORT:-8000}"

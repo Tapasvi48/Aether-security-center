@@ -8,7 +8,7 @@ import { api } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
 import { fmtDt, fmtN, fmtRel, pct } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Callout, Card, CardHeader, Checkbox, Field, Input, Kpi, KpiGrid, KV, Loading, PageHeader, SearchInput, Segmented, Select, Sheet, Tabs } from "@/components/ui";
+import { Badge, Button, Callout, Card, CardHeader, Checkbox, Field, Input, Kpi, KpiGrid, KV, Loading, PageHeader, SearchInput, Segmented, Select, FilterSelect, Sheet, Tabs } from "@/components/ui";
 import { DataTable, SimpleTable, type Column } from "@/components/data-table";
 import { Mono, SeverityBadge, SevCounts, When } from "@/components/badges";
 import { SyncProgress } from "@/components/sync-progress";
@@ -178,8 +178,8 @@ function Scans({ state, set }: { state: Record<string, string>; set: (p: Record<
         noun="scan results" onRowClick={(r) => set({ scan: r.result_key }, { resetPage: false })}
         filters={<>
           <SearchInput className="w-64" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="Scan, policy, scanner, target…" />
-          <Select value={state.status || ""} onChange={(v) => set({ status: v })} placeholder="Any status" options={[["completed", "Completed"], ["running", "Running / queued"], ["other", "Other"]]} />
-          <Select value={state.days || ""} onChange={(v) => set({ days: v })} placeholder="Any time" options={[["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"]]} />
+          <FilterSelect single label="Status" value={state.status} onChange={(v) => set({ status: v || undefined })} options={[["completed", "Completed"], ["running", "Running / queued"], ["other", "Other"]]} />
+          <FilterSelect single label="Time" value={state.days} onChange={(v) => set({ days: v || undefined })} options={[["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"]]} />
           <Select value={state.imported || ""} onChange={(v) => set({ imported: v })} placeholder="Imported or not" options={[["1", "Imported"], ["0", "Not yet"], ["2", "History"]]} />
         </>} />
       {state.scan && <ScanDetail id={state.scan} onClose={() => set({ scan: undefined, hq: undefined, hpage: undefined }, { resetPage: false })} />}
@@ -311,7 +311,7 @@ function Assets({ state, set, replaceAll, staleDays }: { state: Record<string, s
           storageKey="tenable-assets" noun="assets"
           filters={<>
             <SearchInput className="w-64" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="IP, host name, OS…" />
-            <Select value={state.auth || ""} onChange={(v) => set({ auth: v })} placeholder="Any scan type" options={[["1", "Authenticated"], ["0", "Never authenticated"]]} />
+            <FilterSelect single label="Scan type" value={state.auth} onChange={(v) => set({ auth: v || undefined })} options={[["1", "Authenticated"], ["0", "Never authenticated"]]} />
             <Checkbox checked={state.vulnerable === "1"} onChange={(v) => set({ vulnerable: v ? "1" : undefined })} label="Critical / high only" />
           </>} />
       )}

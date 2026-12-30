@@ -137,3 +137,29 @@ From [docs/soc-operations.md](docs/soc-operations.md):
 
 ## Explicitly out of scope here
 AI / MCP features (Ask AI SOC, Falcon MCP, Splunk MCP, chat, hunt) — excluded per request.
+
+## Dec 30 pass — new features (work queue, saved views, global search, weekly report)
+
+The three "still worth adding" Asset 360 items above are **done** (Dec 29): timeline export (Excel / CSV, also a sheet of the
+Evidence pack) with inventory-version-change events, compare two assets (`/ip-search/?compare=a,b`), and the fabric graph
+in Related assets. Tests in `tests/test_asset360_extras.py`.
+
+- **Gap work queue** — `/gap-queue/` (nav: Inventory → Gap work queue; strip on the Overview). Every EDR-applicable
+  inventory asset with no sensor, a stale sensor (inactive / removed / hidden) or reduced functionality, with priority
+  (exposure, open critical / high), owner (default MSP → LOB owner → LOB) and status open / acknowledged / exception (with
+  expiry + justification; expired = open again) / fixed (awaits the next sync; reopened if the gap is still there; a gap
+  that disappears is listed as fixed, verified). Bulk actions on selected rows or every matching row, history per gap,
+  Excel export. `app/gapqueue.py`: `GET /api/gaps`, `/api/gaps/summary`, `/api/gaps/export`, `/api/gaps/log`,
+  `PUT /api/gaps/status` (admin). Tables `gap_status`, `gap_log`.
+- **Saved views** — the **Views** button in the top bar on every page: save the page's filters (URL query) and the column
+  layout of its tables under a name, share with everyone, mark one as the page's default; `/saved-views/` lists them.
+  `app/savedviews.py`: `GET /api/views`, `POST /api/views/save`, `POST /api/views/delete` (a viewer may save / delete their
+  own views; auth.py `VIEWER_POST_OK`; never served from the shared response cache). Table `saved_views`.
+- **Global search** — `/search/` and an "Assets" group at the top of the Ctrl/⌘ K palette: hostname, IP (exact, earlier IPs,
+  prefix), serial / asset tag (CrowdStrike or an inventory "Serial…" column), logged-in user, agent ID, MAC; grouped per
+  asset, opens Asset 360. `app/globalsearch.py`: `GET /api/search`.
+- **Weekly report** — `/weekly-report/` (nav: Leadership & SOC): fleet health, coverage trend and per LOB change, gaps per
+  LOB with the top 5, vulnerability trend; Excel and a self-contained printable HTML. `app/weekly.py`:
+  `GET /api/reports/weekly`, `/export`, `/html`.
+- All writes are refused on the VM mirror (`mirror_read_only`); the new tables travel in the laptop's snapshot (no secrets).
+  Tests: `tests/test_work_queue.py`.

@@ -16,12 +16,17 @@ import { useHostDrawer } from "./host-drawer";
 import { ChatDock } from "./ai/chat";
 import { nextSyncLabel, useSyncStatus } from "./sync-progress";
 import { MirrorBanner, UserMenu } from "./access";
+import { SavedViewsButton } from "./saved-views";
+import { AssetSearchGroup } from "./global-search";
+import { Bookmark as BookmarkIcon, CalendarRange, ListTodo } from "lucide-react";
 import { store } from "@/lib/base";
 
 const NAV: { section?: string; items: { href: string; label: string; icon: React.ElementType }[] }[] = [
   { items: [
     { href: "/", label: "Overview", icon: LayoutDashboard },
     { href: "/ip-search/", label: "Asset 360 search", icon: Globe },
+    { href: "/search/", label: "Search everything", icon: Search },
+    { href: "/saved-views/", label: "Saved views", icon: BookmarkIcon },
   ] },
   { section: "AI SOC", items: [
     { href: "/falcon-mcp/", label: "AI SOC assistant", icon: Bot },
@@ -50,6 +55,7 @@ const NAV: { section?: string; items: { href: string; label: string; icon: React
     { href: "/analysts/", label: "Analyst workload", icon: UsersRound },
     { href: "/attendance/", label: "Analyst attendance", icon: CalendarCheck },
     { href: "/scorecards/", label: "Scorecards", icon: Trophy },
+    { href: "/weekly-report/", label: "Weekly report", icon: CalendarRange },
   ] },
   { section: "CrowdStrike", items: [
     { href: "/assets/", label: "CrowdStrike assets", icon: Monitor },
@@ -70,6 +76,7 @@ const NAV: { section?: string; items: { href: string; label: string; icon: React
     { href: "/exposure/", label: "Internet exposed", icon: Globe2 },
     { href: "/matrix/", label: "Communication matrix", icon: Waypoints },
     { href: "/coverage/", label: "Coverage gaps", icon: Target },
+    { href: "/gap-queue/", label: "Gap work queue", icon: ListTodo },
     { href: "/matrix-ips/", label: "Matrix asset register", icon: ListTree },
     { href: "/possible-matches/", label: "Possible matches", icon: GitMerge },
     { href: "/lookup/", label: "Bulk lookup", icon: ListChecks },
@@ -159,6 +166,14 @@ export function Shell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [toggleNav]);
   React.useEffect(() => setMobileNav(false), [pathname]);
+  // browser tab title: "<page> · Aether Security Center" (the page's nav label; tabs count as their own page)
+  React.useEffect(() => {
+    const items = NAV.flatMap((g) => g.items);
+    const path = pathname.replace(/\/$/, "") || "/";
+    const hit = (currentTab && items.find((it) => it.href.split("?")[0].replace(/\/$/, "") === path && it.href.includes(`tab=${currentTab}`)))
+      || items.find((it) => (it.href.split("?")[0].replace(/\/$/, "") || "/") === path && !it.href.includes("?"));
+    document.title = hit && hit.href !== "/" ? `${hit.label} · Aether Security Center` : "Aether Security Center";
+  }, [pathname, currentTab]);
 
   // sidebar sections fold away; the section of the current page is always open; your choice is remembered
   const [openSections, setOpenSections] = React.useState<Set<string>>(new Set());
@@ -193,9 +208,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <div className="grid size-8 shrink-0 place-items-center rounded-[10px] bg-gradient-to-br from-[#e5483f] to-[#a3221b] shadow-md ring-1 ring-black/5">
             <ShieldCheck className="size-4.5 text-white" />
           </div>
-          <div className="min-w-0 leading-tight">
-            <div className="whitespace-nowrap text-[14.5px] font-semibold text-side-strong">EDR Console</div>
-            <div className="truncate text-[11px] text-side-muted">Aether Security Center</div>
+          <div className="min-w-0 flex-1 leading-[1.15]" title="Aether Security Center">
+            <div className="truncate text-[15px] font-semibold tracking-tight text-side-strong">Aether</div>
+            <div className="truncate text-[11.5px] font-medium text-side-fg">Security Center</div>
           </div>
           <button onClick={toggleNav} title="Hide navigation (Ctrl/⌘ + B)" className="ml-auto hidden rounded-md p-1 text-side-muted hover:bg-side-hover hover:text-side-strong lg:block">
             <PanelLeftClose className="size-4" /></button>
@@ -271,6 +286,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
             <span className="mr-1 inline-block size-2 animate-pulse rounded-full bg-accent" />{status.refresh.label || "Updating matches"}…</Badge>}
           {status?.demo && <Badge tone="violet" title="Started with --demo: sample data in data/demo.db, syncing off. Your real database is not used.">Sample data</Badge>}
           {status && !status.configured && !status.demo && <Link href="/settings/"><Badge tone="warn">Not connected</Badge></Link>}
+          <React.Suspense fallback={null}><SavedViewsButton /></React.Suspense>
           <UserMenu />
           <ThemeToggle />
         </header>
@@ -360,6 +376,7 @@ function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (
               <Command.Input value={q} onValueChange={setQ} autoFocus placeholder="Hostname, IP, AID, serial, or a page name…" className="h-12 flex-1 bg-transparent text-[14px] outline-none placeholder:text-muted" />
             </div>
             <Command.List className="max-h-[420px] overflow-y-auto p-2 scroll-thin">
+              <AssetSearchGroup q={dq} open={open} go={go} />
               {dq.length >= 2 && (
                 <Command.Group heading="Actions" className="text-[11px] text-muted [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5">
                   {looksIp && <PaletteItem onSelect={() => go(`/ip-search/?q=${encodeURIComponent(dq)}`)} icon={<Globe />}>Asset 360 for <b>{dq}</b></PaletteItem>}

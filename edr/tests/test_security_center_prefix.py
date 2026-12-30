@@ -144,7 +144,7 @@ class PortalBehindGateway(_Prefixed):
     def test_relative_portal_on_the_direct_port_does_not_loop(self):
         r = self.client.get("/edr/inventory/")                 # no gateway headers: "/" would be this console again
         self.assertEqual(r.status_code, 401)
-        self.assertIn("Open this console from the Security Center portal", r.text)
+        self.assertIn("Open Aether Security Center from the sign-in portal", r.text)
         self.assertEqual(self.client.get("/edr/api/meta").json()["portal"], "")
 
     def test_portal_url_unset_behind_gateway(self):

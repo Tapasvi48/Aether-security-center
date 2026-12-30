@@ -235,7 +235,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
   <form id="f-signin" class="card auth anim" autocomplete="on">
     <div class="brand"><svg class="brand-mark"><use href="#i-mark"/></svg><span class="brand-word">Aether</span><span class="pill">Security Center</span></div>
     <h1>Sign in</h1>
-    <p class="sub">One sign-in for Aether EASM, VulnManagement and the EDR Asset Console.</p>
+    <p class="sub">One sign-in for Aether EASM, VulnManagement and Aether Security Center.</p>
     <p class="next hidden" id="si-next"></p>
     <div class="field"><label class="lbl" for="si-user">User name</label><input id="si-user" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
     <div class="field"><label class="lbl" for="si-pass">Password</label><input id="si-pass" type="password" name="password" autocomplete="current-password" required></div>
@@ -396,7 +396,7 @@ dialog::backdrop { background: rgba(10,16,26,.45); }
                             oem: "OEM — one organization's view", msp: "MSP — managed customers' view" } };
   var PARAMS = new URLSearchParams(location.search);
   var MOD_ICON = { easm: "radar", vuln: "shield", edr: "cpu" };
-  var MOD_NAME = { easm: "Aether EASM", vuln: "VulnManagement", edr: "EDR Asset Console" };
+  var MOD_NAME = { easm: "Aether EASM", vuln: "VulnManagement", edr: "Aether Security Center" };
   // "/?app=<module>": a console sent a signed-out browser here; after sign-in go straight into that module
   var WANT_APP = /^(easm|vuln|edr)$/.test(PARAMS.get("app") || "") ? PARAMS.get("app") : "";
   var APP_NOTE = "";

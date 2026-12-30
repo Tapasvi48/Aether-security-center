@@ -1,9 +1,9 @@
-# EDR Asset Console in the Aether Security Center
+# Aether Security Center (EDR asset console): portal sign-in and laptop → VM copy
 
 Two optional features, each switched on by environment variables. Without them the console runs exactly as before
 (standalone, optional Basic auth with `APP_USERNAME` / `APP_PASSWORD`).
 
-1. **One sign-in with roles** — people sign in once on the Security Center portal and open the EDR console from it.
+1. **One sign-in with roles** — people sign in once on the Security Center portal and open Aether Security Center (the EDR asset console) from it.
 2. **Laptop → VM copy** — the console on the laptop keeps a read-only copy on a VM up to date.
 
 Code: `app/portalsso.py` (tickets), `app/auth.py` (sessions, roles), `app/mirror.py` (sync), tests in
@@ -24,7 +24,7 @@ so the console serves itself under `EDR_BASE_PATH` (default `/edr`, `app/basepat
   it; browser storage keys are `edr:<name>` (the old names are copied once);
 - the portal is `PORTAL_URL=/`: a browser without a session goes to `/?app=edr`; after the portal's ticket the console
   sends it to `/edr/`. On the console's own port (no gateway) a relative `PORTAL_URL` would point back at the console, so
-  it shows "Open this console from the Security Center portal" instead of redirecting;
+  it shows "Open Aether Security Center from the sign-in portal" instead of redirecting;
 - writes check the browser's `Origin` against `Host` / `X-Forwarded-Host` (default ports ignored), and
   `X-Forwarded-Proto: https` makes the cookie `Secure`;
 - laptop → VM copy over the one port: `EDR_MIRROR_URL=http://<vm>:8080/edr` (the console appends `/api/mirror/...`).
@@ -40,9 +40,9 @@ Tests: `tests/test_security_center_prefix.py`.
 | Portal | `PORTAL_EDR_SECRET` | a random value, 32+ characters (`python -m portal --new-secret`) |
 | Portal | `PORTAL_EDR_URL` | the EDR console as the browser reaches it, e.g. `https://10.20.30.42:8765` (empty: the portal's host, port 8765) |
 | Portal | `PORTAL_EDR_INTERNAL_URL` | the EDR console as the portal's server reaches it, for revokes, e.g. `http://10.20.30.42:8765` |
-| EDR console | `PORTAL_SECRET` | the same value as `PORTAL_EDR_SECRET` |
-| EDR console | `PORTAL_URL` | the portal as the browser reaches it, e.g. `https://10.20.30.40:8700` (empty: this host, port 8700) |
-| EDR console | `APP_USERNAME` / `APP_PASSWORD` | optional, recommended: the break-glass admin |
+| Aether Security Center (edr) | `PORTAL_SECRET` | the same value as `PORTAL_EDR_SECRET` |
+| Aether Security Center (edr) | `PORTAL_URL` | the portal as the browser reaches it, e.g. `https://10.20.30.40:8700` (empty: this host, port 8700) |
+| Aether Security Center (edr) | `APP_USERNAME` / `APP_PASSWORD` | optional, recommended: the break-glass admin |
 
 Restart the console. In the portal, an admin gives each user a role for the EDR module: **none**, **viewer** or
 **admin**.

@@ -75,7 +75,7 @@ async def lifespan(app):
     splunkmcp.shutdown()  # close the Splunk MCP client session
 
 
-app = FastAPI(title="EDR Asset Dashboard", lifespan=lifespan)
+app = FastAPI(title="Aether Security Center", lifespan=lifespan)
 
 
 # ------------------------------------------------------------------ API response cache
@@ -85,7 +85,7 @@ app = FastAPI(title="EDR Asset Dashboard", lifespan=lifespan)
 # Live answers (status, sync, Splunk / alert feeds, internet look-ups) and file downloads are never cached.
 _NO_CACHE = re.compile(r"status|/sync|/export|download|/template|/connection|/falcon/|/settings|/alerts|/analysts|/splunk|/seceon"
                        r"|/intel|/job|/refresh|/asset/passive|/api/mcp|/api/ai|/api/chat|/api/ioc|/api/brief|/api/kb|/api/cql|/api/fabric/ontology|/api/fabric/node|/api/fabric/path"
-                       r"|^/api/auth/|^/api/mirror/|^/api/attendance/")  # per-user / per-role answers are never shared
+                       r"|^/api/auth/|^/api/mirror/|^/api/attendance/|^/api/views")  # per-user / per-role answers are never shared
 _CACHE, _HOT, _INFLIGHT = {}, {}, {}
 _CACHE_TTL, _CACHE_MAX, _CACHE_BODY_MAX = 900, 400, 8 << 20
 
@@ -1870,6 +1870,9 @@ from . import attendance  # noqa: E402  analyst attendance / status board (/atte
 app.include_router(attendance.router)
 from . import seceon_api  # noqa: E402  Seceon aiXDR / NEDR REST pull (/ndr/)
 app.include_router(seceon_api.router)
+from . import gapqueue, globalsearch, savedviews, weekly  # noqa: E402  gap work queue, global search, saved views, weekly report
+for _r in (gapqueue.router, globalsearch.router, savedviews.router, weekly.router):
+    app.include_router(_r)
 
 # FRONTEND (the built UI, frontend/out or FRONTEND_DIR) is set above, next to the base path middleware
 

@@ -1,6 +1,6 @@
-# Deploying the EDR Asset Console
+# Deploying Aether Security Center (EDR asset console)
 
-The EDR Asset Console is one container: a FastAPI backend that serves the API and the built Next.js UI, with its data
+Aether Security Center (the EDR asset console, folder `edr/`) is one container: a FastAPI backend that serves the API and the built Next.js UI, with its data
 in SQLite. It only needs **outbound HTTPS to your CrowdStrike cloud** (e.g. `api.crowdstrike.com`); nothing connects
 to it except your users' browsers. Feature documentation is in [README.md](README.md).
 

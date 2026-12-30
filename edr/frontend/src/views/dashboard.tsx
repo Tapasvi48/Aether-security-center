@@ -10,6 +10,7 @@ import { Button, Card, CardHeader, Loading, PageHeader } from "@/components/ui";
 import { StackBar } from "@/components/charts";
 import { Drill, Hero, Line2, Split } from "@/components/summary-cards";
 import { NotConnected } from "@/components/sync-progress";
+import { GapOverview } from "@/components/gap-overview";
 import { ExplainButton } from "@/components/ai/brief";
 
 const H = (p: Record<string, any>) => "/assets/" + qs(p);
@@ -415,6 +416,8 @@ export default function Overview() {
           )}
         </Hero>
       </div>
+
+      <GapOverview />
 
       <ExposureSection />
 

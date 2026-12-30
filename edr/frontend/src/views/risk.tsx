@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useMeta, useUrlState } from "@/lib/hooks";
 import { fmtDt, fmtN } from "@/lib/format";
-import { Badge, Card, CardHeader, Kpi, KpiGrid, Loading, PageHeader, SearchInput, Select } from "@/components/ui";
+import { Badge, Card, CardHeader, Kpi, KpiGrid, Loading, PageHeader, SearchInput, FilterSelect } from "@/components/ui";
 import { COLORS, HBars } from "@/components/charts";
 import { DataTable, SimpleTable } from "@/components/data-table";
 import { EdrBadge, HostLink, RiskBadge, SevCounts } from "@/components/badges";
@@ -18,8 +18,8 @@ export function LobMspFilters({ state, set }: { state: Record<string, string>; s
   const msps = (meta?.msps || []).filter((m) => !state.lob || String(m.lob_id) === state.lob);
   return (
     <>
-      <Select value={state.lob} onChange={(v) => set({ lob: v, msp: undefined })} placeholder="All LOBs" options={(meta?.lobs || []).map((l) => ({ value: l.id, label: l.name }))} />
-      <Select value={state.msp} onChange={(v) => set({ msp: v })} placeholder="All MSPs" options={[...msps.map((m) => ({ value: m.id, label: m.name })), { value: "none", label: "Unassigned" }]} />
+      <FilterSelect single label="LOB" any="All" value={state.lob} onChange={(v) => set({ lob: v || undefined, msp: undefined })} options={(meta?.lobs || []).map((l) => ({ value: l.id, label: l.name }))} />
+      <FilterSelect single label="MSP" any="All" value={state.msp} onChange={(v) => set({ msp: v || undefined })} options={[...msps.map((m) => ({ value: m.id, label: m.name })), { value: "none", label: "Unassigned" }]} />
     </>
   );
 }
@@ -54,10 +54,10 @@ export function RiskTable({ state, set, reset, fixed, storageKey, omit = [], sca
       filters={<>
         <SearchInput className="w-64" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="IP, CIDR, node name… (paste many)" />
         <LobMspFilters state={state} set={set} />
-        {!scanFocus && <Select value={state.level} onChange={(v) => set({ level: v })} placeholder="Any risk level" options={["Critical", "High", "Medium", "Low"]} />}
+        {!scanFocus && <FilterSelect single label="Risk" value={state.level} onChange={(v) => set({ level: v || undefined })} options={["Critical", "High", "Medium", "Low"]} />}
         {scanFocus
-          ? <Select value={state.scan} onChange={(v) => set({ scan: v })} placeholder="Scanned or not" options={[["0-30|31-60|61-90|90+", "Scanned"], ["never", "Never scanned"]]} />
-          : <Select value={state.scan} onChange={(v) => set({ scan: v })} placeholder="Any scan age" options={[["never", "Never scanned"], ["31-60|61-90|90+", "Scan older than 30 days"]]} />}
+          ? <FilterSelect single label="Scan" value={state.scan} onChange={(v) => set({ scan: v || undefined })} options={[["0-30|31-60|61-90|90+", "Scanned"], ["never", "Never scanned"]]} />
+          : <FilterSelect single label="Scan age" value={state.scan} onChange={(v) => set({ scan: v || undefined })} options={[["never", "Never scanned"], ["31-60|61-90|90+", "Scan older than 30 days"]]} />}
         <ShowOnly state={state} set={set} flags={[["no_edr", "1", "No active EDR"], ["exploitable", "1", "Exploit available"], ["crit_high", "1", "Crit / high vulns"], ["in_inventory", "0", "Not in any inventory"]]} />
       </>} />
   );

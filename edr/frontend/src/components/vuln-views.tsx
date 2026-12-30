@@ -6,7 +6,7 @@ import { ShieldAlert, Upload } from "lucide-react";
 import { api } from "@/lib/api";
 import { useMeta } from "@/lib/hooks";
 import { fmtDt, fmtN, fmtRel } from "@/lib/format";
-import { Badge, Button, Callout, Card, CardHeader, KV, Kpi, KpiGrid, Loading, SearchInput, Segmented, Select, Sheet, SectionTitle } from "./ui";
+import { Badge, Button, Callout, Card, CardHeader, KV, Kpi, KpiGrid, Loading, SearchInput, Segmented, Select, FilterSelect, Sheet, SectionTitle } from "./ui";
 import { DataTable, SimpleTable } from "./data-table";
 import { EdrBadge, HostLink, Mono, SevCounts, SeverityBadge } from "./badges";
 import { MappedUpload } from "./mapped-upload";
@@ -109,7 +109,7 @@ export function VulnPanel({ lobId, state, set, replaceAll, tabKey = "vtab" }: {
 export function ShowOnly({ state, set, flags }: { state: Record<string, string>; set: any; flags: [string, string, string][] }) {
   const cur = flags.find(([k, v]) => state[k] === v);
   return (
-    <Select value={cur ? `${cur[0]}=${cur[1]}` : ""} placeholder="Show only…" options={flags.map(([k, v, l]) => [`${k}=${v}`, l] as [string, string])}
+    <FilterSelect single label="Show only" any="Everything" value={cur ? `${cur[0]}=${cur[1]}` : ""} options={flags.map(([k, v, l]) => [`${k}=${v}`, l] as [string, string])}
       onChange={(x) => {
         const [k, v] = (x || "").split("=");
         set({ ...Object.fromEntries(flags.map(([f]) => [f, undefined])), ...(x ? { [k]: v } : {}) });
@@ -120,7 +120,7 @@ export function ShowOnly({ state, set, flags }: { state: Record<string, string>;
 function MspFilter({ lobId, state, set, meta }: { lobId?: number; state: Record<string, string>; set: any; meta: any }) {
   const lid = lobId || (state.lob ? +state.lob : 0);
   const msps = (meta?.msps || []).filter((m: any) => !lid || m.lob_id === lid);
-  return <Select value={state.msp} onChange={(v) => set({ msp: v })} placeholder="All MSPs" options={[...msps.map((m: any) => ({ value: m.id, label: m.name })), { value: "none", label: "Unassigned" }]} />;
+  return <FilterSelect single label="MSP" any="All" value={state.msp} onChange={(v) => set({ msp: v || undefined })} options={[...msps.map((m: any) => ({ value: m.id, label: m.name })), { value: "none", label: "Unassigned" }]} />;
 }
 
 function HostsTable({ state, set, fixed, reset, showLob, lobId, meta }: any) {
@@ -141,11 +141,11 @@ function HostsTable({ state, set, fixed, reset, showLob, lobId, meta }: any) {
       ]}
       filters={<>
         <SearchInput className="w-64" value={state.q || ""} onChange={(v: string) => set({ q: v })} placeholder="IP, hostname, node… (paste many)" />
-        {showLob && <Select value={state.lob} onChange={(v) => set({ lob: v, msp: undefined })} placeholder="All LOBs" options={(meta?.lobs || []).map((l: any) => ({ value: l.id, label: l.name }))} />}
+        {showLob && <FilterSelect single label="LOB" any="All" value={state.lob} onChange={(v) => set({ lob: v || undefined, msp: undefined })} options={(meta?.lobs || []).map((l: any) => ({ value: l.id, label: l.name }))} />}
         <MspFilter lobId={lobId} state={state} set={set} meta={meta} />
-        <Select value={state.edr_status} onChange={(v) => set({ edr_status: v })} placeholder="Any EDR status" options={EDR_OPTS} />
-        <Select value={state.min_sev} onChange={(v) => set({ min_sev: v })} placeholder="Any severity" options={[["4", "Has critical"], ["3", "Has critical or high"]]} />
-        <Select value={state.stale_scan} onChange={(v) => set({ stale_scan: v })} placeholder="Any scan age" options={[["30", "Not scanned in 30 days"], ["60", "Not scanned in 60 days"], ["90", "Not scanned in 90 days"]]} />
+        <FilterSelect single label="EDR" value={state.edr_status} onChange={(v) => set({ edr_status: v || undefined })} options={EDR_OPTS} />
+        <FilterSelect single label="Severity" value={state.min_sev} onChange={(v) => set({ min_sev: v || undefined })} options={[["4", "Has critical"], ["3", "Has critical or high"]]} />
+        <FilterSelect single label="Scan age" value={state.stale_scan} onChange={(v) => set({ stale_scan: v || undefined })} options={[["30", "Not scanned in 30 days"], ["60", "Not scanned in 60 days"], ["90", "Not scanned in 90 days"]]} />
         <ShowOnly state={state} set={set} flags={[["vulnerable", "1", "With open findings"], ["no_edr", "1", "No active EDR"], ["in_inventory", "0", "Not in inventory"]]} />
       </>} />
   );
@@ -178,11 +178,11 @@ function FindingsTable({ state, set, fixed, reset, showLob, lobId, meta, onOpen 
       ]}
       filters={<>
         <SearchInput className="w-64" value={state.q || ""} onChange={(v: string) => set({ q: v })} placeholder="IP, name, CVE, plugin ID…" />
-        {showLob && <Select value={state.lob} onChange={(v) => set({ lob: v, msp: undefined })} placeholder="All LOBs" options={(meta?.lobs || []).map((l: any) => ({ value: l.id, label: l.name }))} />}
+        {showLob && <FilterSelect single label="LOB" any="All" value={state.lob} onChange={(v) => set({ lob: v || undefined, msp: undefined })} options={(meta?.lobs || []).map((l: any) => ({ value: l.id, label: l.name }))} />}
         <MspFilter lobId={lobId} state={state} set={set} meta={meta} />
-        <Select value={state.severity} onChange={(v) => set({ severity: v })} placeholder="Any severity" options={["Critical", "High", "Medium", "Low", "Info"]} />
-        <Select value={state.status || "open"} onChange={(v) => set({ status: v === "open" ? undefined : v })} options={[["open", "Open"], ["accepted", "Accepted (SOD)"], ["fixed", "Fixed"], ["all", "All"]]} />
-        <Select value={state.edr_status} onChange={(v) => set({ edr_status: v })} placeholder="Any EDR status" options={EDR_OPTS} />
+        <FilterSelect single label="Severity" value={state.severity} onChange={(v) => set({ severity: v || undefined })} options={["Critical", "High", "Medium", "Low", "Info"]} />
+        <FilterSelect single label="Status" any="Open" value={state.status === "open" ? "" : state.status} onChange={(v) => set({ status: v === "open" || !v ? undefined : v })} options={[["accepted", "Accepted (SOD)"], ["fixed", "Fixed"], ["all", "All"]]} />
+        <FilterSelect single label="EDR" value={state.edr_status} onChange={(v) => set({ edr_status: v || undefined })} options={EDR_OPTS} />
         <ShowOnly state={state} set={set} flags={[["no_edr", "1", "Host has no active EDR"], ["exploit", "1", "Exploit available"]]} />
       </>} />
   );

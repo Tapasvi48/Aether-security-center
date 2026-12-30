@@ -122,7 +122,7 @@ function MyStatus({ data, M, meta }: { data: any; M: Record<string, Meta>; meta:
   };
   if (!write) {
     return <Callout tone="info" className="mb-4">{data.read_only ? "Statuses can't be changed on this copy."
-      : "You can see the board. To set your own status, ask an EDR console admin to link your sign-in (" + (me.email || me.username || "your user name") + ") to your roster entry."}</Callout>;
+      : "You can see the board. To set your own status, ask an Aether Security Center admin to link your sign-in (" + (me.email || me.username || "your user name") + ") to your roster entry."}</Callout>;
   }
   return (
     <Card className="mb-4">
@@ -208,7 +208,7 @@ function Board({ data, M, meta }: { data: any; M: Record<string, Meta>; meta: Me
                     <div className="truncate text-[11.5px] text-muted">{a.shift || "no shift set"}{a.login ? ` · ${a.login}` : ""}</div>
                   </div>
                   {admin && !data.read_only && (
-                    <Select className="h-7 w-[124px] shrink-0 px-2 text-xs" value={a.status} onChange={(v) => setFor(a.id, v)} options={meta.map((x) => [x.key, x.label] as [string, string])} />
+                    <Select className="h-7 w-[140px] shrink-0 pl-2 pr-6 text-xs" value={a.status} onChange={(v) => setFor(a.id, v)} options={meta.map((x) => [x.key, x.label] as [string, string])} />
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -253,7 +253,7 @@ function LinkModal({ a, onClose }: { a: any; onClose: () => void }) {
   return (
     <Modal open={!!a} onOpenChange={(o) => !o && onClose()} title={a ? `Link ${a.name} to a sign-in` : ""}
       footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" onClick={save}><Pencil /> Save</Button></>}>
-      <Field label="Portal user name or email" hint="When this person signs in through the Security Center portal, My status sets this roster entry. Empty = not linked (their roster email still matches).">
+      <Field label="Portal user name or email" hint="When this person signs in through the sign-in portal, My status sets this roster entry. Empty = not linked (their roster email still matches).">
         <Input value={login} onChange={(e) => setLogin(e.target.value)} placeholder={a?.email || "e.g. priya.sharma"} />
       </Field>
     </Modal>

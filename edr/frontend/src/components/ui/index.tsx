@@ -264,9 +264,34 @@ export function Loading({ error, retry }: { error?: unknown; retry?: () => void 
       </div>
     );
   }
+  return <Skeleton />;
+}
+/** Placeholder while data loads: soft shimmering blocks shaped like a KPI row and a table (calmer than a spinner). */
+export function Skeleton({ rows = 5, kpis = 4, className }: { rows?: number; kpis?: number; className?: string }) {
   return (
-    <div className="flex items-center justify-center py-16">
-      <Spinner />
+    <div className={cn("animate-[fade-in_.3s_ease-out] py-2", className)} role="status" aria-live="polite" aria-label="Loading">
+      {kpis > 0 && (
+        <div className="grid gap-3 grid-cols-[repeat(auto-fit,minmax(150px,1fr))]">
+          {Array.from({ length: kpis }).map((_, i) => (
+            <div key={i} className="rounded-xl border border-border bg-surface px-4 py-3">
+              <div className="skeleton h-3 w-20 rounded" />
+              <div className="skeleton mt-2.5 h-6 w-16 rounded" />
+              <div className="skeleton mt-2 h-2.5 w-28 rounded" />
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="mt-3 rounded-xl border border-border bg-surface p-4">
+        {Array.from({ length: rows }).map((_, i) => (
+          <div key={i} className="flex items-center gap-4 py-2">
+            <div className="skeleton h-3 w-[18%] rounded" />
+            <div className="skeleton h-3 w-[12%] rounded" />
+            <div className="skeleton h-3 flex-1 rounded" style={{ opacity: 1 - i * 0.12 }} />
+            <div className="skeleton h-3 w-[10%] rounded" />
+          </div>
+        ))}
+      </div>
+      <span className="sr-only">Loading…</span>
     </div>
   );
 }
@@ -476,7 +501,8 @@ export function FilterSelect({ label, value, onChange, options, any = "Any", cla
   const [open, setOpen] = React.useState(false);
   const [q, setQ] = React.useState("");
   const pairs = options.map(optPair);
-  const picked = (value ?? "").split("|").filter(Boolean);
+  // single: the value is ONE option, even when it contains "|" (e.g. a scan-age bucket "31-60|61-90|90+")
+  const picked = single ? (value ? [value] : []) : (value ?? "").split("|").filter(Boolean);
   const labelOf = (v: string) => pairs.find(([x]) => x === v)?.[1] ?? v;
   const on = picked.length > 0;
   const shown = pairs.filter(([, l]) => !q || l.toLowerCase().includes(q.toLowerCase()));

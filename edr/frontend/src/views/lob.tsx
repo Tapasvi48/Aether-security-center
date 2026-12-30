@@ -3,12 +3,12 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ChevronDown, Download, FileSpreadsheet, GitCompare, History, Layers, List, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldAlert, Tags, Trash2, Upload } from "lucide-react";
+import { ArrowLeft, Building2, ChevronDown, Download, FileSpreadsheet, GitCompare, History, Layers, List, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldAlert, Tags, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { api, downloadExcel } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks";
 import { fmtDt, fmtN, fmtRel } from "@/lib/format";
-import { Badge, Button, Callout, Card, CardHeader, Chip, Field, Input, Kpi, KpiGrid, Loading, Menu, Modal, PageHeader, SearchInput, Segmented, Select, Tabs, useConfirm } from "@/components/ui";
+import { Badge, Button, Callout, Card, CardHeader, Chip, Empty, Field, Input, Kpi, KpiGrid, Loading, Menu, Modal, PageHeader, SearchInput, Segmented, Select, FilterSelect, Tabs, useConfirm } from "@/components/ui";
 import { COLORS, HBars, Legend } from "@/components/charts";
 import { DataTable, SimpleTable } from "@/components/data-table";
 import { InventoryTable } from "@/components/inventory-table";
@@ -40,7 +40,14 @@ export default function Lob() {
   const { data: meta } = useMeta();
   const { data, error: dataErr, refetch: dataRetry } = useQuery({ queryKey: ["lob", id], queryFn: () => api<any>(`/api/lobs/${id}`), enabled: !!id });
   const { data: versions } = useQuery({ queryKey: ["lob-versions", id], queryFn: () => api<any>(`/api/lobs/${id}/versions`), enabled: !!id });
-  if (!id) return <Callout tone="crit">No LOB selected. <Link href="/lobs/" className="underline">Back to LOBs</Link></Callout>;
+  if (!id) return (
+    <div>
+      <PageHeader title="LOB inventory" sub="One line of business: its inventory versions, coverage and vulnerabilities." />
+      <Card><Empty icon={<Building2 />} action={<Link href="/lobs/"><Button variant="primary">Open the LOB list</Button></Link>}>
+        No LOB selected. Pick a line of business on the LOB inventory page to see its nodes, coverage and versions.
+      </Empty></Card>
+    </div>
+  );
   if (!data) return <Loading error={dataErr} retry={() => dataRetry()} />;
   const { lob, summary: s, current_version: cv, msps, types = [] } = data;
   const goTab = (t: string, extra: Record<string, string> = {}) => replaceAll({ id: String(id), tab: t, ...extra });
@@ -335,7 +342,7 @@ function AgentTags({ id, state, set, reset, onTag, msps }: { id: number; state: 
       </>}
       filters={<>
         <SearchInput className="w-64" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="Hostname, IP or AID" />
-        <Select value={state.msp} onChange={(v) => set({ msp: v })} placeholder="All MSPs" options={[...msps.filter((m) => m.msp_id).map((m) => ({ value: m.msp_id, label: m.msp })), { value: "none", label: "Unassigned" }]} />
+        <FilterSelect single label="MSP" any="All" value={state.msp} onChange={(v) => set({ msp: v || undefined })} options={[...msps.filter((m) => m.msp_id).map((m) => ({ value: m.msp_id, label: m.msp })), { value: "none", label: "Unassigned" }]} />
       </>}
       columns={[
         { key: "hostname", label: "Hostname", render: (r: any) => r.hostname ? <HostLink aid={r.aid}><b>{r.hostname}</b></HostLink> : <Mono>{r.aid}</Mono> },
@@ -372,8 +379,8 @@ function Changes({ id, state, set, reset, versions }: { id: number; state: Recor
       ]}
       filters={<>
         <SearchInput className="w-64" value={state.q || ""} onChange={(v) => set({ q: v })} placeholder="IP / key" />
-        <Select value={state.version_id} onChange={(v) => set({ version_id: v })} placeholder="All versions" options={versions.map((v) => ({ value: v.id, label: `${verLabel(v)} · ${fmtDt(v.uploaded_at)}` }))} />
-        <Select value={state.field} onChange={(v) => set({ field: v })} placeholder="Any field" options={fields} />
+        <FilterSelect single label="Version" any="All" value={state.version_id} onChange={(v) => set({ version_id: v || undefined })} options={versions.map((v) => ({ value: v.id, label: `${verLabel(v)} · ${fmtDt(v.uploaded_at)}` }))} />
+        <FilterSelect single label="Field" value={state.field} onChange={(v) => set({ field: v || undefined })} options={fields} />
         {[["", "All"], ["added", "New"], ["removed", "Removed"], ["modified", "Modified"]].map(([k, l]) => (
           <Chip key={k} on={ct === k} onClick={() => set({ change_type: k || undefined })}>{l}</Chip>
         ))}

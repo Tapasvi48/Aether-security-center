@@ -36,10 +36,10 @@ PROJECTS = {
              "roles": ("none", "viewer", "analyst", "admin", "oem", "msp"), "org_roles": ("oem", "msp"),
              "redeem": "/api/auth/portal", "revoke": "/api/auth/portal/revoke",
              "blurb": "Vulnerability inventory, prioritisation and remediation tracking."},
-    "edr": {"name": "EDR Asset Console", "short": "EDR", "env": "EDR", "port": 8765, "path": "/edr",
+    "edr": {"name": "Aether Security Center", "short": "Security Center", "env": "EDR", "port": 8765, "path": "/edr",
             "roles": ("none", "viewer", "admin"), "org_roles": (),
             "redeem": "/api/auth/portal", "revoke": "/api/auth/portal/revoke",
-            "blurb": "Endpoint assets from the EDR: inventory, coverage gaps and asset details."},
+            "blurb": "EDR fleet, asset inventory, coverage, vulnerabilities."},
 }
 MODULES = tuple(PROJECTS)          # the order the page shows them in
 

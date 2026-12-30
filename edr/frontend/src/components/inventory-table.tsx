@@ -7,7 +7,7 @@ import { FileSpreadsheet, SlidersHorizontal, Tag, Upload, X } from "lucide-react
 import { api, apiUpload, downloadExcel } from "@/lib/api";
 import { fmtDt, fmtN } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Card, Checkbox, Field, Input, KV, Loading, Menu, Modal, SearchInput, Select, Sheet, SectionTitle } from "./ui";
+import { Badge, Button, Card, Checkbox, Field, Input, KV, Loading, Menu, Modal, SearchInput, Select, FilterSelect, Sheet, SectionTitle } from "./ui";
 import { DataTable, SimpleTable, type Column } from "./data-table";
 import { useMeta } from "@/lib/hooks";
 import { ActualBadge, FeasibleBadge, OsCell, DupBadge, dupReasons, CoverageBadge, COVERAGE_HELP, HostLink, Live, Mono, VERIFICATION_HELP, VerifBadge, When, YN } from "./badges";
@@ -174,17 +174,17 @@ export function InventoryTable({ lobId, state, set, reset, versions, showLob, lo
               })}
             </div>
           )}
-          {showLob && lobs && <Select value={state.lob} onChange={(v) => set({ lob: v, msp: undefined })} placeholder="All LOBs" options={lobs.map((l) => ({ value: l.id, label: l.name }))} />}
+          {showLob && lobs && <FilterSelect single label="LOB" any="All" value={state.lob} onChange={(v) => set({ lob: v || undefined, msp: undefined })} options={lobs.map((l) => ({ value: l.id, label: l.name }))} />}
           {!historical && types && types.length > 0 && (
-            <Select value={state.type} onChange={(v) => set({ type: v })} placeholder="All inventories"
+            <FilterSelect single label="Inventory" any="All" value={state.type} onChange={(v) => set({ type: v || undefined })}
               options={[["main", "Main inventory"], ...types.map((t) => [String(t.id), `Type: ${t.name}`] as [string, string])]} />
           )}
           {!historical && <MspSelect lobId={scopeLob} value={state.msp} onChange={(v) => set({ msp: v })} />}
-          <Select value={state.node_type} onChange={(v) => set({ node_type: v })} placeholder="All node types" options={opts("node_type")} />
-          {!historical && <Select value={state.exposed} onChange={(v) => set({ exposed: v })} placeholder="Internet: any" options={[["1", "Internet exposed"], ["0", "Not exposed"]] as [string, string][]} />}
+          <FilterSelect label="Node type" any="All" value={state.node_type} onChange={(v) => set({ node_type: v || undefined })} options={opts("node_type")} />
+          {!historical && <FilterSelect single label="Internet" value={state.exposed} onChange={(v) => set({ exposed: v || undefined })} options={[["1", "Internet exposed"], ["0", "Not exposed"]] as [string, string][]} />}
           {historical
-            ? <Select value={state.os} onChange={(v) => set({ os: v })} placeholder="All OS" options={opts("os")} />
-            : <Select value={state.os_resolved} onChange={(v) => set({ os_resolved: v })} placeholder="All OS" options={opts("os_resolved")} />}
+            ? <FilterSelect label="OS" any="All" value={state.os} onChange={(v) => set({ os: v || undefined })} options={opts("os")} />
+            : <FilterSelect single label="OS" any="All" value={state.os_resolved} onChange={(v) => set({ os_resolved: v || undefined })} options={opts("os_resolved")} />}
           <Popover.Root>
             <Popover.Trigger asChild>
               <Button variant={moreActive ? "soft" : "default"}>
@@ -330,7 +330,7 @@ function MspSelect({ lobId, value, onChange }: { lobId: number; value?: string; 
   const msps = (m?.msps || []).filter((x) => !lobId || x.lob_id === lobId);
   const lobName = (id: number) => m?.lobs.find((l) => l.id === id)?.name || "";
   return (
-    <Select value={value} onChange={onChange} placeholder="All MSPs"
+    <FilterSelect single label="MSP" any="All" value={value} onChange={(v) => onChange(v)}
       options={[...msps.map((x) => ({ value: x.id, label: lobId ? x.name : `${x.name} · ${lobName(x.lob_id)}` })), { value: "none", label: "Unassigned MSP" }]} />
   );
 }

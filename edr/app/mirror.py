@@ -586,7 +586,7 @@ def _check_db(path):
         raise BadSnapshot(f"the snapshot failed its integrity check: {str(res)[:200]}")
     missing = [t for t in REQUIRED_TABLES if t not in have]
     if missing:
-        raise BadSnapshot("the snapshot is not an EDR console database (no " + ", ".join(missing) + ")")
+        raise BadSnapshot("the snapshot is not an Aether Security Center database (no " + ", ".join(missing) + ")")
 
 
 def _prepare(staged):
@@ -806,7 +806,7 @@ def mirror_status():
 def _admin_only(request):
     from . import auth  # auth imports this module: late import
     if auth.current_role(request) != "admin":
-        raise HTTPException(403, "Only an EDR console admin can push to or check the VM copy")
+        raise HTTPException(403, "Only an Aether Security Center admin can push to or check the VM copy")
 
 
 @router.post("/api/mirror/check")

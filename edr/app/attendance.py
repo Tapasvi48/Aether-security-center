@@ -272,7 +272,7 @@ def linked_analyst(c, user):
 
 def _require_admin(request):
     if not is_admin(request):
-        raise HTTPException(403, "Only an EDR console admin can do this. Use My status to set your own.")
+        raise HTTPException(403, "Only an Aether Security Center admin can do this. Use My status to set your own.")
 
 
 # ------------------------------------------------------------------ allocation rules (used by splunk_ops)

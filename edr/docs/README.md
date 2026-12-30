@@ -1,7 +1,11 @@
-# EDR Asset Console (CrowdStrike Falcon)
+# Aether Security Center (EDR asset console, CrowdStrike Falcon)
+
+> The console was called "EDR Asset Console" before; it is now **Aether Security Center** everywhere it shows a name
+> (title bar, sidebar, sign-in pages, portal tile). Internal names stay the same: folder `edr/`, URL prefix `/edr/`,
+> image `aether-edr`, environment variables, cookies.
 
 > Deployment, configuration, backup and troubleshooting: [deployment.md](deployment.md). Sign-in through the Aether
-> Security Center portal (roles) and the read-only VM copy kept in sync from the laptop: [security-center.md](security-center.md).
+> sign-in portal (roles) and the read-only VM copy kept in sync from the laptop: [security-center.md](security-center.md).
 > The console lives in `edr/` of the Security Center repository (with `easm/`, `vuln/` and `portal/`); run every
 > command below from `edr/`.
 

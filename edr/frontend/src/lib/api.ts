@@ -30,7 +30,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     let msg = `${r.status} ${r.statusText}`;
     try {
       const j = await r.json();
-      if (toPortal(r.status, j)) msg = "Signed out — opening the Security Center portal…";
+      if (toPortal(r.status, j)) msg = "Signed out — opening the sign-in portal…";
       else msg = typeof j.message === "string" && ["read_only_role", "mirror_read_only"].includes(j.detail) ? j.message
         : typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail ?? j);
     } catch {}
@@ -62,7 +62,7 @@ export function apiUpload<T = any>(path: string, body: FormData, onProgress: (p:
       let j: any = null;
       try { j = JSON.parse(xhr.responseText); } catch {}
       if (xhr.status >= 200 && xhr.status < 300) resolve(j);
-      else if (toPortal(xhr.status, j)) reject(new ApiError("Signed out — opening the Security Center portal…"));
+      else if (toPortal(xhr.status, j)) reject(new ApiError("Signed out — opening the sign-in portal…"));
       else reject(new ApiError(j && typeof j.detail === "string" ? j.detail : `${xhr.status} ${xhr.statusText}`));
     };
     xhr.onerror = () => reject(new ApiError("Network error during upload"));
