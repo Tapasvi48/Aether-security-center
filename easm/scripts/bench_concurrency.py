@@ -34,6 +34,12 @@ Run (from the repository root; needs docker and Python 3.9+, nothing else):
   python3 easm/scripts/bench_concurrency.py -n 20 --profile fast --set max_concurrent_scans=6
 Compare two runs: same -n, same --profile, same image, same machine.
 
+Baseline (Dec 30 2026, main bbd64b3 on image v23, 4 CPUs / 15 GB, connect method, default profile, -n 20):
+  3 scans start when the seeds are added, 17 are refused (max_concurrent_scans 3); the 60 s scheduler picks the 17 up
+  as ONE batch scan once a slot frees (t=356 s), after which only that one scan runs. Every seed had a finished scan
+  at 2,244 s (37 min); the batch alone took 1,889 s (its nmap -sT -p- discovery shares one 1,000 packets/s budget
+  over all 17 hosts). Max running 3, average 1.3; no 'database is locked'. With -n 24 the run passed 25 minutes.
+
 Notes
   * EASM_OFFLINE=1 by default (--online to drop it): no template refresh or CVE back-fill at start-up, so a run does
     not depend on the internet. The targets are private addresses, so the passive lookups have nothing to find.
