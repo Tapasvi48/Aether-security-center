@@ -166,13 +166,13 @@ export function Shell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [toggleNav]);
   React.useEffect(() => setMobileNav(false), [pathname]);
-  // browser tab title: "<page> · Aether Security Center" (the page's nav label; tabs count as their own page)
+  // browser tab title: "<page> · Aether Prism" (the page's nav label; tabs count as their own page)
   React.useEffect(() => {
     const items = NAV.flatMap((g) => g.items);
     const path = pathname.replace(/\/$/, "") || "/";
     const hit = (currentTab && items.find((it) => it.href.split("?")[0].replace(/\/$/, "") === path && it.href.includes(`tab=${currentTab}`)))
       || items.find((it) => (it.href.split("?")[0].replace(/\/$/, "") || "/") === path && !it.href.includes("?"));
-    document.title = hit && hit.href !== "/" ? `${hit.label} · Aether Security Center` : "Aether Security Center";
+    document.title = hit && hit.href !== "/" ? `${hit.label} · Aether Prism` : "Aether Prism";
   }, [pathname, currentTab]);
 
   // sidebar sections fold away; the section of the current page is always open; your choice is remembered
@@ -208,9 +208,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <div className="grid size-8 shrink-0 place-items-center rounded-[10px] bg-gradient-to-br from-[#e5483f] to-[#a3221b] shadow-md ring-1 ring-black/5">
             <ShieldCheck className="size-4.5 text-white" />
           </div>
-          <div className="min-w-0 flex-1 leading-[1.15]" title="Aether Security Center">
+          <div className="min-w-0 flex-1 leading-[1.15]" title="Aether Prism">
             <div className="truncate text-[15px] font-semibold tracking-tight text-side-strong">Aether</div>
-            <div className="truncate text-[11.5px] font-medium text-side-fg">Security Center</div>
+            <div className="truncate text-[11.5px] font-medium text-side-fg">Prism</div>
           </div>
           <button onClick={toggleNav} title="Hide navigation (Ctrl/⌘ + B)" className="ml-auto hidden rounded-md p-1 text-side-muted hover:bg-side-hover hover:text-side-strong lg:block">
             <PanelLeftClose className="size-4" /></button>

@@ -274,7 +274,7 @@ def _basic_state(request):
 
 
 def _basic_challenge():
-    return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Aether Security Center"'})
+    return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Aether Prism"'})
 
 
 def is_internal(request):
@@ -348,7 +348,7 @@ def identify(request):
         return None, _basic_challenge()                 # break-glass: the browser asks for APP_USERNAME / APP_PASSWORD
     target = portal_entry(request)
     if not target:
-        return None, error_page(request, "Open Aether Security Center from the sign-in portal.", 401)
+        return None, error_page(request, "Open Aether Prism from the sign-in portal.", 401)
     return None, RedirectResponse(target, status_code=302, headers={"Cache-Control": "no-store"})
 
 
@@ -369,13 +369,13 @@ async def guard(request, call_next):
     if mirror.refuses(method, path):
         return _json(403, "mirror_read_only", message=mirror.REFUSAL)
     if user is not None and user["role"] != "admin" and path in ADMIN_ONLY_GET:
-        return _json(403, "read_only_role", message="Only an Aether Security Center admin can see this key.")
+        return _json(403, "read_only_role", message="Only an Aether Prism admin can see this key.")
     if user is not None and method not in SAFE_METHODS and path.startswith("/api/"):
         if user["role"] != "admin" and path not in VIEWER_POST_OK:
-            return _json(403, "read_only_role", message="Your role in Aether Security Center is viewer (read only). "
+            return _json(403, "read_only_role", message="Your role in Aether Prism is viewer (read only). "
                                                         "Ask a portal admin for the admin role.")
         if user["source"] == "portal" and not _same_origin(request):
-            return _json(403, "cross_origin", message="This request did not come from Aether Security Center's own pages.")
+            return _json(403, "cross_origin", message="This request did not come from Aether Prism's own pages.")
     return await call_next(request)
 
 
@@ -389,7 +389,7 @@ def current_role(request):
 def error_page(request, reason, status):
     home = portal_entry(request)
     link = f'<p><a href="{escape(home, quote=True)}">Back to the sign-in portal</a></p>' if home else ""
-    body = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Aether Security Center - portal sign-in failed</title>
+    body = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Aether Prism - portal sign-in failed</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{{font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:#f4f6fa;color:#1d2530;margin:0;display:grid;place-items:center;min-height:100vh}}
 main{{background:#fff;border:1px solid #dfe4ec;border-radius:14px;padding:28px 32px;max-width:440px;margin:16px}}
@@ -430,7 +430,7 @@ def portal_signin(request: Request, ticket: str = ""):
     role = str(p.get("role") or "").strip().lower()
     if role not in ROLES:
         log(username, "portal sign-in", request, 403, reason=f"no EDR role ({role or 'none'})", sub=sub)
-        return error_page(request, "The portal gave this account no access to Aether Security Center. Ask a portal admin.", 403)
+        return error_page(request, "The portal gave this account no access to Aether Prism. Ask a portal admin.", 403)
     now = _now()
     c = connect()
     try:

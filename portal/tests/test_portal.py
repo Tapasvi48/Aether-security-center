@@ -680,7 +680,7 @@ class EdrModuleTests(PortalBase):
         self.assertTrue(j["ok"])
         self.assertEqual(j["configured"], ["easm", "edr"])
         self.assertEqual(set(j["modules"]), {"easm", "vuln", "edr"})
-        self.assertEqual(j["modules"]["edr"], {"name": "Aether Security Center", "configured": True, "url_set": True, "revoke_push": True})
+        self.assertEqual(j["modules"]["edr"], {"name": "Aether Prism", "configured": True, "url_set": True, "revoke_push": True})
         self.assertFalse(j["modules"]["vuln"]["configured"])
         self.assertEqual(j["schema"], portal_store.SCHEMA_VERSION)
         text = json.dumps(j)

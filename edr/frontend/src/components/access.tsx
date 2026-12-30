@@ -54,8 +54,8 @@ function PortalUser() {
   return (
     <div className="flex items-center gap-2 text-[12.5px] text-muted">
       <span className="hidden max-w-[180px] truncate sm:inline" title={d.email || d.user}>{d.name || d.user}</span>
-      <Badge tone={d.role === "admin" ? "info" : "neutral"} title="Your role in Aether Security Center (set in the sign-in portal)">{d.role}</Badge>
-      <button onClick={signOut} title="Sign out of Aether Security Center"
+      <Badge tone={d.role === "admin" ? "info" : "neutral"} title="Your role in Aether Prism (set in the sign-in portal)">{d.role}</Badge>
+      <button onClick={signOut} title="Sign out of Aether Prism"
         className="flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-surface-2 hover:text-fg">
         <LogOut className="size-3.5" /><span className="hidden md:inline">Sign out</span>
       </button>

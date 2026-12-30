@@ -73,7 +73,7 @@ async def lifespan(app):
     splunkmcp.shutdown()  # close the Splunk MCP client session
 
 
-app = FastAPI(title="Aether Security Center", lifespan=lifespan)
+app = FastAPI(title="Aether Prism", lifespan=lifespan)
 
 
 # ------------------------------------------------------------------ API response cache

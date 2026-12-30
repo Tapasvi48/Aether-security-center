@@ -7,7 +7,7 @@ gateway port (stock `caddy:2-alpine`, `deploy/vm-single/Caddyfile`):
 |---|---|---|---|---|---|
 | **Aether EASM** | [`easm/`](easm/) | External attack surface management: discovery, port / service / web scanning, findings, events | `tapasvi11qwe/aether-scan` | `/easm/` | 8770 |
 | **Vulnerability management** | [`vuln/`](vuln/) | Vulnerability inventory and prioritization, remediation tickets, OEM / MSP partner portal | `tapasvi11qwe/aether-vuln` (+ `postgres:16-alpine`) | `/vuln/` | 8080 |
-| **EDR asset console** | [`edr/`](edr/) | CrowdStrike Falcon fleet health, asset inventory, LOB reconciliation, coverage gaps | `tapasvi11qwe/aether-edr` | `/edr/` | 8765 |
+| **Aether Prism** (EDR asset console) | [`edr/`](edr/) | CrowdStrike Falcon fleet health, asset inventory, LOB reconciliation, coverage gaps | `tapasvi11qwe/aether-edr` | `/edr/` | 8765 |
 | **Sign-in portal** | [`portal/`](portal/) | One sign-in page, users, per-user module access and role (RBAC), audit log | inside all three images (`python -m portal`; deployed from `aether-scan`) | `/` | 8700 |
 
 The **laptop** (with internet) runs all three consoles and does every job that needs the internet (scans, intel

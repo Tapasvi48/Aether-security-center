@@ -122,7 +122,7 @@ function MyStatus({ data, M, meta }: { data: any; M: Record<string, Meta>; meta:
   };
   if (!write) {
     return <Callout tone="info" className="mb-4">{data.read_only ? "Statuses can't be changed on this copy."
-      : "You can see the board. To set your own status, ask an Aether Security Center admin to link your sign-in (" + (me.email || me.username || "your user name") + ") to your roster entry."}</Callout>;
+      : "You can see the board. To set your own status, ask an Aether Prism admin to link your sign-in (" + (me.email || me.username || "your user name") + ") to your roster entry."}</Callout>;
   }
   return (
     <Card className="mb-4">

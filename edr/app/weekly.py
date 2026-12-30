@@ -321,7 +321,7 @@ def render_html(r):
 <title>Weekly security summary {escape(p['start'])} to {escape(p['end'])}</title><style>{CSS}</style></head><body><main>
 <div class="noprint" style="float:right"><button onclick="window.print()">Print / Save as PDF</button></div>
 <h1>Weekly security summary</h1>
-<p class="sub">Aether Security Center · week {escape(p['start'])} to {escape(p['end'])} (UTC) · compared with {escape(p['prev_start'])} to {escape(p['prev_end'])}</p>
+<p class="sub">Aether Prism · week {escape(p['start'])} to {escape(p['end'])} (UTC) · compared with {escape(p['prev_start'])} to {escape(p['prev_end'])}</p>
 <div class="kpis">{kpis}</div>
 <h2>Highlights</h2><ul class="hl">{hl}</ul>
 <h2>Fleet health</h2>

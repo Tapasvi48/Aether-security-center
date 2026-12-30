@@ -1,6 +1,6 @@
-# Deploying Aether Security Center (EDR asset console)
+# Deploying Aether Prism (EDR asset console)
 
-Aether Security Center (the EDR asset console, folder `edr/`) is one container: a FastAPI backend that serves the API and the built Next.js UI, with its data
+Aether Prism (the EDR asset console, folder `edr/`) is one container: a FastAPI backend that serves the API and the built Next.js UI, with its data
 in SQLite. It only needs **outbound HTTPS to your CrowdStrike cloud** (e.g. `api.crowdstrike.com`); nothing connects
 to it except your users' browsers. Feature documentation is in [README.md](README.md).
 
@@ -12,7 +12,7 @@ to it except your users' browsers. Feature documentation is in [README.md](READM
 | Health | `GET /api/auth/config` (the image's healthcheck calls it; it answers without a sign-in in every mode) |
 | Image | `edr/Dockerfile`, built with the **repository root** as context (code: `edr/app/`, UI: `edr/frontend/`; the image also carries the Security Center portal, `portal/`) |
 
-Part of the Aether Security Center repository (`easm/`, `vuln/`, `edr/`, `portal/`). Sign-in through the Security
+Part of the Aether Prism repository (`easm/`, `vuln/`, `edr/`, `portal/`). Sign-in through the Security
 Center portal with roles, and the read-only copy on a VM that the laptop keeps up to date, are in
 [security-center.md](security-center.md).
 

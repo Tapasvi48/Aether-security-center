@@ -68,7 +68,7 @@ TARGETS = {
     "vm-vuln": {"compose": "vuln/docker-compose.offline.yml", "modules": ["vuln"], "extra_images": ["postgres:16-alpine"],
                 "health": [("Vulnerability management", "CONSOLE_PORT", 8080, "/api/health")]},
     "vm-edr": {"compose": "deploy/vm-edr/docker-compose.yml", "modules": ["edr"],
-               "health": [("Aether Security Center (EDR)", "EDR_HOST_PORT", 8765, "/api/auth/config")]},
+               "health": [("Aether Prism (EDR)", "EDR_HOST_PORT", 8765, "/api/auth/config")]},
 }
 TARGETS["vm-single"] = {
     "compose": "deploy/vm-single/docker-compose.yml", "modules": ["easm", "vuln", "edr"], "files": ["Caddyfile", "Caddyfile.https", "normal-easm.yml", "normal-vuln.yml", "normal-edr.yml"],
@@ -76,10 +76,10 @@ TARGETS["vm-single"] = {
     "health": [("Sign-in portal", "SC_PORT", 8080, "/api/portal/health"),
                ("EASM", "SC_PORT", 8080, "/easm/api/easm/health"),
                ("Vulnerability management", "SC_PORT", 8080, "/vuln/api/health"),
-               ("Aether Security Center (EDR)", "SC_PORT", 8080, "/edr/api/auth/config")]}
+               ("Aether Prism (EDR)", "SC_PORT", 8080, "/edr/api/auth/config")]}
 TARGETS["laptop"]["health"] = [("EASM", "EASM_HOST_PORT", 8770, "/api/easm/health"),
                                ("Vulnerability management", "VULN_HOST_PORT", 8080, "/api/health"),
-                               ("Aether Security Center (EDR)", "EDR_HOST_PORT", 8765, "/api/auth/config")]
+                               ("Aether Prism (EDR)", "EDR_HOST_PORT", 8765, "/api/auth/config")]
 SECRETS_FILE = ROOT / "deploy" / "secrets.env"
 OUT = ROOT / "deploy" / "out"
 
@@ -668,7 +668,7 @@ def cmd_quick(args):
     say("Copy the dist/vm-single-<date> folder to the VM, then on the VM:  python3 sc.py load && python3 sc.py up")
 
 
-MODULE_NAMES = {"easm": "EASM", "vuln": "Vulnerability management", "edr": "Aether Security Center (EDR console)"}
+MODULE_NAMES = {"easm": "EASM", "vuln": "Vulnerability management", "edr": "Aether Prism (EDR console)"}
 LAPTOP_MIRROR = {"easm": "EASM_MIRROR_URL", "vuln": "VULN_MIRROR_URL", "edr": "EDR_MIRROR_URL"}
 SERVICE = {"easm": "aether-easm", "vuln": "aether-vuln", "edr": "aether-edr"}
 

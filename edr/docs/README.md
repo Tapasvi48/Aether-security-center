@@ -1,6 +1,6 @@
-# Aether Security Center (EDR asset console, CrowdStrike Falcon)
+# Aether Prism (EDR asset console, CrowdStrike Falcon)
 
-> The console was called "EDR Asset Console" before; it is now **Aether Security Center** everywhere it shows a name
+> The console was called "EDR Asset Console" before; it is now **Aether Prism** everywhere it shows a name
 > (title bar, sidebar, sign-in pages, portal tile). Internal names stay the same: folder `edr/`, URL prefix `/edr/`,
 > image `aether-edr`, environment variables, cookies.
 

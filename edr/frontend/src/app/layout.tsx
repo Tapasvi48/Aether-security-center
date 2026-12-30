@@ -5,8 +5,8 @@ import { Shell } from "@/components/shell";
 import { STORAGE_MIGRATE_SCRIPT, withBase } from "@/lib/base";
 
 export const metadata: Metadata = {
-  title: "Aether Security Center",
-  description: "Aether Security Center: EDR fleet, asset inventory, coverage and vulnerabilities",
+  title: "Aether Prism",
+  description: "Aether Prism: EDR fleet, asset inventory, coverage and vulnerabilities",
   icons: { icon: withBase("/favicon.svg") },
 };
 

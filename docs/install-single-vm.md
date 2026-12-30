@@ -306,7 +306,7 @@ Each of the three consoles on the VM runs in one of two modes, chosen per module
 ```bash
 cd ~/aether-sc/vm-single
 python3 sc.py mode                      # show the mode of each module
-python3 sc.py mode edr normal           # the EDR console (Aether Security Center) works on its own
+python3 sc.py mode edr normal           # Aether Prism (the EDR console) works on its own
 python3 sc.py mode vuln normal          # vulnerability management works on its own
 python3 sc.py mode easm normal          # EASM works on its own
 python3 sc.py mode all sync             # all three back to read-only copies of the laptop
